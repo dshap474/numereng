@@ -1,5 +1,6 @@
+<!-- Read-only config, trials, manifest, and notes. USAGE: select Artifacts in a run detail panel. -->
 <script lang="ts">
-	import { api, type RunManifest } from '$lib/api/client';
+	import { createApi, type RunManifest } from '$lib/api/client';
 	import MarkdownDoc from '$lib/components/ui/MarkdownDoc.svelte';
 	import type { SourceContext } from '$lib/source';
 
@@ -75,8 +76,8 @@
 						<tbody class="divide-y divide-border">
 							{#each trials as trial, i (i)}
 								<tr class="hover:bg-muted/20 transition-colors">
-									{#each Object.values(trial) as val, j (j)}
-										<td class="px-4 py-2 tabular-nums">{val}</td>
+									{#each Object.keys(trials[0]) as col (col)}
+										<td class="px-4 py-2 tabular-nums">{trial[col] ?? '—'}</td>
 									{/each}
 								</tr>
 							{/each}
@@ -101,7 +102,7 @@
 		{:else if artifactTab === 'notes'}
 			<MarkdownDoc
 				label="RUN.md"
-				load={() => api.getRunDoc(runId, 'RUN.md', source)}
+				load={(signal) => createApi(globalThis.fetch, signal).getRunDoc(runId, 'RUN.md', source)}
 				readOnly={readOnly}
 				readOnlyMessage="Read-only mode: run notes editing is disabled."
 			/>

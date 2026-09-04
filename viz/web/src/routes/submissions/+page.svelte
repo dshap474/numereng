@@ -10,7 +10,7 @@
 -->
 <script lang="ts">
 	import {
-		api,
+		createApi,
 		type SubmissionCalibrationObservation,
 		type SubmissionCalibrationResponse,
 		type SubmissionDetail,
@@ -124,25 +124,28 @@
 		const modelName = selectedModel;
 		if (!modelName) {
 			selectedDetail = null;
+			detailLoading = false;
 			return;
 		}
 
-		let active = true;
+		const controller = new AbortController();
+		const api = createApi(globalThis.fetch, controller.signal);
+		selectedDetail = null;
 		detailLoading = true;
 		api
 			.getSubmission(modelName)
 			.then((payload) => {
-				if (active) selectedDetail = payload;
+				if (!controller.signal.aborted) selectedDetail = payload;
 			})
 			.catch(() => {
-				if (active) selectedDetail = null;
+				if (!controller.signal.aborted) selectedDetail = null;
 			})
 			.finally(() => {
-				if (active) detailLoading = false;
+				if (!controller.signal.aborted) detailLoading = false;
 			});
 
 		return () => {
-			active = false;
+			controller.abort();
 		};
 	});
 

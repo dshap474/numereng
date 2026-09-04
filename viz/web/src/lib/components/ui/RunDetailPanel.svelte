@@ -1,5 +1,6 @@
+<!-- Load run details on demand with selection-scoped requests. USAGE: <RunDetailPanel runId={id} experimentId={experiment} /> -->
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 
 	import {
 		api,
@@ -59,7 +60,14 @@
 		bestParams: Record<string, unknown> | null;
 	};
 
+	// --------------------------------------------------------------------------- //
+	// Request lifecycle
+	// --------------------------------------------------------------------------- //
+
 	const sectionControllers = new Map<string, AbortController>();
+	let selectionGeneration = 0;
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(copyTimer));
 	const chartModulesPromise = Promise.all([
 		import('$lib/components/charts/CumulativeCorrChart.svelte'),
 		import('$lib/components/charts/PerEraLineChart.svelte')
@@ -229,14 +237,22 @@
 		return false;
 	}
 
+	let metricSeries = $derived.by(() => {
+		const grouped = new Map<string, Array<Record<string, string | number>>>();
+		for (const row of scoringDashboard?.series ?? []) {
+			const key = `${row.metric_key}:${row.series_type}`;
+			let values = grouped.get(key);
+			if (!values) {
+				values = [];
+				grouped.set(key, values);
+			}
+			values.push({ era: row.era ?? values.length + 1, value: typeof row.value === 'number' ? row.value : 0 });
+		}
+		return grouped;
+	});
+
 	function metricRows(metricKey: string, seriesType: 'per_era' | 'cumulative'): Array<Record<string, string | number>> {
-		const rows = scoringDashboard?.series ?? [];
-		return rows
-			.filter((row) => row.metric_key === metricKey && row.series_type === seriesType)
-			.map((row, index) => ({
-				era: row.era ?? index + 1,
-				value: typeof row.value === 'number' ? row.value : 0
-			}));
+		return metricSeries.get(`${metricKey}:${seriesType}`) ?? [];
 	}
 
 	function foldMetricRows(metricKey: 'corr_native' | 'corr_ender20' | 'bmc'): Array<Record<string, string | number>> {
@@ -402,6 +418,8 @@
 	async function loadPerformance(id: string): Promise<void> {
 		if (performanceState.loading && performanceState.runId === id) return;
 		if (performanceState.loaded && performanceState.runId === id) return;
+		const generation = selectionGeneration;
+		performanceState.runId = id;
 		performanceState.loading = true;
 		manifestState.loading = true;
 		metricsState.loading = true;
@@ -423,6 +441,7 @@
 			};
 			performanceState.loaded = true;
 		} catch (err) {
+			if (generation !== selectionGeneration) return;
 			performanceState.runId = id;
 			performanceState.value = null;
 			performanceState.error = err instanceof Error ? err.message : 'Failed to load performance data.';
@@ -434,6 +453,7 @@
 			metricsState.error = performanceState.error;
 			metricsState.loaded = true;
 		} finally {
+			if (generation !== selectionGeneration) return;
 			performanceState.loading = false;
 			manifestState.loading = false;
 			metricsState.loading = false;
@@ -443,6 +463,8 @@
 	async function loadDiagnostics(id: string): Promise<void> {
 		if (diagnosticsState.loading && diagnosticsState.runId === id) return;
 		if (diagnosticsState.loaded && diagnosticsState.runId === id) return;
+		const generation = selectionGeneration;
+		diagnosticsState.runId = id;
 		diagnosticsState.loading = true;
 		diagnosticsState.error = null;
 		try {
@@ -455,11 +477,13 @@
 			};
 			diagnosticsState.loaded = true;
 		} catch (err) {
+			if (generation !== selectionGeneration) return;
 			diagnosticsState.runId = id;
 			diagnosticsState.value = null;
 			diagnosticsState.error = err instanceof Error ? err.message : 'Failed to load diagnostics.';
 			diagnosticsState.loaded = true;
 		} finally {
+			if (generation !== selectionGeneration) return;
 			diagnosticsState.loading = false;
 		}
 	}
@@ -467,6 +491,8 @@
 	async function loadArtifacts(id: string): Promise<void> {
 		if (artifactsState.loading && artifactsState.runId === id) return;
 		if (artifactsState.loaded && artifactsState.runId === id) return;
+		const generation = selectionGeneration;
+		artifactsState.runId = id;
 		artifactsState.loading = true;
 		artifactsState.error = null;
 		try {
@@ -480,11 +506,13 @@
 			};
 			artifactsState.loaded = true;
 		} catch (err) {
+			if (generation !== selectionGeneration) return;
 			artifactsState.runId = id;
 			artifactsState.value = null;
 			artifactsState.error = err instanceof Error ? err.message : 'Failed to load artifacts.';
 			artifactsState.loaded = true;
 		} finally {
+			if (generation !== selectionGeneration) return;
 			artifactsState.loading = false;
 		}
 	}
@@ -492,6 +520,8 @@
 	async function loadTimeline(id: string): Promise<void> {
 		if (timelineState.loading && timelineState.runId === id) return;
 		if (timelineState.loaded && timelineState.runId === id) return;
+		const generation = selectionGeneration;
+		timelineState.runId = id;
 		timelineState.loading = true;
 		timelineState.error = null;
 		try {
@@ -501,11 +531,13 @@
 			timelineState.value = payload.events ?? [];
 			timelineState.loaded = true;
 		} catch (err) {
+			if (generation !== selectionGeneration) return;
 			timelineState.runId = id;
 			timelineState.value = null;
 			timelineState.error = err instanceof Error ? err.message : 'Failed to load timeline.';
 			timelineState.loaded = true;
 		} finally {
+			if (generation !== selectionGeneration) return;
 			timelineState.loading = false;
 		}
 	}
@@ -514,12 +546,14 @@
 		try {
 			await navigator.clipboard.writeText(runId);
 			copyState = 'copied';
-			setTimeout(() => {
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
 				copyState = 'idle';
 			}, 1500);
 		} catch {
 			copyState = 'error';
-			setTimeout(() => {
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
 				copyState = 'idle';
 			}, 1500);
 		}
@@ -545,6 +579,10 @@
 
 	$effect(() => {
 		const id = runId;
+		void source?.source_kind;
+		void source?.source_id;
+		selectionGeneration += 1;
+		clearTimeout(copyTimer);
 		abortAllSections();
 		mainTab = 'performance';
 		copyState = 'idle';
@@ -562,6 +600,7 @@
 			void loadPerformance(id);
 		});
 		return () => {
+			selectionGeneration += 1;
 			abortAllSections();
 		};
 	});
@@ -592,12 +631,12 @@
 
 <div class="space-y-6 min-w-0 px-4 pb-6 lg:px-5">
 	<header class="sticky top-0 z-20 py-3 bg-background/90 backdrop-blur border-b border-border/60">
-		<div class="flex items-start justify-between gap-3">
-			<div>
+		<div class="flex flex-wrap items-start justify-between gap-3">
+			<div class="min-w-0">
 				<h1 class="text-xl font-semibold">
 					{headerTitle}
 				</h1>
-				<div class="mt-1 flex items-center gap-2 text-xs text-muted-foreground">
+				<div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
 					<span class="font-mono">{runId}</span>
 					<span>•</span>
 					<span>{experimentLabel}</span>
@@ -612,6 +651,13 @@
 				</div>
 			</div>
 			<div class="flex items-center gap-2">
+				{#if onClose}
+					<button
+						type="button"
+						class="rounded-md border border-border px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/30 whitespace-nowrap"
+						onclick={onClose}
+					>&larr; Back</button>
+				{/if}
 				{#if headerStatus}
 					<span class="inline-flex px-2 py-1 rounded-full text-[11px] uppercase tracking-wider font-medium {statusClass(headerStatus)}">
 						{headerStatus}

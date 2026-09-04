@@ -1,7 +1,11 @@
+<!-- CumulativeCorrChart: render scored data with LayerChart. USAGE: provide data or runs. -->
 <script lang="ts">
 	import { AreaChart } from 'layerchart';
 	import { scaleLinear } from 'd3-scale';
 
+	// --------------------------------------------------------------------------- //
+	// Chart data
+	// --------------------------------------------------------------------------- //
 	interface Props {
 		data: Record<string, string | number>[];
 		height?: string;
@@ -51,7 +55,6 @@
 					}
 				}}
 				axis
-				tooltip
 			/>
 		{:else}
 			<div class="flex h-full items-center justify-center text-muted-foreground text-sm">No cumulative data</div>

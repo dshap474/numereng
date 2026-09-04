@@ -1,3 +1,4 @@
+<!-- Federated mission control with serial, visible-only polling. USAGE: /experiments -->
 <script lang="ts">
 	import AccentCard from '$lib/components/ui/AccentCard.svelte';
 	import type {
@@ -7,7 +8,8 @@
 		LiveRunOverview,
 		RecentExperimentActivityItem
 	} from '$lib/api/client';
-	import { api } from '$lib/api/client';
+	import { createApi } from '$lib/api/client';
+	import { startVisiblePolling } from '$lib/polling';
 	import { ensureClientPerfObservers, mark, measure } from '$lib/perf';
 	import { fmtPercent } from '$lib/utils';
 
@@ -26,9 +28,7 @@
 	const routeOverviewPending = () => data.overviewPending;
 	let overview = $state<ExperimentOverviewResponse>(routeOverview());
 	let overviewBootstrapPending = $state(routeOverviewPending());
-	let documentVisible = $state(true);
 	let remoteSourcesViewOpen = $state(false);
-	let overviewRefreshInFlight = false;
 	let overviewPollSession = 0;
 
 	const timeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -65,37 +65,19 @@
 		});
 	});
 
-	$effect(() => {
-		if (typeof document === 'undefined') return;
-		const handleVisibilityChange = () => {
-			documentVisible = !document.hidden;
-		};
-		handleVisibilityChange();
-		document.addEventListener('visibilitychange', handleVisibilityChange);
-		return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
-	});
+	// --------------------------------------------------------------------------- //
+	// Overview request lifecycle
+	// --------------------------------------------------------------------------- //
+	$effect(() => startVisiblePolling(refreshOverview, 10_000));
 
-	$effect(() => {
-		if (!documentVisible) return;
-		if (typeof window === 'undefined') return;
+	async function refreshOverview(signal: AbortSignal) {
 		const session = ++overviewPollSession;
-		void refreshOverview(session);
-		const timer = window.setInterval(() => {
-			void refreshOverview(session);
-		}, 10000);
-		return () => window.clearInterval(timer);
-	});
-
-	async function refreshOverview(session: number) {
-		if (overviewRefreshInFlight) return;
-		overviewRefreshInFlight = true;
 		mark(`experiments:remote-refresh:${session}:start`);
 		try {
-			const next = await api.getExperimentsOverview({ include_remote: true });
-			if (session !== overviewPollSession) return;
-			overview = next;
+			const next = await createApi(globalThis.fetch, signal).getExperimentsOverview({ include_remote: true });
+			if (!signal.aborted) overview = next;
 		} catch {
-			if (session !== overviewPollSession) return;
+			// Keep the last good snapshot while the feed is unavailable.
 		} finally {
 			mark(`experiments:remote-refresh:${session}:end`);
 			measure(
@@ -103,10 +85,7 @@
 				`experiments:remote-refresh:${session}:start`,
 				`experiments:remote-refresh:${session}:end`
 			);
-			if (session === overviewPollSession) {
-				overviewBootstrapPending = false;
-			}
-			overviewRefreshInFlight = false;
+			if (!signal.aborted) overviewBootstrapPending = false;
 		}
 	}
 
@@ -590,7 +569,7 @@
 								{#each experiments as experiment (experimentKey(experiment))}
 									<AccentCard
 										href={experiment.detail_href ?? null}
-										class={`experiment-row transition-all duration-200 ${experimentRowToneClass(experiment)}`}
+										class={`experiment-row transition-colors duration-200 ${experimentRowToneClass(experiment)}`}
 										paddingClass="px-4 py-3.5"
 										roundedClass="rounded-[1.15rem]"
 										accentClass={experimentAccentClass(experiment)}

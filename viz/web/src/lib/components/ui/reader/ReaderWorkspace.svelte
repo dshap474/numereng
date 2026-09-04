@@ -1,3 +1,4 @@
+<!-- Two-pane reader with a compact mobile collection. USAGE: <ReaderWorkspace>...</ReaderWorkspace> -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
@@ -9,7 +10,7 @@
 	}>();
 </script>
 
-<div class="-m-8 -mt-14 md:-mt-8 flex h-screen bg-background">
+<div class="reader-workspace -m-8 -mt-14 md:-mt-8 flex h-dvh bg-background">
 	<aside class={`reader-local-rail ${sidebarWidthClass} flex-shrink-0 overflow-hidden`}>
 		{@render sidebar?.()}
 	</aside>
@@ -20,3 +21,23 @@
 		</div>
 	</div>
 </div>
+
+<style>
+	/* --------------------------------------------------------------------------- */
+	/* Small-screen reading space */
+	/* --------------------------------------------------------------------------- */
+	@media (max-width: 767px) {
+		.reader-workspace {
+			flex-direction: column;
+		}
+		.reader-local-rail {
+			width: 100%;
+			height: 35dvh;
+			min-height: 180px;
+			padding-top: 2.5rem;
+		}
+		.reader-content-region {
+			min-height: 0;
+		}
+	}
+</style>

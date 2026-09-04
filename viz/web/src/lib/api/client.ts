@@ -1,3 +1,4 @@
+/** Read-only Viz requests and bounded run caches. USAGE: createApi(fetch, signal). */
 import { browser } from '$app/environment';
 import { normalizedSource, sourceQueryParams, type SourceContext } from '$lib/source';
 
@@ -701,6 +702,9 @@ export interface RunpodPodListResponse {
 
 export interface HpoStudy {
 	study_id: string;
+	study_name?: string;
+	direction?: 'maximize' | 'minimize';
+	completed_trials?: number;
 	experiment_id: string | null;
 	name: string;
 	mode: string | null;
@@ -788,8 +792,38 @@ export interface SystemCapabilities {
 	write_controls: boolean;
 }
 
-const bundleCache = new Map<string, RunBundle>();
-const immutableRunSectionCache = new Map<string, unknown>();
+// --------------------------------------------------------------------------- //
+// Short-lived run caches
+// --------------------------------------------------------------------------- //
+
+type CacheEntry<T> = { value: T; expiresAt: number };
+const bundleCache = new Map<string, CacheEntry<RunBundle>>();
+const immutableRunSectionCache = new Map<string, CacheEntry<unknown>>();
+const CACHE_LIMIT = 32;
+const CACHE_TTL_MS = 30_000;
+
+function readCache<T>(cache: Map<string, CacheEntry<T>>, key: string): T | undefined {
+	const entry = cache.get(key);
+	if (!entry) return undefined;
+	if (entry.expiresAt <= Date.now()) {
+		cache.delete(key);
+		return undefined;
+	}
+	cache.delete(key);
+	cache.set(key, entry);
+	return entry.value;
+}
+
+function writeCache<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T): void {
+	// Merging a fresh section must not extend the lifetime of older sections.
+	const expiresAt = cache.get(key)?.expiresAt ?? Date.now() + CACHE_TTL_MS;
+	cache.delete(key);
+	cache.set(key, { value, expiresAt });
+	if (cache.size > CACHE_LIMIT) {
+		const oldest = cache.keys().next().value;
+		if (oldest !== undefined) cache.delete(oldest);
+	}
+}
 
 const RUN_BUNDLE_SECTIONS: RunBundleSection[] = [
 	'manifest',
@@ -817,17 +851,24 @@ function cachedGet<T>(
 	source?: SourceContext
 ): Promise<T> {
 	const key = cachedKey(section, runId, source);
-	const cached = immutableRunSectionCache.get(key) as T | undefined;
+	const cached = readCache(immutableRunSectionCache, key) as T | undefined;
 	if (cached !== undefined) {
 		return Promise.resolve(cached);
 	}
 	return get<T>(path, fetchFn, signal).then((data) => {
-		immutableRunSectionCache.set(key, data);
+		writeCache(immutableRunSectionCache, key, data);
 		return data;
 	});
 }
 
-export function createApi(fetchFn: FetchFn = globalThis.fetch) {
+// --------------------------------------------------------------------------- //
+// API client
+// --------------------------------------------------------------------------- //
+
+export function createApi(fetchImpl: FetchFn = globalThis.fetch, signal?: AbortSignal) {
+	const fetchFn: FetchFn = signal
+		? (input, init) => fetchImpl(input, { ...init, signal: init?.signal ?? signal })
+		: fetchImpl;
 	const query = (params: Record<string, string | number | boolean | undefined | null>) => {
 		const values = Object.entries(params).filter(([, value]) => value !== undefined && value !== null);
 		if (values.length === 0) return '';
@@ -1037,11 +1078,13 @@ export function createApi(fetchFn: FetchFn = globalThis.fetch) {
 			params?: { sections?: RunBundleSection[]; signal?: AbortSignal } & SourceContext
 		): Promise<RunBundle> => {
 			const key = cachedKey('bundle', runId, params);
-			const cached = bundleCache.get(key);
+			const cached = readCache(bundleCache, key);
 			const requestedSections = params?.sections?.length
 				? Array.from(new Set(params.sections))
 				: RUN_BUNDLE_SECTIONS;
-			if (cached && requestedSections.every((section) => section in cached)) {
+			if (cached && requestedSections.every((section) =>
+				section !== 'events' && section !== 'resources' && cached[section] != null
+			)) {
 				return Promise.resolve(cached);
 			}
 			return get<RunBundle>(
@@ -1052,8 +1095,9 @@ export function createApi(fetchFn: FetchFn = globalThis.fetch) {
 				fetchFn,
 				params?.signal
 			).then((data) => {
-				const next = { ...(cached ?? {}), ...data };
-				bundleCache.set(key, next);
+				// Other tabs can finish while this request is pending.
+				const next = { ...(readCache(bundleCache, key) ?? {}), ...data };
+				writeCache(bundleCache, key, next);
 				return next;
 			});
 		},

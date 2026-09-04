@@ -1,3 +1,4 @@
+<!-- Inspect ensemble metrics and artifacts. USAGE: route /experiments/[id]/ensembles/[ensembleId] -->
 <script lang="ts">
 	import type {
 		Ensemble,
@@ -36,6 +37,13 @@
 			default: return 'bg-muted text-muted-foreground';
 		}
 	}
+
+	// --------------------------------------------------------------------------- //
+	// Artifact table columns (one scan per dataset)
+	// --------------------------------------------------------------------------- //
+	let componentMetricsColumns = $derived(artifactColumns(componentMetricsRows));
+	let eraMetricsColumns = $derived(artifactColumns(eraMetricsRows));
+	let regimeMetricsColumns = $derived(artifactColumns(regimeMetricsRows));
 
 	function artifactColumns(rows: EnsembleArtifactRow[]): string[] {
 		if (rows.length === 0) return [];
@@ -173,7 +181,7 @@
 			<table class="w-full text-xs">
 				<thead>
 					<tr class="border-b border-border text-left">
-						{#each artifactColumns(componentMetricsRows) as col (col)}
+						{#each componentMetricsColumns as col (col)}
 							<th class="px-3 py-2 text-muted-foreground font-medium">{col}</th>
 						{/each}
 					</tr>
@@ -181,7 +189,7 @@
 				<tbody class="divide-y divide-border/50">
 					{#each componentMetricsRows as row, idx (`cmp-${idx}`)}
 						<tr class="hover:bg-muted/20">
-							{#each artifactColumns(componentMetricsRows) as col (`cmp-col-${idx}-${col}`)}
+							{#each componentMetricsColumns as col (`cmp-col-${idx}-${col}`)}
 								<td class="px-3 py-1.5 tabular-nums">{artifactValue(row[col] ?? null)}</td>
 							{/each}
 						</tr>
@@ -198,7 +206,7 @@
 				<table class="w-full text-xs">
 					<thead>
 						<tr class="border-b border-border text-left">
-							{#each artifactColumns(eraMetricsRows) as col (col)}
+							{#each eraMetricsColumns as col (col)}
 								<th class="px-3 py-2 text-muted-foreground font-medium">{col}</th>
 							{/each}
 						</tr>
@@ -206,7 +214,7 @@
 					<tbody class="divide-y divide-border/50">
 						{#each eraMetricsRows as row, idx (`era-${idx}`)}
 							<tr class="hover:bg-muted/20">
-								{#each artifactColumns(eraMetricsRows) as col (`era-col-${idx}-${col}`)}
+								{#each eraMetricsColumns as col (`era-col-${idx}-${col}`)}
 									<td class="px-3 py-1.5 tabular-nums">{artifactValue(row[col] ?? null)}</td>
 								{/each}
 							</tr>
@@ -222,7 +230,7 @@
 				<table class="w-full text-xs">
 					<thead>
 						<tr class="border-b border-border text-left">
-							{#each artifactColumns(regimeMetricsRows) as col (col)}
+							{#each regimeMetricsColumns as col (col)}
 								<th class="px-3 py-2 text-muted-foreground font-medium">{col}</th>
 							{/each}
 						</tr>
@@ -230,7 +238,7 @@
 					<tbody class="divide-y divide-border/50">
 						{#each regimeMetricsRows as row, idx (`regime-${idx}`)}
 							<tr class="hover:bg-muted/20">
-								{#each artifactColumns(regimeMetricsRows) as col (`regime-col-${idx}-${col}`)}
+								{#each regimeMetricsColumns as col (`regime-col-${idx}-${col}`)}
 									<td class="px-3 py-1.5 tabular-nums">{artifactValue(row[col] ?? null)}</td>
 								{/each}
 							</tr>

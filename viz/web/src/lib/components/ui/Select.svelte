@@ -1,5 +1,6 @@
+<!-- Keyboard-accessible shared select. USAGE: <Select options={options} bind:value /> -->
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { tick } from 'svelte';
 
 	export interface SelectOption {
 		value: string;
@@ -42,6 +43,7 @@
 	let menuMaxHeight = $state(256);
 	let menuShiftX = $state(0);
 	let menuMaxWidth = $state(360);
+	const selectId = $props.id();
 
 	let selectedIndex = $derived.by(() => options.findIndex((option) => option.value === value));
 	let selectedOption = $derived.by(() =>
@@ -137,35 +139,23 @@
 
 	function handleButtonKeydown(event: KeyboardEvent) {
 		if (disabled) return;
-			if (event.key === 'ArrowDown') {
-				event.preventDefault();
-				if (!open) {
-					void openMenu();
-					return;
-				}
-			highlightedIndex = nextEnabledIndex(highlightedIndex, 1);
-			return;
-		}
-			if (event.key === 'ArrowUp') {
-				event.preventDefault();
-				if (!open) {
-					void openMenu();
-					return;
-				}
-			highlightedIndex = nextEnabledIndex(highlightedIndex < 0 ? 0 : highlightedIndex, -1);
-			return;
-		}
-			if (event.key === 'Enter' || event.key === ' ') {
-				event.preventDefault();
-				if (!open) {
-					void openMenu();
-					return;
-				}
-			if (highlightedIndex >= 0) selectIndex(highlightedIndex);
-		}
+		if (!['ArrowDown', 'ArrowUp', 'Enter', ' ', 'Escape', 'Home', 'End'].includes(event.key)) return;
+		event.preventDefault();
+		event.stopPropagation();
 		if (event.key === 'Escape') {
-			event.preventDefault();
 			closeMenu();
+		} else if (!open) {
+			void openMenu();
+		} else if (event.key === 'ArrowDown') {
+			highlightedIndex = nextEnabledIndex(highlightedIndex, 1);
+		} else if (event.key === 'ArrowUp') {
+			highlightedIndex = nextEnabledIndex(highlightedIndex < 0 ? 0 : highlightedIndex, -1);
+		} else if (event.key === 'Home') {
+			highlightedIndex = firstEnabledIndex();
+		} else if (event.key === 'End') {
+			highlightedIndex = nextEnabledIndex(0, -1);
+		} else if (highlightedIndex >= 0) {
+			selectIndex(highlightedIndex);
 		}
 	}
 
@@ -204,14 +194,15 @@
 	}
 
 	$effect(() => {
-		if (!open) return;
+		if (!open || highlightedIndex < 0) return;
+		const index = highlightedIndex;
 		void tick().then(() => {
-			updateMenuPlacement();
+			menuEl?.querySelectorAll<HTMLElement>('[role="option"]')[index]?.scrollIntoView({ block: 'nearest' });
 		});
 	});
 
 	function handleWindowKeydown(event: KeyboardEvent) {
-		if (!open) return;
+		if (!open || event.defaultPrevented) return;
 		if (event.key === 'Escape') {
 			event.preventDefault();
 			closeMenu();
@@ -238,7 +229,12 @@
 		}
 	}
 
-	onMount(() => {
+	// --------------------------------------------------------------------------- //
+	// Open-menu listeners
+	// --------------------------------------------------------------------------- //
+	$effect(() => {
+		if (!open) return;
+		let frame = 0;
 		const handlePointerDown = (event: PointerEvent) => {
 			if (!open || !rootEl) return;
 			const target = event.target as Node | null;
@@ -247,14 +243,18 @@
 			}
 		};
 		const handleViewportChange = () => {
-			if (!open) return;
-			updateMenuPlacement();
+			if (frame) return;
+			frame = requestAnimationFrame(() => {
+				frame = 0;
+				updateMenuPlacement();
+			});
 		};
 
 		document.addEventListener('pointerdown', handlePointerDown, true);
 		window.addEventListener('resize', handleViewportChange);
 		window.addEventListener('scroll', handleViewportChange, { capture: true, passive: true });
 		return () => {
+			cancelAnimationFrame(frame);
 			document.removeEventListener('pointerdown', handlePointerDown, true);
 			window.removeEventListener('resize', handleViewportChange);
 			window.removeEventListener('scroll', handleViewportChange, true);
@@ -268,8 +268,11 @@
 	<button
 		type="button"
 		class={`w-full rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 disabled:cursor-not-allowed ${triggerSizeClass} ${triggerToneClass}`}
+		role="combobox"
 		aria-haspopup="listbox"
 		aria-expanded={open}
+		aria-controls={open ? `${selectId}-listbox` : undefined}
+		aria-activedescendant={open && highlightedIndex >= 0 ? `${selectId}-option-${highlightedIndex}` : undefined}
 		aria-label={ariaLabel ?? placeholder}
 		disabled={disabled}
 		onclick={toggleMenu}
@@ -302,12 +305,14 @@
 			style:max-width={`${menuMaxWidth}px`}
 			bind:this={menuEl}
 		>
-			<ul role="listbox" aria-label={ariaLabel ?? placeholder} class="overflow-auto" style:max-height={`${menuMaxHeight}px`}>
+			<ul id={`${selectId}-listbox`} role="listbox" aria-label={ariaLabel ?? placeholder} class="overflow-auto" style:max-height={`${menuMaxHeight}px`}>
 				{#each options as option, index (option.value)}
 					<li role="presentation">
 						<button
 							type="button"
 							role="option"
+							id={`${selectId}-option-${index}`}
+							tabindex="-1"
 							aria-selected={option.value === value}
 							class={`w-full rounded px-2 py-1.5 text-left text-sm transition-colors ${optionHoverClass} ${
 								option.value === value ? optionSelectedClass : ''

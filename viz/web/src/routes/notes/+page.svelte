@@ -1,7 +1,9 @@
+<!-- Browse workspace notes with cancellable document loads. USAGE: /notes?path=note.md -->
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
-	import { api, type NumeraiDocTree, type NumeraiDocNode } from '$lib/api/client';
+	import { api, createApi, type NumeraiDocTree, type NumeraiDocNode } from '$lib/api/client';
 	import NoteTreeItem from '$lib/components/ui/reader/NoteTreeItem.svelte';
 	import ReaderSidebar from '$lib/components/ui/reader/ReaderSidebar.svelte';
 	import ReaderWorkspace from '$lib/components/ui/reader/ReaderWorkspace.svelte';
@@ -11,6 +13,9 @@
 
 	let tree = $state<NumeraiDocTree | null>(null);
 	let content = $state('');
+	let loadedPath = $state('');
+	let copyTimer: ReturnType<typeof setTimeout> | undefined;
+	onDestroy(() => clearTimeout(copyTimer));
 	let loading = $state(true);
 	let docLoading = $state(false);
 	let error = $state('');
@@ -72,9 +77,11 @@
 		};
 	}
 
-	async function loadTree() {
+	async function loadTree(signal: AbortSignal) {
+		const api = createApi(globalThis.fetch, signal);
 		try {
 			const raw = await api.getNotesTree();
+			if (signal.aborted) return;
 			tree = filterNotesTree(raw);
 			if (tree) {
 				const nonNotesHeadings = tree.sections.map((s) => s.heading).filter((h) => h !== 'Notes');
@@ -86,27 +93,34 @@
 				}
 			}
 		} catch (e) {
-			error = e instanceof Error ? e.message : 'Failed to load notes tree';
+			if (!signal.aborted) error = e instanceof Error ? e.message : 'Failed to load notes tree';
+		} finally {
+			if (!signal.aborted) loading = false;
 		}
 	}
 
-	async function loadContent(path: string) {
+	async function loadContent(path: string, signal: AbortSignal) {
+		const api = createApi(globalThis.fetch, signal);
 		if (!path) {
+			docLoading = false;
 			content = '';
 			return;
 		}
 		docLoading = true;
 		try {
 			const res = await api.getNotesContent(path);
+			if (signal.aborted) return;
+			loadedPath = path;
 			if (res.exists) {
 				content = res.content;
 			} else {
 				content = '';
 			}
 		} catch (e) {
+			if (signal.aborted) return;
 			content = `*Error loading note: ${e instanceof Error ? e.message : 'unknown'}*`;
 		} finally {
-			docLoading = false;
+			if (!signal.aborted) docLoading = false;
 		}
 	}
 
@@ -137,14 +151,16 @@
 			await navigator.clipboard.writeText(res.content);
 			copiedPath = path;
 			copyStatus = 'copied';
-			setTimeout(() => {
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
 				copyStatus = 'idle';
 				copiedPath = null;
 			}, 1500);
 		} catch {
 			copiedPath = path;
 			copyStatus = 'error';
-			setTimeout(() => {
+			clearTimeout(copyTimer);
+			copyTimer = setTimeout(() => {
 				copyStatus = 'idle';
 				copiedPath = null;
 			}, 1500);
@@ -153,22 +169,25 @@
 
 	let rendered = $derived.by(() => {
 		try {
-			return renderMarkdown(content, { surface: 'notes', currentPath: selectedPath });
+			return renderMarkdown(content, { surface: 'notes', currentPath: loadedPath });
 		} catch {
 			return '<p>Failed to parse markdown.</p>';
 		}
 	});
 
+	// --------------------------------------------------------------------------- //
+	// Reader lifecycle
+	// --------------------------------------------------------------------------- //
 	$effect(() => {
-		loadTree().then(() => {
-			loading = false;
-		});
+		const controller = new AbortController();
+		void loadTree(controller.signal);
+		return () => controller.abort();
 	});
 
 	$effect(() => {
-		if (selectedPath) {
-			loadContent(selectedPath);
-		}
+		const controller = new AbortController();
+		void loadContent(selectedPath, controller.signal);
+		return () => controller.abort();
 	});
 </script>
 

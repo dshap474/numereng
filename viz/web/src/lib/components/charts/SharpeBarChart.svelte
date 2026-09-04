@@ -1,3 +1,4 @@
+<!-- SharpeBarChart: render scored data with LayerChart. USAGE: provide data or runs. -->
 <script lang="ts">
 	import { BarChart } from 'layerchart';
 
@@ -8,6 +9,9 @@
 		is_champion: boolean;
 	}
 
+	// --------------------------------------------------------------------------- //
+	// Chart data
+	// --------------------------------------------------------------------------- //
 	interface Props {
 		runs: Run[];
 		championRunId: string | null;
@@ -42,7 +46,6 @@
 			y="label"
 			orientation="horizontal"
 			axis
-			tooltip
 			grid={false}
 			props={{
 				xAxis: {

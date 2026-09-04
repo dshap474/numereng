@@ -71,12 +71,16 @@ export function dateTime(value: unknown): number {
 	return Number.isNaN(parsed) ? 0 : parsed;
 }
 
-export function formatDate(value: unknown): string {
-	if (typeof value !== 'string' || !value.trim()) return DASH;
+function parseCalendarDate(value: string): Date {
 	const calendarMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-	const date = calendarMatch
+	return calendarMatch
 		? new Date(Number(calendarMatch[1]), Number(calendarMatch[2]) - 1, Number(calendarMatch[3]))
 		: new Date(value);
+}
+
+export function formatDate(value: unknown): string {
+	if (typeof value !== 'string' || !value.trim()) return DASH;
+	const date = parseCalendarDate(value);
 	if (Number.isNaN(date.getTime())) return value;
 	return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 }
@@ -85,7 +89,7 @@ export function formatShortDate(value: unknown): string {
 	const formatted = formatDate(value);
 	if (formatted === DASH) return DASH;
 	if (typeof value !== 'string') return formatted;
-	const date = new Date(value);
+	const date = parseCalendarDate(value);
 	if (Number.isNaN(date.getTime())) return formatted;
 	return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }

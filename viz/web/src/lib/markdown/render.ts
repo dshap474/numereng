@@ -1,3 +1,4 @@
+/** Render local markdown with bounded highlighting work. USAGE: renderMarkdown(content, options). */
 import hljs from 'highlight.js/lib/common';
 import { marked, type Tokens } from 'marked';
 
@@ -158,11 +159,11 @@ function decodeHtmlEntities(text: string): string {
 	return text.replaceAll(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (entity, dec, hex, named) => {
 		if (dec) {
 			const codePoint = Number.parseInt(dec, 10);
-			return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : entity;
+			return Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
 		}
 		if (hex) {
 			const codePoint = Number.parseInt(hex, 16);
-			return Number.isFinite(codePoint) ? String.fromCodePoint(codePoint) : entity;
+			return Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : entity;
 		}
 
 		switch ((named ?? '').toLowerCase()) {
@@ -248,20 +249,21 @@ function classifyCodespan(text: string): string[] {
 	return ['md-inline-code'];
 }
 
+// --------------------------------------------------------------------------- //
+// Code rendering
+// --------------------------------------------------------------------------- //
+
 function highlightCodeBlock(code: string, lang: string | undefined): { html: string; languageClass: string } {
 	const normalizedLang = lang?.trim().toLowerCase().split(/\s+/, 1)[0] ?? '';
-	if (normalizedLang && hljs.getLanguage(normalizedLang)) {
+	if (code.length <= 20_000 && normalizedLang && hljs.getLanguage(normalizedLang)) {
 		return {
 			html: hljs.highlight(code, { language: normalizedLang, ignoreIllegals: true }).value,
 			languageClass: `language-${normalizedLang}`
 		};
 	}
 
-	const auto = hljs.highlightAuto(code);
-	return {
-		html: auto.value,
-		languageClass: auto.language ? `language-${auto.language}` : ''
-	};
+	// Logs, large dumps, and unlabelled fences should not run every language grammar.
+	return { html: escapeHtml(code), languageClass: '' };
 }
 
 function renderHighlightedCodeBlock(code: string, lang: string | undefined): string {

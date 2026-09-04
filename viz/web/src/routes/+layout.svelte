@@ -1,3 +1,4 @@
+<!-- Responsive navigation shell. USAGE: wraps all Viz routes. -->
 <script lang="ts">
 	import '../app.css';
 	import { page } from '$app/stores';
@@ -34,6 +35,16 @@
 		sidebarOpen = false;
 	}
 
+	// --------------------------------------------------------------------------- //
+	// Keyboard navigation
+	// --------------------------------------------------------------------------- //
+	function handleShellKeydown(event: KeyboardEvent) {
+		if (event.key === 'Escape' && sidebarOpen) {
+			closeSidebar();
+			document.getElementById('sidebar-toggle')?.focus();
+		}
+	}
+
 	function toggleSidebarCollapsed() {
 		sidebarCollapsed = !sidebarCollapsed;
 	}
@@ -48,6 +59,9 @@
 	});
 </script>
 
+<svelte:window onkeydown={handleShellKeydown} />
+<svelte:head><title>Numereng</title></svelte:head>
+
 <!-- Skip to content -->
 <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:bg-primary focus:text-primary-foreground focus:px-4 focus:py-2 focus:rounded-md focus:text-sm">
 	Skip to content
@@ -56,9 +70,12 @@
 <div class="flex h-screen">
 	<!-- Mobile hamburger -->
 	<button
+		id="sidebar-toggle"
 		type="button"
 		class="fixed top-3 left-3 z-40 p-2 rounded-md bg-card border border-border md:hidden"
 		aria-label="Toggle sidebar"
+		aria-expanded={sidebarOpen}
+		aria-controls="main-sidebar"
 		onclick={() => (sidebarOpen = !sidebarOpen)}
 	>
 		<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
@@ -77,6 +94,7 @@
 	{/if}
 
 	<aside
+		id="main-sidebar"
 		data-collapsed={sidebarCollapsed ? 'true' : 'false'}
 		class="shell-sidebar w-60 flex flex-col flex-shrink-0 h-screen fixed z-30 transition-transform md:relative md:translate-x-0 md:overflow-hidden md:transition-[width] md:duration-200 {sidebarOpen ? 'translate-x-0' : '-translate-x-full'} {sidebarCollapsed ? 'md:w-[4.5rem]' : 'md:w-60'}"
 	>
@@ -198,7 +216,7 @@
 			</div>
 		</div>
 	</aside>
-	<main id="main-content" class="flex-1 overflow-y-auto overscroll-contain bg-background md:ml-0">
+	<main id="main-content" tabindex="-1" class="min-w-0 flex-1 overflow-y-auto overscroll-contain bg-background md:ml-0">
 		<div class="p-8 pt-14 md:pt-8">
 			{@render children()}
 		</div>

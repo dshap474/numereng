@@ -1,6 +1,10 @@
+<!-- Experiment analysis and on-demand run monitoring. USAGE: /experiments/<id> -->
 <script lang="ts">
+	import { untrack } from 'svelte';
+	import { startVisiblePolling } from '$lib/polling';
 	import {
 		api,
+		createApi,
 		type ConfigListResponse,
 		type Ensemble,
 		type Experiment,
@@ -207,15 +211,24 @@
 	});
 
 	function runOpsColumnsStorageKey(experimentId: string): string {
-		return `numereng:runops:hidden-columns:${experimentId}`;
+		const sourceKey = isLocalSource(data.source) ? '' : `:${data.source.source_kind}:${data.source.source_id}`;
+		return `numereng:runops:hidden-columns:${experimentId}${sourceKey}`;
 	}
 
 	function runOpsHeatmapStorageKey(experimentId: string): string {
-		return `numereng:runops:heatmap:${experimentId}`;
+		const sourceKey = isLocalSource(data.source) ? '' : `:${data.source.source_kind}:${data.source.source_id}`;
+		return `numereng:runops:heatmap:${experimentId}${sourceKey}`;
 	}
 
 	$effect(() => {
 		const experimentId = data.experiment.experiment_id;
+		runOpsHiddenColumns = new Set();
+		runOpsHeatmapEnabled = true;
+		selectedOp = null;
+		runLifecycles = new Map();
+		configsRefreshGeneration += 1;
+		jobsRefreshGeneration += 1;
+		jobsBusy = false;
 		if (typeof window === 'undefined') return;
 		try {
 			const raw = window.localStorage.getItem(runOpsColumnsStorageKey(experimentId));
@@ -294,7 +307,7 @@
 			ops.push({
 				op_id: study.study_id,
 				op_type: 'hpo',
-				name: study.name || study.study_id,
+				name: study.name || study.study_name || study.study_id,
 				model_type: study.mode ?? '-',
 				target: '-',
 				feature_set: '-',
@@ -316,8 +329,10 @@
 		}
 		const dir = sortDirection === 'desc' ? 1 : -1;
 		return ops.sort((a, b) => {
-			const av = a.metrics[sortColumn] ?? -Infinity;
-			const bv = b.metrics[sortColumn] ?? -Infinity;
+			const av = metricNumber(a.metrics, sortColumn);
+			const bv = metricNumber(b.metrics, sortColumn);
+			if (av == null) return bv == null ? 0 : 1;
+			if (bv == null) return -1;
 			return (bv - av) * dir;
 		});
 	});
@@ -809,32 +824,34 @@
 		return () => document.removeEventListener('visibilitychange', updateVisibility);
 	});
 
+	// --------------------------------------------------------------------------- //
+	// Poll only the visible monitoring surface, one completed request at a time.
+	// --------------------------------------------------------------------------- //
 	$effect(() => {
+		void data.experiment.experiment_id;
+		void data.source;
 		if (pageTab !== 'progress') return;
-		if (!documentVisible) return;
-		void refreshProgressLifecycles();
-		const timer = setInterval(() => {
-			if (!documentVisible) return;
-			void refreshProgressLifecycles();
-		}, 3000);
+		const stop = startVisiblePolling(refreshProgressLifecycles, 3000);
 		return () => {
 			progressPollGeneration += 1;
-			clearInterval(timer);
+			stop();
 		};
 	});
 
 	$effect(() => {
-		const timer = setInterval(() => {
-			if (pageTab === 'progress') return;
-			if (streamState === 'open') return;
-			void refreshRunJobs({ keepSelection: true });
+		void data.experiment.experiment_id;
+		void data.source;
+		if (!SHOW_RUNOPS_SIDEBAR || pageTab !== 'runops') return;
+		return startVisiblePolling(async (signal) => {
+			if (streamState !== 'open') await refreshRunJobs({ keepSelection: true, signal });
 		}, 4000);
-		return () => clearInterval(timer);
 	});
 
 	$effect(() => {
+		if (!SHOW_RUNOPS_SIDEBAR || pageTab !== 'runops' || !documentVisible) return;
 		const jobId = selectedJobId;
-		void activateMonitor(jobId);
+		void data.source;
+		untrack(() => { void activateMonitor(jobId); });
 		return () => {
 			monitorGeneration += 1;
 			closeMonitorStream();
@@ -1028,7 +1045,9 @@
 		}
 	}
 
-	async function refreshRunJobs({ keepSelection = true }: { keepSelection: boolean }) {
+	async function refreshRunJobs({ keepSelection = true, signal }: { keepSelection: boolean; signal?: AbortSignal }) {
+		if (jobsBusy) return;
+		const api = createApi(globalThis.fetch, signal);
 		const generation = ++jobsRefreshGeneration;
 		jobsBusy = true;
 		jobsError = null;
@@ -1039,7 +1058,7 @@
 				offset: 0,
 				...data.source
 			});
-			if (generation !== jobsRefreshGeneration) return;
+			if (signal?.aborted || generation !== jobsRefreshGeneration) return;
 			runJobs = sortedJobs(result.items);
 			runJobsTotal = result.total;
 			if (!keepSelection || !selectedJobId || !runJobs.some((item) => item.job_id === selectedJobId)) {
@@ -1049,7 +1068,7 @@
 					? runJobs.find((item) => item.job_id === selectedJobId) ?? selectedJob
 					: null;
 		} catch (error) {
-			if (generation !== jobsRefreshGeneration) return;
+			if (signal?.aborted || generation !== jobsRefreshGeneration) return;
 			jobsError = error instanceof Error ? error.message : 'Failed to refresh jobs.';
 		} finally {
 			if (generation !== jobsRefreshGeneration) return;
@@ -1057,10 +1076,11 @@
 		}
 	}
 
-	async function refreshProgressLifecycles() {
+	async function refreshProgressLifecycles(signal: AbortSignal) {
+		const api = createApi(globalThis.fetch, signal);
 		const generation = ++progressPollGeneration;
-		await refreshRunJobs({ keepSelection: true });
-		if (generation !== progressPollGeneration) return;
+		await refreshRunJobs({ keepSelection: true, signal });
+		if (signal.aborted || generation !== progressPollGeneration) return;
 
 		const runIds = new Set<string>();
 		for (const job of runJobs) {
@@ -1084,7 +1104,7 @@
 				return [runId, lifecycle] as const;
 			})
 		);
-		if (generation !== progressPollGeneration) return;
+		if (signal.aborted || generation !== progressPollGeneration) return;
 
 		const next = new Map<string, RunLifecycle>();
 		const existing = runLifecycles;
@@ -1379,7 +1399,7 @@
 		</div>
 
 		<div class="flex-1 min-h-0 overflow-auto divide-y divide-border/50">
-			{#each sortedOps as op (op.op_id)}
+			{#each sortedOps as op (`${op.op_type}:${op.op_id}`)}
 				{@const isSelected = selectedOp?.id === op.op_id && selectedOp?.type === op.op_type}
 				<button
 					type="button"
@@ -1432,7 +1452,7 @@
 				<MarkdownDoc
 					borderless
 					label="Experiment"
-					load={() => api.getExperimentDoc(data.experiment.experiment_id, 'EXPERIMENT.md', data.source)}
+					load={(signal) => createApi(globalThis.fetch, signal).getExperimentDoc(data.experiment.experiment_id, 'EXPERIMENT.md', data.source)}
 					variant="experiment"
 					experimentContext={experimentDocContext}
 					readOnly={readOnly}
@@ -1586,7 +1606,7 @@
 						</div>
 						<div class="flex-1 min-w-[12rem] h-2 rounded-full bg-white/5 overflow-hidden">
 							<div
-								class="h-full bg-primary transition-all"
+								class="h-full bg-primary transition-[width]"
 								style:width="{completionPercent}%"
 							></div>
 						</div>
@@ -2136,7 +2156,7 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each sortedOps as op (op.op_id)}
+								{#each sortedOps as op (`${op.op_type}:${op.op_id}`)}
 									{@const isSelected = selectedOp?.id === op.op_id && selectedOp?.type === op.op_type}
 									<tr
 										class="group cursor-pointer transition-colors hover:bg-white/[0.03] {isSelected ? '' : 'odd:bg-white/[0.015]'}"
@@ -2172,7 +2192,7 @@
 								runs={data.runs}
 								source={data.source}
 								readOnly={readOnly}
-								onClose={() => (selectedOp = null)}
+								onClose={() => { selectedOp = null; runOpsView = 'table'; }}
 							/>
 						{/key}
 					</div>
@@ -2182,7 +2202,7 @@
 							studyId={selectedOp.id}
 							experimentId={data.experiment.experiment_id}
 							source={data.source}
-							onClose={() => (selectedOp = null)}
+							onClose={() => { selectedOp = null; runOpsView = 'table'; }}
 						/>
 					</div>
 				{:else if selectedOp?.type === 'ensemble'}
@@ -2191,7 +2211,7 @@
 							ensembleId={selectedOp.id}
 							experimentId={data.experiment.experiment_id}
 							source={data.source}
-							onClose={() => (selectedOp = null)}
+							onClose={() => { selectedOp = null; runOpsView = 'table'; }}
 						/>
 					</div>
 				{:else}

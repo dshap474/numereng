@@ -1,3 +1,4 @@
+<!-- Plot HPO progress for either objective direction. USAGE: <TrialConvergenceChart trials={trials} direction="minimize" /> -->
 <script lang="ts">
 	interface Trial {
 		number?: number;
@@ -10,26 +11,39 @@
 	interface Props {
 		trials: Trial[];
 		class?: string;
+		direction?: string | null;
 	}
 
-	let { trials, class: className = '' }: Props = $props();
+	let { trials, direction = 'maximize', class: className = '' }: Props = $props();
 
 	let completedTrials = $derived(
 		trials
-			.filter((t) => (t.state === 'COMPLETE' || t.state == null) && t.value != null)
+			.filter((t) => (t.state === 'COMPLETE' || t.state == null) && typeof t.value === 'number' && Number.isFinite(t.value))
 			.sort((a, b) => (a.number ?? a.trial_number ?? 0) - (b.number ?? b.trial_number ?? 0))
 	);
 
+	// --------------------------------------------------------------------------- //
+	// Objective and bounds
+	// --------------------------------------------------------------------------- //
 	let bestSoFar = $derived.by(() => {
-		let best = -Infinity;
+		const minimize = direction?.toLowerCase() === 'minimize';
+		let best = minimize ? Infinity : -Infinity;
 		return completedTrials.map((t) => {
-			if (t.value != null && t.value > best) best = t.value;
+			if (t.value != null && (minimize ? t.value < best : t.value > best)) best = t.value;
 			return { ...t, best_so_far: best };
 		});
 	});
 
-	let yMin = $derived(Math.min(...completedTrials.map((t) => t.value ?? 0)) * 0.95);
-	let yMax = $derived(Math.max(...completedTrials.map((t) => t.value ?? 0)) * 1.05);
+	let bounds = $derived.by(() => {
+		if (completedTrials.length === 0) return { min: 0, max: 1 };
+		const values = completedTrials.map((t) => t.value ?? 0);
+		const min = Math.min(...values);
+		const max = Math.max(...values);
+		const padding = Math.max((max - min) * 0.05, Math.abs(max) * 0.05, 0.001);
+		return { min: min - padding, max: max + padding };
+	});
+	let yMin = $derived(bounds.min);
+	let yMax = $derived(bounds.max);
 	let xMax = $derived(completedTrials.length);
 
 	function scaleX(i: number, width: number): number {

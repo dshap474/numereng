@@ -1,6 +1,11 @@
+/** Development-only performance diagnostics. USAGE: mark(name), measure(name, start, end). */
 import { dev } from '$app/environment';
 
+// --------------------------------------------------------------------------- //
+// Performance entries
+// --------------------------------------------------------------------------- //
 let observersStarted = false;
+const markNames = new Set<string>();
 
 function canMeasure(): boolean {
 	return dev && typeof window !== 'undefined' && typeof performance !== 'undefined';
@@ -8,6 +13,16 @@ function canMeasure(): boolean {
 
 export function mark(name: string): void {
 	if (!canMeasure()) return;
+	performance.clearMarks(name);
+	markNames.delete(name);
+	markNames.add(name);
+	if (markNames.size > 128) {
+		const oldest = markNames.values().next().value;
+		if (oldest !== undefined) {
+			performance.clearMarks(oldest);
+			markNames.delete(oldest);
+		}
+	}
 	performance.mark(name);
 }
 
@@ -17,6 +32,8 @@ export function measure(name: string, start: string, end: string): void {
 		performance.measure(name, start, end);
 	} catch {
 		// Ignore missing mark pairs in local dev instrumentation.
+	} finally {
+		performance.clearMeasures(name);
 	}
 }
 

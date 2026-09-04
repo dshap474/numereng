@@ -1,5 +1,6 @@
+<!-- Read-only detail panel with cancellable selection loads. USAGE: select a study or ensemble in Run Ops. -->
 <script lang="ts">
-	import { api, type HpoStudy, type HpoTrial } from '$lib/api/client';
+	import { createApi, type HpoStudy, type HpoTrial } from '$lib/api/client';
 	import TrialConvergenceChart from '$lib/components/charts/TrialConvergenceChart.svelte';
 	import { withSourceHref, type SourceContext } from '$lib/source';
 	import { fmt } from '$lib/utils';
@@ -21,7 +22,12 @@
 	let study = $state<HpoStudy | null>(null);
 	let trials = $state<HpoTrial[]>([]);
 
+	// --------------------------------------------------------------------------- //
+	// Selection lifecycle
+	// --------------------------------------------------------------------------- //
 	$effect(() => {
+		const controller = new AbortController();
+		const api = createApi(globalThis.fetch, controller.signal);
 		const id = studyId;
 		loading = true;
 		error = null;
@@ -29,17 +35,18 @@
 		trials = [];
 		Promise.all([api.getStudy(id, source), api.getStudyTrials(id, source)]).then(
 			([s, t]) => {
-				if (studyId !== id) return;
+				if (controller.signal.aborted) return;
 				study = s;
 				trials = t;
 				loading = false;
 			},
 			(err) => {
-				if (studyId !== id) return;
+				if (controller.signal.aborted) return;
 				error = err instanceof Error ? err.message : 'Failed to load study.';
 				loading = false;
 			}
 		);
+		return () => controller.abort();
 	});
 
 	let bestTrial = $derived.by(() => {
@@ -103,7 +110,7 @@
 				<div>
 					<div class="flex items-center gap-2">
 						<span class="inline-block rounded px-1.5 py-0.5 text-[10px] uppercase bg-violet-500/20 text-violet-300">HPO</span>
-						<h1 class="text-xl font-semibold">{study.name || study.study_id}</h1>
+						<h1 class="text-xl font-semibold">{study.name || study.study_name || study.study_id}</h1>
 						<span class="inline-block rounded px-2 py-0.5 text-xs uppercase {statusClass(study.status)}">
 							{study.status ?? 'unknown'}
 						</span>
@@ -128,7 +135,7 @@
 			</div>
 			<div class="rounded-lg border border-border bg-card px-4 py-3">
 				<div class="text-xs text-muted-foreground uppercase">Trials</div>
-				<div class="mt-1 font-medium">{study.n_completed ?? 0} / {study.n_trials ?? '?'}</div>
+				<div class="mt-1 font-medium">{study.n_completed ?? study.completed_trials ?? 0} / {study.n_trials ?? '?'}</div>
 			</div>
 			<div class="rounded-lg border border-border bg-card px-4 py-3">
 				<div class="text-xs text-muted-foreground uppercase">Best Value</div>

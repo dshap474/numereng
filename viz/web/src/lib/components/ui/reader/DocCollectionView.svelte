@@ -1,7 +1,8 @@
+<!-- Browse local documentation without stale selection responses. USAGE: <DocCollectionView variant="numereng" /> -->
 <script lang="ts">
 	import { page } from '$app/stores';
 	import { goto } from '$app/navigation';
-	import { api, type NumeraiDocTree, type NumeraiDocNode } from '$lib/api/client';
+	import { createApi, type NumeraiDocTree, type NumeraiDocNode } from '$lib/api/client';
 	import { renderMarkdown } from '$lib/markdown/render';
 	import ReaderSidebar from './ReaderSidebar.svelte';
 	import ReaderWorkspace from './ReaderWorkspace.svelte';
@@ -12,6 +13,7 @@
 
 	let tree = $state<NumeraiDocTree | null>(null);
 	let content = $state('');
+	let loadedPath = $state('README.md');
 	let loading = $state(true);
 	let docLoading = $state(false);
 	let error = $state('');
@@ -41,19 +43,27 @@
 
 	let selectedPath = $derived($page.url.searchParams.get('path') || DEFAULT_DOC_PATH);
 
-	async function loadTree() {
+	async function loadTree(signal: AbortSignal) {
+		const api = createApi(globalThis.fetch, signal);
+		loading = true;
+		error = '';
 		try {
-			tree = variant === 'numerai' ? await api.getNumeraiDocTree() : await api.getNumerengDocTree();
+			const next = variant === 'numerai' ? await api.getNumeraiDocTree() : await api.getNumerengDocTree();
+			if (signal.aborted) return;
+			tree = next;
 			if (tree) {
 				expandedSections = new Set(tree.sections.map((s) => s.heading));
 				expandedForumYears = new Set();
 			}
 		} catch (e) {
-			error = e instanceof Error ? e.message : 'Failed to load doc tree';
+			if (!signal.aborted) error = e instanceof Error ? e.message : 'Failed to load doc tree';
+		} finally {
+			if (!signal.aborted) loading = false;
 		}
 	}
 
-	async function loadContent(path: string) {
+	async function loadContent(path: string, signal: AbortSignal) {
+		const api = createApi(globalThis.fetch, signal);
 		docLoading = true;
 		const requestedPath = (path || DEFAULT_DOC_PATH).trim() || DEFAULT_DOC_PATH;
 
@@ -63,6 +73,8 @@
 					? await api.getNumeraiDocContent(requestedPath)
 					: await api.getNumerengDocContent(requestedPath);
 
+			if (signal.aborted) return;
+			loadedPath = requestedPath;
 			if (res.exists) {
 				content = res.content;
 				docNotice = '';
@@ -81,7 +93,9 @@
 					variant === 'numerai'
 						? await api.getNumeraiDocContent(DEFAULT_DOC_PATH)
 						: await api.getNumerengDocContent(DEFAULT_DOC_PATH);
+				if (signal.aborted) return;
 				if (fallback.exists) {
+					loadedPath = DEFAULT_DOC_PATH;
 					content = fallback.content;
 					docNotice = `Document not found: ${requestedPath}. Showing ${DEFAULT_DOC_PATH} instead.`;
 					goto(`${variantConfig.baseHref}?path=${encodeURIComponent(DEFAULT_DOC_PATH)}`, {
@@ -94,9 +108,10 @@
 
 			content = `*Document not found: ${requestedPath}*`;
 		} catch (e) {
+			if (signal.aborted) return;
 			content = `*Error loading document: ${e instanceof Error ? e.message : 'unknown'}*`;
 		} finally {
-			docLoading = false;
+			if (!signal.aborted) docLoading = false;
 		}
 	}
 
@@ -150,25 +165,28 @@
 		try {
 			return renderMarkdown(content, {
 				surface: variant === 'numerai' ? 'docs_numerai' : 'docs',
-				currentPath: selectedPath
+				currentPath: loadedPath
 			});
 		} catch {
 			return '<p>Failed to parse markdown.</p>';
 		}
 	});
 
+	// --------------------------------------------------------------------------- //
+	// Collection and document lifecycles
+	// --------------------------------------------------------------------------- //
 	$effect(() => {
 		void variant;
-		loadTree().then(() => {
-			loading = false;
-		});
+		const controller = new AbortController();
+		void loadTree(controller.signal);
+		return () => controller.abort();
 	});
 
 	$effect(() => {
 		void variant;
-		if (selectedPath) {
-			loadContent(selectedPath);
-		}
+		const controller = new AbortController();
+		void loadContent(selectedPath, controller.signal);
+		return () => controller.abort();
 	});
 </script>
 

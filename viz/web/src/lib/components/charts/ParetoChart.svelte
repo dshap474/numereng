@@ -1,3 +1,4 @@
+<!-- Plot run tradeoffs with stable series grouping. USAGE: <ParetoChart runs={runs} colorMode="target" /> -->
 <script lang="ts">
 	import { ScatterChart, Tooltip } from 'layerchart';
 
@@ -53,6 +54,7 @@
 	];
 
 	let highlightedSeries = $state<string | null>(null);
+	const clipId = $props.id();
 
 	function formatModelName(value: string): string {
 		const normalized = value.replace(/[_-]+/g, ' ').trim();
@@ -122,6 +124,9 @@
 		metricMode === 'native' ? 'No native CORR/MMC data' : 'No payout-target CORR/MMC data'
 	);
 
+	// --------------------------------------------------------------------------- //
+	// Series grouping (independent of hover state)
+	// --------------------------------------------------------------------------- //
 	let seriesConfig = $derived.by(() => {
 		if (colorMode === 'default') return undefined;
 
@@ -140,18 +145,11 @@
 		}
 
 		const sortedKeys = [...groups.keys()].sort();
-		const hl = highlightedSeries;
 		return sortedKeys.map((key, i) => ({
 			key,
 			label: groups.get(key)!.label,
 			data: groups.get(key)!.data,
-			color: PALETTE[i % PALETTE.length],
-			props: hl
-				? {
-						opacity: key === hl ? 1 : 0.15,
-						r: key === hl ? 7 : 4
-					}
-				: undefined
+			color: PALETTE[i % PALETTE.length]
 		}));
 	});
 
@@ -324,11 +322,11 @@
 	{@const bottom = yScale(yDom[0])}
 	{@const bands = computeBands(xDom[0], xDom[1], yDom[0], yDom[1], isoValues, corrWeight, mmcWeight, xScale, yScale)}
 	<defs>
-		<clipPath id="chart-clip">
+		<clipPath id={clipId}>
 			<rect x={left} y={top} width={right - left} height={bottom - top} />
 		</clipPath>
 	</defs>
-		<g clip-path="url(#chart-clip)">
+		<g clip-path={`url(#${clipId})`}>
 			{#each bands as band, i (i)}
 				<polygon points={band.points} fill="#000000" fill-opacity={band.even ? 0.085 : 0.045} stroke="none" />
 			{/each}
@@ -423,8 +421,8 @@
 							{@render isoContent(context)}
 						{/if}
 					{/snippet}
-					{#snippet marks({ context, visibleSeries })}
-						{#each visibleSeries as s, i (s.key)}
+					{#snippet marks({ context })}
+						{#each context.series.visibleSeries as s, i (s.key)}
 							{@const color = s.color ?? PALETTE[i % PALETTE.length]}
 							{@const hl = highlightedSeries}
 							{@const op = hl ? (s.key === hl ? 1 : 0.15) : 0.85}

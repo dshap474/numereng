@@ -1,3 +1,4 @@
+<!-- Decorative launch page with visibility-aware animation. USAGE: route / -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 
@@ -19,28 +20,65 @@
 	onMount(() => {
 		barHeights = Array.from({ length: 40 }, () => Math.random() * 100);
 
-		const intervalId = window.setInterval(() => {
-			barHeights = barHeights.map(() => randomBarHeight());
-		}, 150);
+		// --------------------------------------------------------------------------- //
+		// Animation lifecycle
+		// --------------------------------------------------------------------------- //
+		const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
+		let intervalId: number | undefined;
+		let animationFrame = 0;
+		let lastFrame = -Infinity;
+		let drawNoise: ((time: number) => void) | undefined;
+		let releaseGraphics = () => {};
+		const loop = (time: number) => {
+			// Grain needs only 30fps, even on a 120Hz display.
+			if (time - lastFrame >= 1000 / 30) {
+				drawNoise?.(time);
+				lastFrame = time;
+			}
+			animationFrame = requestAnimationFrame(loop);
+		};
+		const updateMotion = () => {
+			clearInterval(intervalId);
+			cancelAnimationFrame(animationFrame);
+			if (document.hidden) return;
+			if (motion.matches) {
+				drawNoise?.(performance.now());
+				return;
+			}
+			intervalId = window.setInterval(() => {
+				barHeights = barHeights.map(() => randomBarHeight());
+			}, 150);
+			if (drawNoise) animationFrame = requestAnimationFrame(loop);
+		};
+		const cleanup = () => {
+			clearInterval(intervalId);
+			cancelAnimationFrame(animationFrame);
+			document.removeEventListener('visibilitychange', updateMotion);
+			motion.removeEventListener('change', updateMotion);
+			releaseGraphics();
+		};
+		document.addEventListener('visibilitychange', updateMotion);
+		motion.addEventListener('change', updateMotion);
+		updateMotion();
 
 		if (!noiseCanvas || !terminalEl) {
-			return () => {
-				window.clearInterval(intervalId);
-			};
+			return cleanup;
 		}
 
 		const gl = noiseCanvas.getContext('webgl');
 		if (!gl) {
-			return () => {
-				window.clearInterval(intervalId);
-			};
+			return cleanup;
 		}
 
 		const resize = () => {
 			if (!noiseCanvas || !terminalEl) return;
-			noiseCanvas.width = terminalEl.clientWidth;
-			noiseCanvas.height = terminalEl.clientHeight;
+			const width = terminalEl.clientWidth;
+			const height = terminalEl.clientHeight;
+			if (noiseCanvas.width === width && noiseCanvas.height === height) return;
+			noiseCanvas.width = width;
+			noiseCanvas.height = height;
 			gl.viewport(0, 0, noiseCanvas.width, noiseCanvas.height);
+			if (motion.matches && !document.hidden) drawNoise?.(performance.now());
 		};
 
 		const compileShader = (type: number, source: string): WebGLShader | null => {
@@ -74,18 +112,16 @@
 		const vertexShader = compileShader(gl.VERTEX_SHADER, vertexSource);
 		const fragmentShader = compileShader(gl.FRAGMENT_SHADER, fragmentSource);
 		if (!vertexShader || !fragmentShader) {
-			return () => {
-				window.clearInterval(intervalId);
-			};
+			gl.deleteShader(vertexShader);
+			gl.deleteShader(fragmentShader);
+			return cleanup;
 		}
 
 		const program = gl.createProgram();
 		if (!program) {
 			gl.deleteShader(vertexShader);
 			gl.deleteShader(fragmentShader);
-			return () => {
-				window.clearInterval(intervalId);
-			};
+			return cleanup;
 		}
 
 		gl.attachShader(program, vertexShader);
@@ -96,9 +132,7 @@
 			gl.deleteProgram(program);
 			gl.deleteShader(vertexShader);
 			gl.deleteShader(fragmentShader);
-			return () => {
-				window.clearInterval(intervalId);
-			};
+			return cleanup;
 		}
 
 		gl.useProgram(program);
@@ -108,9 +142,7 @@
 			gl.deleteProgram(program);
 			gl.deleteShader(vertexShader);
 			gl.deleteShader(fragmentShader);
-			return () => {
-				window.clearInterval(intervalId);
-			};
+			return cleanup;
 		}
 
 		gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -129,9 +161,7 @@
 		const resolution = gl.getUniformLocation(program, 'res');
 		const time = gl.getUniformLocation(program, 't');
 
-		let animationFrame = 0;
-
-		const loop = (frameTime: number) => {
+		drawNoise = (frameTime: number) => {
 			if (!noiseCanvas) return;
 			if (resolution) {
 				gl.uniform2f(resolution, noiseCanvas.width, noiseCanvas.height);
@@ -140,22 +170,21 @@
 				gl.uniform1f(time, frameTime);
 			}
 			gl.drawArrays(gl.TRIANGLES, 0, 6);
-			animationFrame = window.requestAnimationFrame(loop);
 		};
 
-		window.addEventListener('resize', resize);
+		const observer = new ResizeObserver(resize);
+		observer.observe(terminalEl);
 		resize();
-		animationFrame = window.requestAnimationFrame(loop);
+		updateMotion();
 
-		return () => {
-			window.clearInterval(intervalId);
-			window.removeEventListener('resize', resize);
-			window.cancelAnimationFrame(animationFrame);
+		releaseGraphics = () => {
+			observer.disconnect();
 			gl.deleteBuffer(buffer);
 			gl.deleteProgram(program);
 			gl.deleteShader(vertexShader);
 			gl.deleteShader(fragmentShader);
 		};
+		return cleanup;
 	});
 </script>
 
@@ -266,7 +295,7 @@
 			<span class="sys-label">RUN_METRIC_SERIES</span>
 			<div class="spectrum-bars" id="bars">
 				{#each barHeights as height, index (`bar-${index}`)}
-					<div class="bar" style={`height: ${height}%`}></div>
+					<div class="bar" style:transform={`scaleY(${height / 100})`}></div>
 				{/each}
 			</div>
 		</section>
@@ -439,6 +468,8 @@
 
 	.bar {
 		flex: 1;
+		height: 100%;
+		transform-origin: bottom;
 		background: var(--ink);
 		opacity: 0.6;
 	}

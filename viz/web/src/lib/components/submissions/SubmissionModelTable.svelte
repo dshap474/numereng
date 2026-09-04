@@ -41,12 +41,6 @@
 		{ value: 'rounds', label: 'rounds' }
 	];
 
-	// `Select` exposes a bindable string; keep one local mirror and push changes upward.
-	let sortValue = $state<string>(sortKey);
-
-	$effect(() => {
-		onSortChange(sortValue as SubmissionSortKey);
-	});
 
 	// ----------------------------------------------------------------------- //
 	// Aggregates
@@ -113,7 +107,7 @@
 		<label class="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
 			Sort
 			<div class="mt-1 w-40">
-				<Select options={sortOptions} bind:value={sortValue} size="xs" ariaLabel="Sort submitted models" />
+				<Select options={sortOptions} bind:value={() => sortKey, (value) => onSortChange(value as SubmissionSortKey)} size="xs" ariaLabel="Sort submitted models" />
 			</div>
 		</label>
 	</div>

@@ -1,3 +1,4 @@
+<!-- Inspect an HPO study and its objective history. USAGE: route /experiments/[id]/studies/[studyId] -->
 <script lang="ts">
 	import type { HpoStudy, HpoTrial } from '$lib/api/client';
 	import TrialConvergenceChart from '$lib/components/charts/TrialConvergenceChart.svelte';
@@ -62,7 +63,7 @@
 			href={withSourceHref(`/experiments/${data.experimentId}`, data.source)}
 			class="text-sm text-muted-foreground hover:text-foreground transition-colors"
 		>&larr; Experiment</a>
-		<h1 class="text-xl font-semibold">{data.study.name || data.study.study_id}</h1>
+		<h1 class="text-xl font-semibold">{data.study.name || data.study.study_name || data.study.study_id}</h1>
 		<span class="inline-block rounded px-2 py-0.5 text-xs uppercase {statusClass(data.study.status)}">
 			{data.study.status ?? 'unknown'}
 		</span>
@@ -76,7 +77,7 @@
 		</div>
 		<div class="rounded-lg border border-border bg-card px-4 py-3">
 			<div class="text-xs text-muted-foreground uppercase">Trials</div>
-			<div class="mt-1 font-medium">{data.study.n_completed ?? 0} / {data.study.n_trials ?? '?'}</div>
+			<div class="mt-1 font-medium">{data.study.n_completed ?? data.study.completed_trials ?? 0} / {data.study.n_trials ?? '?'}</div>
 		</div>
 		<div class="rounded-lg border border-border bg-card px-4 py-3">
 			<div class="text-xs text-muted-foreground uppercase">Best Value</div>
@@ -102,7 +103,7 @@
 		<div class="rounded-lg border border-border bg-card p-4">
 			<h2 class="text-sm font-medium mb-3">Trial Convergence</h2>
 			<div class="h-64">
-				<TrialConvergenceChart trials={data.trials} class="h-full" />
+				<TrialConvergenceChart trials={data.trials} direction={data.study.direction} class="h-full" />
 			</div>
 		</div>
 	{/if}

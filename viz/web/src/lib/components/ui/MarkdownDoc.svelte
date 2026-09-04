@@ -1,3 +1,4 @@
+<!-- Read-only markdown reader with stale-load protection. USAGE: <MarkdownDoc label="Report" load={loadReport} /> -->
 <script lang="ts">
 	import ExperimentDocHeader from '$lib/components/ui/ExperimentDocHeader.svelte';
 	import {
@@ -22,7 +23,7 @@
 		readOnlyMessage = 'Read-only mode: editing is disabled.'
 	}: {
 		label: string;
-		load: () => Promise<{ content: string; exists: boolean }>;
+		load: (signal?: AbortSignal) => Promise<{ content: string; exists: boolean }>;
 		save?: ((content: string) => Promise<void>) | null;
 		tabs?: Array<{ key: string; label: string }>;
 		activeTab?: string | null;
@@ -61,20 +62,27 @@
 		}
 	});
 
+	// --------------------------------------------------------------------------- //
+	// Document request lifecycle
+	// --------------------------------------------------------------------------- //
 	$effect(() => {
+		const controller = new AbortController();
 		loading = true;
 		error = null;
-		load()
+		load(controller.signal)
 			.then((result) => {
+				if (controller.signal.aborted) return;
 				content = result.content;
 				exists = result.exists;
 			})
 			.catch((err) => {
+				if (controller.signal.aborted) return;
 				error = err instanceof Error ? err.message : 'Failed to load document.';
 			})
 			.finally(() => {
-				loading = false;
+				if (!controller.signal.aborted) loading = false;
 			});
+		return () => controller.abort();
 	});
 
 	function startEditing() {
