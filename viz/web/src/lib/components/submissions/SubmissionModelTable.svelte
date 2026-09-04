@@ -90,30 +90,28 @@
 	class="flex min-h-0 flex-col border-b-[1.5px] border-white/12 bg-[#111115] xl:border-r-[1.5px] xl:border-b-0"
 >
 	<div
-		class="flex shrink-0 flex-wrap items-end justify-between gap-3 border-y-[1.5px] border-white/12 bg-card px-5 py-4"
+		class="flex min-h-[88px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-card px-5 py-4"
 	>
 		<div>
-			<p class="font-mono text-[11px] uppercase tracking-[0.28em] text-muted-foreground">Live submissions</p>
-			<h2 class="mt-2 text-lg font-semibold text-foreground">Submitted models</h2>
+			<h2 class="text-base font-semibold text-foreground">Models <span class="ml-1.5 text-sm font-normal tabular-nums text-muted-foreground">{totals.models}</span></h2>
 			<p class="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-				<span class="font-mono tabular-nums">{totals.models} models</span>
-				<span class="font-mono tabular-nums">{totals.resolved} resolved rounds</span>
-				<span class="font-mono tabular-nums">{totals.resolving} resolving</span>
+				<span class="tabular-nums">{totals.resolved} resolved rounds</span>
+				<span class="tabular-nums">{totals.resolving} resolving</span>
 				{#if totals.missingMetadata > 0}
 					<span class="text-amber-300/90">{totals.missingMetadata} without upload metadata</span>
 				{/if}
 			</p>
 		</div>
-		<label class="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
+		<label class="flex items-center gap-2 text-xs text-muted-foreground">
 			Sort
-			<div class="mt-1 w-40">
+			<div class="w-32">
 				<Select options={sortOptions} bind:value={() => sortKey, (value) => onSortChange(value as SubmissionSortKey)} size="xs" ariaLabel="Sort submitted models" />
 			</div>
 		</label>
 	</div>
 
-	<div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto">
-		<table class="w-full table-fixed text-left text-sm">
+	<div class="min-h-0 flex-1 overflow-auto">
+		<table class="w-full min-w-[36rem] table-fixed text-left text-sm">
 			<thead
 				class="sticky top-0 z-10 bg-card text-[11px] uppercase tracking-[0.16em] text-muted-foreground shadow-[inset_0_-1px_0_rgba(255,255,255,0.08)]"
 			>

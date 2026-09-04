@@ -123,17 +123,16 @@
 			Select a model to see its deployment metadata and live rounds.
 		</div>
 	{:else}
-		<div class="shrink-0 border-y-[1.5px] border-white/12 bg-card px-5 py-4">
+		<div class="flex min-h-[88px] shrink-0 flex-col justify-center border-b border-white/10 bg-card px-5 py-4">
 			<div class="flex items-start justify-between gap-3">
 				<div class="min-w-0">
-					<p class="font-mono text-[11px] uppercase tracking-[0.28em] text-muted-foreground">Selected model</p>
-					<h2 class="mt-2 truncate font-mono text-lg font-semibold text-foreground">{item.model_name}</h2>
+					<h2 class="truncate font-mono text-base font-semibold text-foreground">{item.model_name}</h2>
 					<p class="mt-1 text-xs text-muted-foreground">
 						{formatStatusLabel(item.summary.status ?? item.summary.refresh_status)}
 					</p>
 				</div>
-				<span class="shrink-0 rounded-md border border-white/10 px-2 py-1 text-xs text-muted-foreground">
-					{loading ? 'loading' : `${rounds.length} rounds`}
+				<span class="shrink-0 pt-0.5 text-xs tabular-nums text-muted-foreground">
+					{loading ? 'Loading…' : `${rounds.length} ${rounds.length === 1 ? 'round' : 'rounds'}`}
 				</span>
 			</div>
 		</div>
