@@ -574,7 +574,7 @@
 
 	.shell-sidebar {
 		border-right: 1px solid var(--color-reader-sidebar-border);
-		background: var(--color-reader-sidebar-background);
+		background: #000;
 	}
 
 	.shell-brand-link {
