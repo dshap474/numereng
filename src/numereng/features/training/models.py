@@ -1,4 +1,9 @@
-"""Data structures for training feature workflows."""
+"""Data structures and memory-conscious batch extraction for training workflows.
+
+USAGE:
+    batch = build_model_data_loader(full=frame, x_cols=features, era_col="era",
+                                    target_col="target", id_col="id").load(["0001"])
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+import numpy as np
 import pandas as pd
 
 from numereng.features.scoring.metrics import attach_benchmark_predictions
@@ -18,6 +24,11 @@ _KNOWN_X_GROUPS = {
     "baseline",
 }
 _DEFAULT_X_GROUPS = ("features",)
+
+
+# --------------------------------------------------------------------------- #
+# Data batches and providers
+# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -42,11 +53,19 @@ class ModelDataLoader:
 
     def load(self, eras: Sequence[object]) -> ModelDataBatch:
         """Load one batch for a set of eras."""
-        subset = self.full[self.full[self.era_col].isin(eras)]
-        X = subset[list(self.x_cols)]
-        y = subset[self.target_col]
-        era = subset[self.era_col]
-        ids = _subset_id_series(subset, self.id_col)
+        rows = np.flatnonzero(self.full[self.era_col].isin(eras).to_numpy())
+        index = self.full.index.take(rows)
+        # Copy each selected column only once. A wide intermediate row subset
+        # followed by X = subset[features] otherwise duplicates the whole fold.
+        X = pd.DataFrame({name: self.full[name].array.take(rows) for name in self.x_cols}, index=index, copy=False)
+        y = pd.Series(self.full[self.target_col].array.take(rows), index=index, name=self.target_col, copy=False)
+        era = pd.Series(self.full[self.era_col].array.take(rows), index=index, name=self.era_col, copy=False)
+        full_ids = _subset_id_series(self.full, self.id_col)
+        ids = (
+            pd.Series(full_ids.array.take(rows), index=index, name=self.id_col, copy=False)
+            if full_ids is not None
+            else None
+        )
         return ModelDataBatch(X=X, y=y, era=era, id=ids)
 
     def list_eras(self) -> list[object]:
@@ -90,7 +109,9 @@ class LazyParquetFoldDataProvider:
                     era_col=self.era_col,
                     id_col=self.id_col,
                 )
-        X = frame[list(self.x_cols)]
+        # This frame is private to this load; share its final feature buffers
+        # instead of copying them again just to remove labels/identifiers.
+        X = pd.DataFrame({name: frame[name] for name in self.x_cols}, index=frame.index, copy=False)
         y = frame[self.target_col]
         era = frame[self.era_col]
         ids = frame[self.id_col] if self.id_col else None

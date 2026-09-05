@@ -1,4 +1,9 @@
-"""Repository helpers for training configuration, data IO, and artifacts."""
+"""Repository helpers for training configuration, bounded data IO, and artifacts.
+
+USAGE:
+    load_fold_data_lazy(paths, eras=["0001"], columns=cols, era_col="era", id_col="id")
+    load_full_data(client, "v5.3", "non_downsampled", features, "era", "target", "id")
+"""
 
 from __future__ import annotations
 
@@ -14,6 +19,7 @@ from numereng.config.training import TrainingConfigLoaderError, load_training_co
 from numereng.features.scoring.artifacts import PersistedScoringArtifacts, persist_scoring_artifacts
 from numereng.features.scoring.models import CanonicalScoringStage, ScoringArtifactBundle
 from numereng.features.store.layout import ensure_store_root_not_nested
+from numereng.features.training._bounded_parquet import read_training_parquet
 from numereng.features.training.client import TrainingDataClient
 from numereng.features.training.errors import TrainingConfigError, TrainingDataError
 from numereng.platform.parquet import write_parquet
@@ -484,6 +490,11 @@ def list_lazy_source_eras(
     return sorted(set(eras), key=_era_sort_key)
 
 
+# --------------------------------------------------------------------------- #
+# Modeling data reads
+# --------------------------------------------------------------------------- #
+
+
 def load_fold_data_lazy(
     source_paths: tuple[Path, ...],
     *,
@@ -493,38 +504,22 @@ def load_fold_data_lazy(
     id_col: str | None,
     include_validation_only: bool = True,
 ) -> pd.DataFrame:
-    """Load one fold-scoped dataframe with parquet predicate/projection pushdown."""
+    """Load one fold with bounded decoding and one final feature allocation."""
     if not eras:
         return pd.DataFrame(columns=columns)
 
-    frames: list[pd.DataFrame] = []
-    for source_path in source_paths:
-        source_validation_only = _resolve_source_validation_filter(
-            source_path,
-            include_validation_only=include_validation_only,
-        )
-        scanned = _scan_parquet_source(
-            source_path,
-            columns=columns,
-            era_values=eras,
-            era_col=era_col,
-            include_validation_only=source_validation_only,
-        )
-        if not scanned.empty:
-            frames.append(scanned)
+    merged = read_training_parquet(
+        [
+            (path, _resolve_source_validation_filter(path, include_validation_only=include_validation_only))
+            for path in source_paths
+        ],
+        columns=columns,
+        eras=eras,
+        era_col=era_col,
+        keep_validation_nulls=True,
+    )
 
-    if not frames:
-        return pd.DataFrame(columns=columns)
-
-    merged = pd.concat(frames, ignore_index=False)
-
-    ordered = [col for col in columns if col in merged.columns]
-    merged = merged[ordered]
-
-    if id_col and id_col not in merged.columns:
-        merged[id_col] = merged.index
-
-    return merged
+    return _restore_id_column(merged, id_col)
 
 
 def load_full_data(
@@ -540,7 +535,7 @@ def load_full_data(
     *,
     data_root: Path = DEFAULT_DATASETS_DIR,
 ) -> pd.DataFrame:
-    """Load one full modeling dataframe with selected columns."""
+    """Load selected columns directly into their final combined feature storage."""
     extra_cols = extra_cols or []
     projected_columns = _dedupe_columns([era_col, target_col, *features, *extra_cols])
     if id_col:
@@ -553,97 +548,46 @@ def load_full_data(
             dataset_variant=dataset_variant,
             data_root=data_root,
         )
-        return _read_full_data_source(
-            full_path,
-            columns=projected_columns,
-            era_col=era_col,
-            target_col=target_col,
-            feature_cols=features,
-            id_col=id_col,
-        )
-
-    if dataset_scope == "train_only":
+        source_specs = [(full_path, False)]
+    elif dataset_scope == "train_only":
         train_path = ensure_train_dataset(
             client,
             data_version,
             dataset_variant=dataset_variant,
             data_root=data_root,
         )
-        return _read_full_data_source(
-            train_path,
-            columns=projected_columns,
-            era_col=era_col,
-            target_col=target_col,
-            feature_cols=features,
-            id_col=id_col,
-        )
-
-    if dataset_scope == "train_plus_validation":
+        source_specs = [(train_path, False)]
+    elif dataset_scope == "train_plus_validation":
         train_path, validation_path = ensure_split_dataset_paths(
             client,
             data_version,
             dataset_variant=dataset_variant,
             data_root=data_root,
         )
-        train = _read_full_data_source(
-            train_path,
-            columns=projected_columns,
-            era_col=era_col,
-            target_col=target_col,
-            feature_cols=features,
-            id_col=id_col,
-        )
-        validation = _read_full_data_source(
-            validation_path,
-            columns=projected_columns,
-            era_col=era_col,
-            target_col=target_col,
-            feature_cols=features,
-            id_col=id_col,
-            include_data_type=True,
-        )
+        source_specs = [(train_path, False), (validation_path, True)]
+    else:
+        raise TrainingConfigError("training_data_dataset_scope_invalid")
 
-        if "data_type" in validation.columns:
-            validation = validation[validation["data_type"] == "validation"].copy()
-            validation = validation.drop(columns=["data_type"], errors="ignore")
-
-        return pd.concat([train, validation], ignore_index=False)
-
-    raise TrainingConfigError("training_data_dataset_scope_invalid")
-
-
-def _read_full_data_source(
-    path: Path,
-    *,
-    columns: list[str],
-    era_col: str,
-    target_col: str,
-    feature_cols: list[str],
-    id_col: str | None,
-    include_data_type: bool = False,
-) -> pd.DataFrame:
-    requested_columns = columns
-    if include_data_type:
-        requested_columns = _dedupe_columns([*columns, "data_type"])
-
-    try:
-        frame = _read_parquet(path, columns=requested_columns)
-    except TrainingDataError:
-        # `validation.parquet` does not always persist `data_type`; retry without it.
-        if include_data_type:
-            try:
-                frame = _read_parquet(path, columns=columns)
-            except TrainingDataError:
-                frame = _read_parquet(path, columns=[era_col, target_col] + feature_cols)
-        else:
-            frame = _read_parquet(path, columns=[era_col, target_col] + feature_cols)
+    frame = read_training_parquet(
+        source_specs,
+        columns=projected_columns,
+        era_col=era_col,
+        required_columns=[era_col, target_col, *features],
+    )
 
     # Upstream Numerai parquets persist `id` as the pandas index, so a projected
     # read can succeed while leaving `id` out of the columns; restore it either way.
-    if id_col and id_col not in frame.columns:
-        frame[id_col] = frame.index
+    return _restore_id_column(frame, id_col)
 
-    return frame
+
+def _restore_id_column(frame: pd.DataFrame, id_col: str | None) -> pd.DataFrame:
+    """Restore index IDs without consolidating the deliberately shared features."""
+    if not id_col or id_col in frame.columns:
+        return frame
+    columns = {name: frame[name] for name in frame.columns}
+    # IDs get their own small array so assigning an ID cannot mutate the index.
+    columns[id_col] = pd.Series(frame.index.to_numpy(copy=True), index=frame.index, name=id_col, copy=False)
+    return pd.DataFrame(columns, index=frame.index, copy=False)
 
 
 def apply_missing_all_twos_as_nan(
@@ -902,5 +846,5 @@ def _as_dict(value: object, *, field: str) -> dict[str, object]:
     if value is None:
         return {}
     if isinstance(value, dict):
-        return value
+        return cast(dict[str, object], value)
     raise TrainingConfigError(f"training_config_field_not_mapping:{field}")
