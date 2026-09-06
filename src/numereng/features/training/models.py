@@ -8,7 +8,7 @@ USAGE:
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
@@ -17,6 +17,7 @@ import pandas as pd
 
 from numereng.features.scoring.metrics import attach_benchmark_predictions
 from numereng.features.scoring.models import CanonicalScoringStage
+from numereng.features.training.errors import TrainingDataError
 from numereng.features.training.repo import list_lazy_source_eras, load_fold_data_lazy
 
 _KNOWN_X_GROUPS = {
@@ -96,30 +97,66 @@ class LazyParquetFoldDataProvider:
     x_cols: tuple[str, ...]
     include_validation_only: bool = True
     join_columns: tuple[FoldJoinColumn, ...] = ()
+    keep_validation_nulls: bool = True
 
     def load(self, eras: Sequence[object]) -> ModelDataBatch:
         """Load one fold batch directly from parquet sources."""
         columns = _dedupe_columns([self.era_col, self.target_col, *self.x_cols])
         if self.id_col:
             columns.append(self.id_col)
+        join_names = {join.column for join in self.join_columns}
+        source_columns = [name for name in columns if name not in join_names]
+        metadata_columns = [self.era_col, self.target_col, *([self.id_col] if self.id_col else [])]
         frame = load_fold_data_lazy(
             self.source_paths,
             eras=[*eras],
-            columns=columns,
+            columns=metadata_columns if self.join_columns else source_columns,
             era_col=self.era_col,
             id_col=self.id_col,
             include_validation_only=self.include_validation_only,
+            keep_validation_nulls=self.keep_validation_nulls,
         )
         if self.join_columns:
             if not self.id_col:
                 raise ValueError("id_col is required for lazy join columns")
             for join_column in self.join_columns:
+                benchmark = join_column.frame
+                benchmark_ids = (
+                    benchmark.index if benchmark.index.name == self.id_col else pd.Index(benchmark[self.id_col])
+                )
+                frame = frame.loc[frame[self.id_col].isin(benchmark_ids)]
+                if frame.empty:
+                    frame[join_column.column] = pd.Series(index=frame.index, dtype=float)
+                    continue
                 frame = attach_benchmark_predictions(
                     frame,
                     join_column.frame,
                     join_column.column,
                     era_col=self.era_col,
                     id_col=self.id_col,
+                )
+            if any(name not in frame.columns for name in source_columns):
+                # Join identifiers before allocating features. The reader writes
+                # only surviving rows, so a baseline join never copies a wide fold.
+                features = load_fold_data_lazy(
+                    self.source_paths,
+                    eras=[*eras],
+                    columns=source_columns,
+                    row_ids=pd.Index(frame[self.id_col]),
+                    era_col=self.era_col,
+                    id_col=self.id_col,
+                    include_validation_only=self.include_validation_only,
+                    keep_validation_nulls=self.keep_validation_nulls,
+                )
+                if not np.array_equal(features[self.id_col].to_numpy(), frame[self.id_col].to_numpy()):
+                    raise TrainingDataError("training_baseline_row_order_changed")
+                frame = pd.DataFrame(
+                    {
+                        **{name: features[name].array for name in source_columns},
+                        **{name: frame[name].array for name in join_names},
+                    },
+                    index=frame.index,
+                    copy=False,
                 )
         # This frame is private to this load; share its final feature buffers
         # instead of copying them again just to remove labels/identifiers.
@@ -128,6 +165,10 @@ class LazyParquetFoldDataProvider:
         era = frame[self.era_col]
         ids = frame[self.id_col] if self.id_col else None
         return ModelDataBatch(X=X, y=y, era=era, id=ids)
+
+    def load_metadata(self, eras: Sequence[object]) -> ModelDataBatch:
+        """Load labels and join columns for validation before allocating features."""
+        return replace(self, x_cols=tuple(join.column for join in self.join_columns)).load(eras)
 
     def list_eras(self) -> list[object]:
         """Return sorted unique eras from lazy parquet sources."""
@@ -237,6 +278,7 @@ def build_lazy_parquet_data_loader(
     id_col: str | None,
     include_validation_only: bool = True,
     join_columns: Sequence[FoldJoinColumn] | None = None,
+    keep_validation_nulls: bool = True,
 ) -> LazyParquetFoldDataProvider:
     """Create fold-lazy parquet loader for era-scoped reads."""
     resolved_x_cols = tuple(x_cols)
@@ -252,6 +294,7 @@ def build_lazy_parquet_data_loader(
         x_cols=resolved_x_cols,
         include_validation_only=include_validation_only,
         join_columns=tuple(join_columns or []),
+        keep_validation_nulls=keep_validation_nulls,
     )
 
 

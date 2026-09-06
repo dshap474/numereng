@@ -99,6 +99,11 @@ Models must still accept ordinary independent batches: noncontiguous selections
 and other loaders may use copies. Models without this flag retain independent
 materialized batches. This is an ownership promise, not enforced write protection.
 
+When whole-table missing-value preprocessing is disabled, the pipeline also uses
+fold-scoped Parquet loading for these models. Baseline IDs are joined before the
+feature allocation; CV releases training inputs before loading validation
+features. Era splits and label filtering retain the ordinary training semantics.
+
 Numereng may also normalize backend-specific asset paths when that keeps runtime
 behavior deterministic. `TabPFNRegressor`, for example, routes cache-managed
 checkpoint names into `.numereng/cache/tabpfn` instead of letting the backend

@@ -43,6 +43,7 @@ class _Source:
     dtypes: dict[str, np.dtype[Any]]
     index_columns: list[str]
     metadata: pd.DataFrame | None = None
+    row_mask: np.ndarray | None = None
 
 
 def _source(
@@ -154,16 +155,25 @@ def _fill_features(
             assert source.metadata is not None
             expected_rows = len(source.metadata)
             cursor = source_offset
+            scanned_rows = 0
             if expected_rows:
                 for batch in _scanner(source, names, predicate=source.predicate).to_batches():
-                    stop = cursor + batch.num_rows
+                    mask = (
+                        source.row_mask[scanned_rows : scanned_rows + batch.num_rows]
+                        if source.row_mask is not None
+                        else None
+                    )
+                    scanned_rows += batch.num_rows
+                    stop = cursor + (int(mask.sum()) if mask is not None else batch.num_rows)
                     if stop > source_offset + expected_rows:
                         raise TrainingDataError(f"training_data_rows_changed_during_read:{source.path}")
                     for column_index in range(len(names)):
                         values = batch.column(column_index).to_numpy(zero_copy_only=False)
-                        storage[start + column_index, cursor:stop] = values
+                        storage[start + column_index, cursor:stop] = values[mask] if mask is not None else values
                     cursor = stop
             if cursor != source_offset + expected_rows:
+                raise TrainingDataError(f"training_data_rows_changed_during_read:{source.path}")
+            if expected_rows and source.row_mask is not None and scanned_rows != len(source.row_mask):
                 raise TrainingDataError(f"training_data_rows_changed_during_read:{source.path}")
             source_offset += expected_rows
 
@@ -176,6 +186,8 @@ def read_training_parquet(
     eras: Sequence[object] | None = None,
     keep_validation_nulls: bool = False,
     required_columns: Sequence[str] = (),
+    row_ids: pd.Index | None = None,
+    id_col: str | None = None,
 ) -> pd.DataFrame:
     """Read ordered sources with one final allocation per feature dtype.
 
@@ -223,6 +235,15 @@ def read_training_parquet(
                 # Arrow fold projection restores only explicitly selected IDs.
                 include_index=eras is None,
             )
+            if row_ids is not None:
+                if id_col and id_col in source.metadata.columns:
+                    ids = pd.Index(source.metadata[id_col])
+                elif id_col and source.metadata.index.name == id_col:
+                    ids = source.metadata.index
+                else:
+                    raise TrainingDataError(f"training_data_id_col_not_found:{id_col}")
+                source.row_mask = ids.isin(row_ids)
+                source.metadata = source.metadata.loc[source.row_mask]
         if eras is not None:
             sources = [source for source in sources if source.metadata is not None and len(source.metadata)]
         if not sources:
@@ -247,6 +268,8 @@ def read_training_parquet(
                         preserve_validation_index=eras is None and not keep_validation_nulls,
                         include_index=False,
                     )[name]
+                    if source.row_mask is not None:
+                        column = column.iloc[np.flatnonzero(source.row_mask)]
                     if len(column) != len(source.metadata):
                         raise TrainingDataError(f"training_data_rows_changed_during_read:{source.path}")
                     pieces.append(pd.Series(column.array, copy=False))

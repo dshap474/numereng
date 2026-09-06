@@ -1,4 +1,8 @@
-"""Internal staged orchestration for local training runs."""
+"""Internal staged orchestration for local training runs.
+
+USAGE:
+    run_training_pipeline(config_path=Path("config.json"), ...)
+"""
 
 from __future__ import annotations
 
@@ -43,10 +47,13 @@ from numereng.features.training.model_artifacts import (
     ModelArtifactManifest,
     save_model_artifact,
 )
+from numereng.features.training.model_factory import supports_read_only_inputs
 from numereng.features.training.models import (
+    FoldJoinColumn,
     ModelDataLoaderProtocol,
     TrainingRunPreview,
     TrainingRunResult,
+    build_lazy_parquet_data_loader,
     build_model_data_loader,
     build_x_cols,
     normalize_x_groups,
@@ -59,6 +66,7 @@ from numereng.features.training.repo import (
     load_config,
     load_features,
     load_full_data,
+    resolve_fold_lazy_source_paths,
     resolve_metrics_path,
     resolve_output_locations,
     resolve_predictions_path,
@@ -640,6 +648,7 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
         state.feature_set,
         dataset_variant=state.dataset_variant,
     )
+    fold_loading = not state.nan_missing_all_twos and supports_read_only_inputs(state.model_type, state.model_config)
     state.full = load_full_data(
         cast(TrainingDataClient, state.training_client),
         state.data_version,
@@ -649,6 +658,7 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
         state.target_col,
         state.id_col,
         dataset_scope=state.dataset_scope,
+        metadata_only=fold_loading,
     )
     if state.nan_missing_all_twos:
         state.full = apply_missing_all_twos_as_nan(
@@ -686,13 +696,36 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
 
     if state.full is None:
         raise TrainingConfigError("training_data_loading_materialized_missing_frame")
-    state.data_loader = build_model_data_loader(
-        full=state.full,
-        x_cols=state.x_cols,
-        era_col=state.era_col,
-        target_col=state.target_col,
-        id_col=state.id_col,
-    )
+    if fold_loading:
+        source_paths = resolve_fold_lazy_source_paths(
+            cast(TrainingDataClient, state.training_client),
+            state.data_version,
+            dataset_variant=state.dataset_variant,
+            dataset_scope=state.dataset_scope,
+        )
+        joins = (
+            [FoldJoinColumn(state.baseline, state.baseline_col)]
+            if state.baseline is not None and state.baseline_col
+            else []
+        )
+        state.data_loader = build_lazy_parquet_data_loader(
+            source_paths=source_paths,
+            x_cols=state.x_cols,
+            era_col=state.era_col,
+            target_col=state.target_col,
+            id_col=state.id_col,
+            join_columns=joins,
+            keep_validation_nulls=False,
+        )
+        state.full = None
+    else:
+        state.data_loader = build_model_data_loader(
+            full=state.full,
+            x_cols=state.x_cols,
+            era_col=state.era_col,
+            target_col=state.target_col,
+            id_col=state.id_col,
+        )
     return state
 
 

@@ -19,7 +19,12 @@ import pandas as pd
 
 from numereng.features.training.errors import TrainingConfigError, TrainingDataError
 from numereng.features.training.model_factory import build_model
-from numereng.features.training.models import ModelDataBatch, ModelDataLoader, ModelDataLoaderProtocol
+from numereng.features.training.models import (
+    LazyParquetFoldDataProvider,
+    ModelDataBatch,
+    ModelDataLoader,
+    ModelDataLoaderProtocol,
+)
 
 # --------------------------------------------------------------------------- #
 # Era splits and prediction orchestration
@@ -306,7 +311,11 @@ def _run_fold_prediction(
     model = build_model(model_type, model_params, model_config, feature_cols=feature_cols, store_root=store_root)
     shared = bool(getattr(model, "read_only_inputs", False))
     train_data = _load_data(data_loader, train_eras, allow_shared_views=shared)
-    val_data = _load_data(data_loader, val_eras, allow_shared_views=shared)
+    val_data = (
+        data_loader.load_metadata(val_eras)
+        if isinstance(data_loader, LazyParquetFoldDataProvider)
+        else _load_data(data_loader, val_eras, allow_shared_views=shared)
+    )
 
     raw_train_rows = _data_length(train_data)
     raw_val_rows = _data_length(val_data)
@@ -329,6 +338,12 @@ def _run_fold_prediction(
     val_rows = _data_length(val_data)
 
     model.fit(train_data.X, train_data.y, **_optional_fit_kwargs(model, train_data))
+    if isinstance(data_loader, LazyParquetFoldDataProvider):
+        del train_data
+        val_data = data_loader.load(val_eras)
+        if _data_length(val_data) != raw_val_rows:
+            raise TrainingDataError("training_validation_rows_changed_during_fit")
+        val_data, _ = _filter_labeled_batch(val_data, target_col=target_col, split="validation", fold_idx=fold_idx)
     if getattr(model, "accepts_era", False):
         preds = model.predict(val_data.X, era=val_data.era)
     else:

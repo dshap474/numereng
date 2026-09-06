@@ -1,4 +1,8 @@
-"""Model factory for training pipelines."""
+"""Resolve built-in/custom models and their input ownership capabilities.
+
+USAGE:
+    model = build_model("LGBMRegressor", {}, {})
+"""
 
 from __future__ import annotations
 
@@ -22,6 +26,11 @@ _BUILTIN_MODELS = {
     "LGBMRegressor": LGBMRegressor,
     "XGBoostRegressor": XGBoostRegressor,
 }
+
+
+# --------------------------------------------------------------------------- #
+# Model discovery and capabilities
+# --------------------------------------------------------------------------- #
 
 
 def _resolve_custom_models_root() -> Path:
@@ -183,6 +192,11 @@ def _validate_model_cls(model_type: str, model_cls: Any) -> None:
         raise TrainingModelError(f"training_model_invalid_registry_entry:{model_type}")
     if not hasattr(model_cls, "fit") or not hasattr(model_cls, "predict"):
         raise TrainingModelError(f"training_model_invalid_model_class:{model_type}")
+
+
+def supports_read_only_inputs(model_type: str, model_config: dict[str, Any] | None = None) -> bool:
+    """Inspect the model class without allocating an estimator or its backend."""
+    return bool(getattr(_resolve_model_class(model_type, model_config), "read_only_inputs", False))
 
 
 def _normalize_model_params(

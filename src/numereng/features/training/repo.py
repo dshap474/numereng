@@ -503,6 +503,8 @@ def load_fold_data_lazy(
     era_col: str,
     id_col: str | None,
     include_validation_only: bool = True,
+    row_ids: pd.Index | None = None,
+    keep_validation_nulls: bool = True,
 ) -> pd.DataFrame:
     """Load one fold with bounded decoding and one final feature allocation."""
     if not eras:
@@ -516,7 +518,9 @@ def load_fold_data_lazy(
         columns=columns,
         eras=eras,
         era_col=era_col,
-        keep_validation_nulls=True,
+        keep_validation_nulls=keep_validation_nulls,
+        row_ids=row_ids,
+        id_col=id_col,
     )
 
     return _restore_id_column(merged, id_col)
@@ -534,10 +538,12 @@ def load_full_data(
     extra_cols: list[str] | None = None,
     *,
     data_root: Path = DEFAULT_DATASETS_DIR,
+    metadata_only: bool = False,
 ) -> pd.DataFrame:
     """Load selected columns directly into their final combined feature storage."""
     extra_cols = extra_cols or []
-    projected_columns = _dedupe_columns([era_col, target_col, *features, *extra_cols])
+    projected_features = [] if metadata_only else features
+    projected_columns = _dedupe_columns([era_col, target_col, *projected_features, *extra_cols])
     if id_col:
         projected_columns = _dedupe_columns([*projected_columns, id_col])
 
