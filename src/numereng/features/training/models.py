@@ -51,9 +51,21 @@ class ModelDataLoader:
     id_col: str | None
     x_cols: tuple[str, ...]
 
-    def load(self, eras: Sequence[object]) -> ModelDataBatch:
+    def load(self, eras: Sequence[object], *, allow_shared_views: bool = False) -> ModelDataBatch:
         """Load one batch for a set of eras."""
         rows = np.flatnonzero(self.full[self.era_col].isin(eras).to_numpy())
+        if allow_shared_views and (len(rows) == 0 or rows[-1] - rows[0] + 1 == len(rows)):
+            # Opt-in for models that treat their inputs as read-only. A regular
+            # walk-forward fold is a contiguous slice of the loaded era table.
+            start, stop = (int(rows[0]), int(rows[-1]) + 1) if len(rows) else (0, 0)
+            subset = self.full.iloc[start:stop]
+            X = pd.DataFrame({name: subset[name] for name in self.x_cols}, index=subset.index, copy=False)
+            return ModelDataBatch(
+                X=X,
+                y=subset[self.target_col],
+                era=subset[self.era_col],
+                id=_subset_id_series(subset, self.id_col),
+            )
         index = self.full.index.take(rows)
         # Copy each selected column only once. A wide intermediate row subset
         # followed by X = subset[features] otherwise duplicates the whole fold.

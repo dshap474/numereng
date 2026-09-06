@@ -1,4 +1,10 @@
-"""Era-based CV helpers and OOF prediction builder."""
+"""Era-based CV helpers and OOF prediction builder.
+
+USAGE:
+    predictions, metadata = build_oof_predictions(...)
+
+Models declaring read_only_inputs may share contiguous materialized fold views.
+"""
 
 from __future__ import annotations
 
@@ -6,13 +12,18 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
+from typing import cast
 
 import numpy as np
 import pandas as pd
 
 from numereng.features.training.errors import TrainingConfigError, TrainingDataError
 from numereng.features.training.model_factory import build_model
-from numereng.features.training.models import ModelDataBatch, ModelDataLoaderProtocol
+from numereng.features.training.models import ModelDataBatch, ModelDataLoader, ModelDataLoaderProtocol
+
+# --------------------------------------------------------------------------- #
+# Era splits and prediction orchestration
+# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -271,6 +282,11 @@ def build_oof_predictions(
     return oof, cv_meta
 
 
+# --------------------------------------------------------------------------- #
+# Fold training and prediction
+# --------------------------------------------------------------------------- #
+
+
 def _run_fold_prediction(
     *,
     fold_idx: int,
@@ -287,8 +303,10 @@ def _run_fold_prediction(
     store_root: Path | None,
     feature_cols: list[str] | None,
 ) -> tuple[pd.DataFrame, dict[str, object]] | None:
-    train_data = _load_data(data_loader, train_eras)
-    val_data = _load_data(data_loader, val_eras)
+    model = build_model(model_type, model_params, model_config, feature_cols=feature_cols, store_root=store_root)
+    shared = bool(getattr(model, "read_only_inputs", False))
+    train_data = _load_data(data_loader, train_eras, allow_shared_views=shared)
+    val_data = _load_data(data_loader, val_eras, allow_shared_views=shared)
 
     raw_train_rows = _data_length(train_data)
     raw_val_rows = _data_length(val_data)
@@ -310,13 +328,6 @@ def _run_fold_prediction(
     train_rows = _data_length(train_data)
     val_rows = _data_length(val_data)
 
-    model = build_model(
-        model_type,
-        model_params,
-        model_config,
-        feature_cols=feature_cols,
-        store_root=store_root,
-    )
     model.fit(train_data.X, train_data.y, **_optional_fit_kwargs(model, train_data))
     if getattr(model, "accepts_era", False):
         preds = model.predict(val_data.X, era=val_data.era)
@@ -391,7 +402,8 @@ def fit_full_history_model(
 ) -> FullHistoryFitResult:
     """Train one model on all eras and retain the fitted estimator."""
     all_eras = _sorted_unique_eras(eras)
-    full_data = _load_data(data_loader, all_eras)
+    model = build_model(model_type, model_params, model_config, feature_cols=feature_cols, store_root=store_root)
+    full_data = _load_data(data_loader, all_eras, allow_shared_views=bool(getattr(model, "read_only_inputs", False)))
     raw_total_rows = _data_length(full_data)
     if raw_total_rows == 0:
         raise TrainingConfigError("training_full_history_no_rows")
@@ -402,13 +414,6 @@ def fit_full_history_model(
     )
     total_rows = _data_length(full_data)
 
-    model = build_model(
-        model_type,
-        model_params,
-        model_config,
-        feature_cols=feature_cols,
-        store_root=store_root,
-    )
     model.fit(full_data.X, full_data.y, **_optional_fit_kwargs(model, full_data))
     if getattr(model, "accepts_era", False):
         preds = model.predict(full_data.X, era=full_data.era)
@@ -444,10 +449,19 @@ def fit_full_history_model(
     return FullHistoryFitResult(model=model, predictions=predictions, meta=meta)
 
 
+# --------------------------------------------------------------------------- #
+# Batch and metadata helpers
+# --------------------------------------------------------------------------- #
+
+
 def _load_data(
     data_loader: ModelDataLoaderProtocol | Callable[[Sequence[object]], ModelDataBatch],
     eras: Sequence[object],
+    *,
+    allow_shared_views: bool = False,
 ) -> ModelDataBatch:
+    if allow_shared_views and isinstance(data_loader, ModelDataLoader):
+        return data_loader.load(eras, allow_shared_views=True)
     if isinstance(data_loader, ModelDataLoaderProtocol):
         return data_loader.load(eras)
 
@@ -526,7 +540,7 @@ def _unlabeled_rows_error(*, target_col: str, split: str, fold_idx: int | None) 
 
 
 def _as_array(values: pd.Series | np.ndarray) -> np.ndarray:
-    if hasattr(values, "to_numpy"):
+    if isinstance(values, pd.Series):
         return np.asarray(values.to_numpy())
 
     return np.asarray(values)
@@ -632,5 +646,5 @@ def _coerce_eras_list(value: object, *, field: str) -> list[object] | None:
     if value is None:
         return None
     if isinstance(value, (list, tuple, pd.Series, np.ndarray)):
-        return [item for item in value]
+        return list(cast(Iterable[object], value))
     raise TrainingConfigError(f"training_cv_eras_list_invalid:{field}")

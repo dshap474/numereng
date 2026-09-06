@@ -88,6 +88,17 @@ re-sort). Models without the flag see zero change and need no `**kwargs`. The fl
 Note that `era` is delivered as a separate argument, never as an `X` column: `x_groups`
 validation still rejects `era` and `id` as features.
 
+## Optional capability flag: `read_only_inputs`
+
+A model may declare `read_only_inputs = True` when its `fit` and `predict` methods
+never mutate the supplied features, targets, era labels, or IDs, including their
+underlying arrays. The materialized data loader can then share contiguous fold
+slices with the source table, avoiding another full feature allocation. Both CV
+and full-history training honor the flag, including through `TargetTransformWrapper`.
+Models must still accept ordinary independent batches: noncontiguous selections
+and other loaders may use copies. Models without this flag retain independent
+materialized batches. This is an ownership promise, not enforced write protection.
+
 Numereng may also normalize backend-specific asset paths when that keeps runtime
 behavior deterministic. `TabPFNRegressor`, for example, routes cache-managed
 checkpoint names into `.numereng/cache/tabpfn` instead of letting the backend
