@@ -36,11 +36,17 @@ def build_context(
     *, root: Path, experiment: ExperimentRecord, report: ExperimentReport | None, state: dict[str, object]
 ) -> dict[str, object]:
     budget_rounds = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
+    consumed_rounds = ar_types.as_int(state.get("consumed_rounds"), default=0)
+    remaining = max(0, budget_rounds - consumed_rounds) if budget_rounds > 0 else None
     configs = aggregate.load_config_cache(memory.configs_dir(experiment))
     journal_entries = memory.journal_all(experiment)
     recipe_groups = aggregate.aggregate_recipes(
         journal_entries, configs=configs, seed_path=boundary.seed_change_path(experiment)
     )
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    payout_target = DEFAULT_PAYOUT_TARGET_COL
+    if isinstance(evaluation, dict) and isinstance(evaluation.get("payout_target"), str):
+        payout_target = str(evaluation["payout_target"])
     assembled = {
         "objective": {
             "primary_metric": ar_types.PRIMARY_METRIC_FIELD,
@@ -48,7 +54,7 @@ def build_context(
             "sanity_checks": ["corr_mean", "mmc_mean", "cwmm_mean", "fnc_mean"],
             "scoring_stage": ar_types.SCORING_STAGE,
             # The scoring layer owns the payout frame; mirror it rather than keeping a shadow constant.
-            "payout_target": DEFAULT_PAYOUT_TARGET_COL,
+            "payout_target": payout_target,
         },
         "experiment": {
             "experiment_id": experiment.experiment_id,
@@ -64,7 +70,13 @@ def build_context(
             "total_rounds_completed": ar_types.as_int(state.get("total_rounds_completed"), default=0),
             "failed_rounds_counter": ar_types.as_int(state.get("failed_rounds_counter"), default=0),
             "budget_rounds": budget_rounds if budget_rounds > 0 else None,
+            "consumed_rounds": consumed_rounds,
+            "remaining_rounds": remaining,
         },
+        "catalog": _catalog_context(experiment),
+        "evaluation": evaluation if isinstance(evaluation, dict) else None,
+        "recommendation": state.get("recommendation"),
+        "champion_is_mechanical": True,
         "allowed_change_paths": list(boundary.program_allowed_paths(experiment)),
         "value_caps": {path: list(bounds) for path, bounds in boundary.program_value_caps(experiment).items()},
         "seed_path": boundary.seed_change_path(experiment),
@@ -78,7 +90,8 @@ def build_context(
         "report": _report_context(report),
         "recent_journal": journal_entries[-ar_types.RECENT_JOURNAL_LIMIT :],
         "configs": _config_context(experiment, state=state),
-        "last_round_memo": memory.latest_round_markdown(experiment),
+        "last_round_memo": memory.latest_valid_working_memo(experiment, state),
+        "working_memo": memory.latest_valid_working_memo(experiment, state),
         "experiment_notes": ar_types.read_text(
             memory.experiment_markdown_path(experiment), limit=ar_types.MAX_CONTEXT_CHARS
         ),
@@ -87,6 +100,20 @@ def build_context(
         "last_error": ar_types.optional_str(state.get("last_error")),
     }
     return _apply_size_guard(assembled)
+
+
+def _catalog_context(experiment: ExperimentRecord) -> dict[str, object]:
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    if not isinstance(evaluation, dict):
+        return {}
+    return {
+        "feature_sets": evaluation.get("feature_sets") or [],
+        "targets": evaluation.get("admitted_targets") or [],
+        "target_horizons": evaluation.get("target_horizons") or {},
+        "seed_path": boundary.seed_change_path(experiment),
+        "max_seeds": ar_types.MAX_SEEDS_PER_ROUND,
+        "frozen_paths": list(boundary.PROGRAM_FROZEN_PATHS),
+    }
 
 
 def _scout_digest_updated_at(experiment: ExperimentRecord) -> str | None:

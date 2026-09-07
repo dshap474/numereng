@@ -28,6 +28,10 @@ def _print_research_status_table(payload: api.ResearchStatusResponse) -> None:
     print(f"last_round_label: {payload.last_round_label or 'none'}")
     print(f"last_run_id: {payload.last_run_id or 'none'}")
     print(f"stop_reason: {payload.stop_reason or 'none'}")
+    if payload.budget_rounds is not None:
+        print(f"budget_rounds: {payload.budget_rounds}")
+        print(f"consumed_rounds: {payload.consumed_rounds}")
+        print(f"remaining_rounds: {payload.remaining_rounds}")
     champion = payload.champion or {}
     metric = champion.get("metric")
     print(f"champion_config: {champion.get('config') or 'none'}")
@@ -43,6 +47,10 @@ def _print_research_run_table(payload: api.ResearchRunResponse) -> None:
     print(f"rounds_completed: {len(payload.rounds)}")
     print(f"next_round_number: {payload.next_round_number}")
     print(f"stop_reason: {payload.stop_reason or 'none'}")
+    if payload.budget_rounds is not None:
+        print(f"budget_rounds: {payload.budget_rounds}")
+        print(f"consumed_rounds: {payload.consumed_rounds}")
+        print(f"remaining_rounds: {payload.remaining_rounds}")
     for item in payload.rounds:
         metric = "n/a" if item.metric_value is None else f"{item.metric_value:.6f}"
         print(f"{item.round_label} | {item.action} | run_id={item.run_id or 'none'} | metric={metric}")
@@ -158,7 +166,7 @@ def handle_research_command(args: Sequence[str]) -> int:
     if args[0] == "run":
         values, _, parse_error = _parse_simple_options(
             args[1:],
-            value_flags={"--experiment-id", "--workspace", "--max-rounds"},
+            value_flags={"--experiment-id", "--workspace", "--max-rounds", "--config", "--budget-rounds"},
         )
         if parse_error == "__help__":
             print(USAGE)
@@ -172,7 +180,7 @@ def handle_research_command(args: Sequence[str]) -> int:
             print("missing required argument: --experiment-id", file=sys.stderr)
             print(USAGE, file=sys.stderr)
             return 2
-        max_rounds = 1
+        max_rounds = None
         if "--max-rounds" in values:
             parsed, int_error = _parse_int_value(values["--max-rounds"], flag="--max-rounds")
             if int_error is not None or parsed is None:
@@ -180,11 +188,21 @@ def handle_research_command(args: Sequence[str]) -> int:
                 print(USAGE, file=sys.stderr)
                 return 2
             max_rounds = parsed
+        budget_rounds = None
+        if "--budget-rounds" in values:
+            parsed_budget, budget_error = _parse_int_value(values["--budget-rounds"], flag="--budget-rounds")
+            if budget_error is not None or parsed_budget is None:
+                print(budget_error or "invalid value for --budget-rounds", file=sys.stderr)
+                print(USAGE, file=sys.stderr)
+                return 2
+            budget_rounds = parsed_budget
         try:
             payload = api.research_run(
                 api.ResearchRunRequest(
                     experiment_id=experiment_id,
                     max_rounds=max_rounds,
+                    config=values.get("--config"),
+                    budget_rounds=budget_rounds,
                     workspace_root=values.get("--workspace", "."),
                 )
             )

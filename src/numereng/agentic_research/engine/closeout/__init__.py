@@ -1,7 +1,7 @@
 """Closeout subpackage: deterministic evidence plus one decision memo for a finished experiment.
 
 Closeout creates and launches nothing. Research-memory writes belong to the
-``research-memory-update`` skill; next-experiment design lives in the pre-run INIT-PROGRAM playbook.
+``research-memory-update`` skill. The next experiment is a new PROGRAM.md plus an existing config.
 
 USAGE:
     from numereng.agentic_research.engine.closeout import run_closeout

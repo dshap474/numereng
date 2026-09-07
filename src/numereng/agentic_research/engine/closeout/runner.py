@@ -58,6 +58,15 @@ def _gate(experiment: ExperimentRecord, state: dict[str, object] | None, *, allo
         return
     if state.get("status") == "running":
         raise ct.CloseoutError(ct.ERR_RUN_ACTIVE)
+    if experiment.metadata.get(ar_types.WORKFLOW_VERSION_METADATA_KEY) == ar_types.PROGRAM_WORKFLOW_VERSION:
+        stop_reason = ar_types.optional_str(state.get("stop_reason"))
+        budget = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
+        consumed = ar_types.as_int(state.get("consumed_rounds"), default=0)
+        if stop_reason in {ar_types.STOP_REASON_AGENT_FINISHED, ar_types.STOP_REASON_BUDGET_EXHAUSTED}:
+            return
+        if budget > 0 and consumed >= budget:
+            return
+        raise ct.CloseoutError(f"{ct.ERROR_PREFIX}budget_not_reached:{consumed}/{budget}")
     budget = experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY)
     if isinstance(budget, int) and not isinstance(budget, bool):
         done = ar_types.as_int(state.get("total_rounds_completed"), default=0)

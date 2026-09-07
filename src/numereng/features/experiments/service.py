@@ -147,6 +147,37 @@ def create_experiment(
     return _manifest_to_record(manifest_path, manifest)
 
 
+_RESEARCH_METADATA_PREFIX = "agentic_research_"
+
+
+def merge_experiment_metadata(
+    *,
+    store_root: str | Path = ".numereng",
+    experiment_id: str,
+    updates: dict[str, object],
+) -> ExperimentRecord:
+    """Merge known metadata keys, save the manifest, and reindex together.
+
+    Preserves unrelated metadata. Refuses archived experiments. Intended for the
+    narrow agentic-research keys written at startup and on budget extension.
+    """
+    safe_experiment_id = _ensure_safe_id(experiment_id)
+    root = resolve_store_root(store_root)
+    manifest_path = _resolved_manifest_path(root, safe_experiment_id)
+    manifest = _load_manifest(manifest_path)
+    _ensure_experiment_mutable(manifest)
+    metadata = dict(_normalize_metadata(manifest.get("metadata")))
+    for key, value in updates.items():
+        if not isinstance(key, str) or not key.startswith(_RESEARCH_METADATA_PREFIX):
+            raise ExperimentValidationError(f"experiment_metadata_key_not_research:{key}")
+        metadata[key] = value
+    manifest["metadata"] = metadata
+    manifest["updated_at"] = _utc_now_iso()
+    _save_manifest(manifest_path, manifest)
+    _index_experiment_manifest(root, manifest)
+    return _manifest_to_record(manifest_path, manifest)
+
+
 def get_experiment_holdout(*, store_root: str | Path = ".numereng", experiment_id: str) -> holdout.HoldoutSpec | None:
     """Return the experiment's holdout spec (requested or frozen), or None when unset."""
     root = resolve_store_root(store_root)

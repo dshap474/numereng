@@ -142,9 +142,10 @@ def test_boundary_rejects_horizon_target_mismatch(tmp_path: Path) -> None:
         changes=(ResearchChange(path="data.target_col", value="target_ender_20", reason="why"),),
         stop_reason=None,
     )
-    with pytest.raises(AgenticResearchValidationError) as exc:
-        boundary.materialize_config(experiment=experiment, round_label="r001", decision=decision)
-    assert "agentic_research_horizon_target_mismatch:target_ender_20:60d" in str(exc.value)
+    path = boundary.materialize_config(experiment=experiment, round_label="r001", decision=decision)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["data"]["target_col"] == "target_ender_20"
+    assert payload["data"]["target_horizon"] == "20d"
 
 
 def test_boundary_reject_never_edits_the_decision_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

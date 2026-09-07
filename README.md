@@ -151,8 +151,8 @@ The repo checkout is the workspace. Runtime state is local and gitignored:
 Extension and authoring roots:
 
 - `src/numereng/features/models/custom_models/` — drop in a custom model wrapper (auto-discovered)
-- `src/numereng/agentic_research/programs/PROGRAM.md` — tracked base agentic research program
-- `src/numereng/agentic_research/programs/` — local custom research programs (gitignored except `PROGRAM.md` and `README.md`)
+- `.numereng/experiments/<id>/agentic_research/PROGRAM.md` — user-authored research intent for `numereng research run`
+- `src/numereng/agentic_research/programs/` — historical tracked `PROGRAM.md` / `STRATEGY.md` for legacy experiments (other files gitignored)
 - `.agents/skills/` — tracked agent skills; the subset packaged into the wheel is listed in `.agents/skills/SHIPPED.txt`
 
 ## Python API

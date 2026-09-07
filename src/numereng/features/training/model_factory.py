@@ -26,6 +26,8 @@ _BUILTIN_MODELS = {
     "LGBMRegressor": LGBMRegressor,
     "XGBoostRegressor": XGBoostRegressor,
 }
+_RESEARCH_SEED_PARAM_NAMES = ("random_state", "seed")
+_RESEARCH_SUPPORTED_BUILTINS = frozenset(_BUILTIN_MODELS)
 
 
 # --------------------------------------------------------------------------- #
@@ -197,6 +199,52 @@ def _validate_model_cls(model_type: str, model_cls: Any) -> None:
 def supports_read_only_inputs(model_type: str, model_config: dict[str, Any] | None = None) -> bool:
     """Inspect the model class without allocating an estimator or its backend."""
     return bool(getattr(_resolve_model_class(model_type, model_config), "read_only_inputs", False))
+
+
+def resolve_research_seed_param(
+    model_type: str,
+    model_params: dict[str, Any],
+    model_config: dict[str, Any] | None = None,
+) -> str:
+    """Return the unique seed field present on a resolved research-supported model.
+
+    Built-ins are always in scope. A custom wrapper is accepted only when the class
+    resolves and exactly one of ``random_state`` / ``seed`` is present in params.
+    """
+    _resolve_model_class(model_type, model_config)
+    present = [name for name in _RESEARCH_SEED_PARAM_NAMES if name in model_params]
+    if len(present) == 1:
+        return present[0]
+    if not present:
+        raise TrainingModelError(f"training_model_research_seed_unsupported:{model_type}")
+    raise TrainingModelError(f"training_model_research_seed_ambiguous:{model_type}")
+
+
+def validate_research_model_params(
+    model_type: str,
+    model_params: dict[str, Any],
+    model_config: dict[str, Any] | None = None,
+) -> None:
+    """Reject params the resolved wrapper cannot accept, without claiming arbitrary plugins."""
+    model_cls = _resolve_model_class(model_type, model_config)
+    if model_type in _RESEARCH_SUPPORTED_BUILTINS:
+        try:
+            model_cls(feature_cols=[], **dict(model_params))
+        except TypeError as exc:
+            raise TrainingModelError(f"training_model_params_invalid:{model_type}:{exc}") from exc
+        except TrainingModelError:
+            raise
+        except Exception:
+            return
+        return
+    try:
+        model_cls(feature_cols=[], **dict(model_params))
+    except TypeError as exc:
+        raise TrainingModelError(f"training_model_params_invalid:{model_type}:{exc}") from exc
+    except TrainingModelError:
+        raise
+    except Exception:
+        return
 
 
 def _normalize_model_params(

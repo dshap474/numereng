@@ -50,6 +50,8 @@ def _validate_completed_configs(
     for lineno, entry in parsed:
         if entry.get("status") != "completed":
             continue
+        if entry.get("action") == "finish":
+            continue
         name = entry.get("config")
         if not isinstance(name, str) or not name:
             raise ct.CloseoutError(f"{ct.ERROR_PREFIX}journal_entry_invalid:{lineno}:config")
@@ -120,19 +122,9 @@ def _parentage(parsed: list[tuple[int, dict[str, object]]]) -> dict[str, object]
 
 
 def _sweep_abandoned(experiment: ExperimentRecord) -> dict[str, object]:
-    directory = memory.rounds_dir(experiment)
-    rounds: list[int] = []
-    if directory.is_dir():
-        for path in sorted(directory.glob("r*.md")):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            if "SWEEP ABANDONED" in text:
-                number = memory.parse_round_label(path.stem)
-                if number is not None:
-                    rounds.append(number)
-    return {"count": len(rounds), "rounds": sorted(rounds)}
+    """Retired prose convention; kept as an empty summary for historical closeout JSON."""
+    del experiment
+    return {"count": 0, "rounds": []}
 
 
 def _rounds_table(parsed: list[tuple[int, dict[str, object]]]) -> list[dict[str, object]]:
@@ -280,16 +272,20 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
     entries = [entry for _, entry in parsed]
     seed_path = boundary.seed_change_path(experiment)
     leaderboard = aggregate.aggregate_recipes(entries, configs=configs, seed_path=seed_path)
-    if not leaderboard:
+    recommendation = state.get("recommendation") if isinstance(state.get("recommendation"), dict) else None
+    no_candidate = bool(recommendation and recommendation.get("unavailable") is True)
+    if not leaderboard and not no_candidate:
         raise ct.CloseoutError(ct.ERR_LEADERBOARD_EMPTY)
 
     believed_best_config = _believed_best_config(state)
+    if recommendation and recommendation.get("unavailable") is not True:
+        believed_best_config = ar_types.optional_str(recommendation.get("config")) or believed_best_config
     believed_best_group = (
         aggregate.group_for_config(leaderboard, believed_best_config, configs, seed_path=seed_path)
         if believed_best_config is not None
         else None
     )
-    if believed_best_config is None or believed_best_group is None:
+    if not no_candidate and (believed_best_config is None or believed_best_group is None):
         raise ct.CloseoutError(ct.ERR_BELIEVED_BEST_UNRESOLVED)
 
     champion = state.get("champion") if isinstance(state.get("champion"), dict) else None
@@ -299,7 +295,9 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
 
     return {
         "experiment_id": experiment.experiment_id,
-        "believed_best": {
+        "believed_best": None
+        if no_candidate or believed_best_group is None
+        else {
             "config": believed_best_config,
             "recipe_key": believed_best_group.recipe_key,
             "trio_mean": believed_best_group.trio_mean,
@@ -307,6 +305,7 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
             "count": believed_best_group.count,
             "run_ids": list(believed_best_group.run_ids),
         },
+        "recommendation": recommendation,
         "champion": champion,
         "leaderboard": [_leaderboard_row(group) for group in leaderboard],
         "observed_seed_noise": aggregate.observed_seed_noise(leaderboard),
@@ -316,7 +315,9 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
         "sweep_abandoned": _sweep_abandoned(experiment),
         "duplicate_skips": skipped,
         "rounds_table": _rounds_table(parsed),
-        "holdout": _open_holdout(experiment=experiment, believed_best=believed_best_group, store_root=store_root),
+        "holdout": None
+        if no_candidate or believed_best_group is None
+        else _open_holdout(experiment=experiment, believed_best=believed_best_group, store_root=store_root),
         "totals": {
             "journal_entries": len(entries),
             "completed": completed,

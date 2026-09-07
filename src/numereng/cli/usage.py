@@ -22,7 +22,7 @@ USAGE = (
     "  numereng experiment report --id <id> [--metric <metric_key>] [--limit <n>] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501
     "  numereng experiment pack --id <id> [--workspace <path>]\n"
     "  numereng research status --experiment-id <id> [--format <table|json>] [--workspace <path>]\n"
-    "  numereng research run --experiment-id <id> [--max-rounds <n>] [--workspace <path>]\n"
+    "  numereng research run --experiment-id <id> [--config <path.json>] [--budget-rounds <n>] [--max-rounds <n>] [--workspace <path>]\n"  # noqa: E501
     "  numereng research closeout --experiment-id <id> [--allow-incomplete] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501
     "  numereng hpo create (--study-config <path.json> | (--study-id <id> --study-name <name> --config <path.json> --search-space <json|path>)) [--experiment-id <id>] [--metric <metric_key>] [--direction <maximize|minimize>] [--n-trials <n>] [--timeout-seconds <n>] [--max-completed-trials <n>] [--sampler <tpe|random>] [--seed <n>] [--neutralize --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--no-neutralization-rank]] [--workspace <path>]\n"  # noqa: E501
     "  numereng hpo list [--experiment-id <id>] [--status <running|completed|failed>] [--limit <n>] [--offset <n>] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501

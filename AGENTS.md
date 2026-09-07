@@ -41,8 +41,9 @@ This mirror is intentional for repo-clone use. Follow `docs/numerai/SYNC_POLICY.
 - `.numereng/remote_ops/`: remote orchestration state
 - `docs/numerai/`: tracked synced Numerai docs mirror for local browsing; see `docs/numerai/SYNC_POLICY.md`
 - `src/numereng/features/models/custom_models/`: default custom model discovery root
-- `src/numereng/agentic_research/programs/PROGRAM.md`: prompt policy for config-mutation research
-- `src/numereng/agentic_research/programs/`: tracked `PROGRAM.md` and `STRATEGY.md`; anything else there is local-only
+- `.numereng/experiments/<id>/agentic_research/PROGRAM.md`: user-authored research intent for `research run`
+- `src/numereng/agentic_research/prompts/agent.md`: internal operating prompt for program-based research
+- `src/numereng/agentic_research/programs/`: historical tracked `PROGRAM.md` / `STRATEGY.md` for legacy experiments; anything else there is local-only
 - `src/numereng/platform/remotes/profiles/`: local-only remote profile directory; keep real YAMLs gitignored
 - `.agents/skills/`: tracked agent skills; packaged subset listed in `.agents/skills/SHIPPED.txt`
 
@@ -88,7 +89,7 @@ This mirror is intentional for repo-clone use. Follow `docs/numerai/SYNC_POLICY.
 - Neutralization source is XOR: exactly one of `run_id` or `predictions_path`.
 - Training and HPO configs are JSON-only and reject unknown keys.
 - `experiment train` is the correct path for experiment-linked round scoring policies.
-- `research run` is self-initializing and mutates experiment configs through `PROGRAM.md` plus the deterministic runner.
+- `research run` is self-initializing. New experiments take a literal `agentic_research/PROGRAM.md`, `--config`, and `--budget-rounds`; the agent proposes train/finish and the harness validates, trains, scores, and resumes.
 - `serve pickle build` and `serve pickle upload` are stricter than local live builds; do not assume local success implies hosted-upload success.
 - Remote and cloud commands can create or pull runtime state; confirm the target experiment or run before launching them.
 - `remote experiment pull` requires explicit `--mode scoring|full`; use `scoring` for metrics/reporting artifacts only.

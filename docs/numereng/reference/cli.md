@@ -57,7 +57,7 @@ See:
 ### Agentic Research
 
 - `numereng research status --experiment-id <id> [--format <table|json>] [--workspace <path>]`
-- `numereng research run --experiment-id <id> [--max-rounds <n>] [--workspace <path>]`
+- `numereng research run --experiment-id <id> [--config <path.json>] [--budget-rounds <n>] [--max-rounds <n>] [--workspace <path>]`
 
 See:
 - [Agentic Research](../workflows/agentic-research.md)

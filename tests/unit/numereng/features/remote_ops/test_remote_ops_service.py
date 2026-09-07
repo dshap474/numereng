@@ -222,6 +222,66 @@ def test_sync_remote_experiment_only_syncs_authoring_files(
     assert result.remote_experiment_dir.endswith(r".numereng\experiments\exp-1")
 
 
+def test_sync_remote_program_workflow_skips_generated_experiment_md(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store_root = tmp_path / ".numereng"
+    experiment_root = store_root / "experiments" / "exp-1"
+    (experiment_root / "configs").mkdir(parents=True)
+    (experiment_root / "run_scripts").mkdir(parents=True)
+    (experiment_root / "agentic_research" / "rounds").mkdir(parents=True)
+    (experiment_root / "experiment.json").write_text(
+        json.dumps({"metadata": {"agentic_research_workflow_version": 3}}),
+        encoding="utf-8",
+    )
+    (experiment_root / "EXPERIMENT.md").write_text("# generated\n", encoding="utf-8")
+    (experiment_root / "run_plan.csv").write_text("run_id\n", encoding="utf-8")
+    (experiment_root / "configs" / "nn_config.json").write_text("{}\n", encoding="utf-8")
+    (experiment_root / "agentic_research" / "PROGRAM.md").write_text("Explore targets.\n", encoding="utf-8")
+    (experiment_root / "agentic_research" / "state.json").write_text("{}\n", encoding="utf-8")
+    (experiment_root / "agentic_research" / "journal.jsonl").write_text("{}\n", encoding="utf-8")
+    (experiment_root / "agentic_research" / "rounds" / "r001.md").write_text("# r001\n", encoding="utf-8")
+
+    captured: dict[str, object] = {}
+
+    def fake_sync_entries_to_remote(**kwargs: object) -> SyncExecutionResult:
+        entries = kwargs["entries"]
+        captured["paths"] = [entry.remote_relpath for entry in entries]
+        return SyncExecutionResult(
+            target_id="pc",
+            scope="experiment:exp-1",
+            synced_at="2026-03-27T00:00:00+00:00",
+            manifest_hash="hash",
+            local_commit_sha="abc",
+            dirty=False,
+            synced_files=len(entries),
+            deleted_files=0,
+            remote_root=_target().store_root,
+            local_marker_path=kwargs["local_marker_path"],
+            remote_marker_path=r"C:\Users\<you>\remote-access\numereng\.numereng\remote_ops\sync\pc\experiment__exp-1.json",
+            remote_paths=tuple(entry.remote_relpath for entry in entries),
+        )
+
+    monkeypatch.setattr(remote_service, "_get_target", lambda target_id: _target())
+    monkeypatch.setattr(remote_service, "_ensure_remote_experiment_created", lambda **kwargs: None)
+    monkeypatch.setattr(remote_service, "_sync_remote_experiment_authoring_manifest", lambda **kwargs: None)
+    monkeypatch.setattr(remote_service, "sync_entries_to_remote", fake_sync_entries_to_remote)
+    monkeypatch.setattr(remote_service, "_repository_root", lambda: tmp_path / "repo")
+    monkeypatch.setattr(remote_service, "_git_head_sha", lambda repo_root: "abc")
+    monkeypatch.setattr(remote_service, "_git_is_dirty", lambda repo_root: False)
+
+    remote_service.sync_remote_experiment(target_id="pc", experiment_id="exp-1", store_root=store_root)
+    paths = captured["paths"]
+    assert isinstance(paths, list)
+    assert ".numereng/experiments/exp-1/EXPERIMENT.md" not in paths
+    assert ".numereng/experiments/exp-1/agentic_research/PROGRAM.md" in paths
+    assert ".numereng/experiments/exp-1/configs/nn_config.json" in paths
+    assert ".numereng/experiments/exp-1/agentic_research/state.json" not in paths
+    assert ".numereng/experiments/exp-1/agentic_research/journal.jsonl" not in paths
+    assert ".numereng/experiments/exp-1/agentic_research/rounds/r001.md" not in paths
+
+
 def test_sync_remote_experiment_does_not_activate_metadata_when_file_sync_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

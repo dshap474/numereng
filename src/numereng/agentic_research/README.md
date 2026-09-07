@@ -7,67 +7,52 @@ USAGE: read this before running `uv run numereng research run` or
 
 # Agentic Research
 
-Agentic research is a bounded LLM-guided experiment loop. Each round the model reads a bounded
-context, proposes one config change, and numereng validates it, trains and scores it, and records
-the exact result. The model carries the research strategy; the harness carries the boundaries.
+Agentic research is a bounded LLM-guided experiment loop over existing model configurations. The
+user writes a plain-language program, selects a working config, and supplies a round budget. The
+agent proposes `train` or `finish`. The harness validates, trains, scores, records, and resumes.
 
-- The model proposes research intent and writes the round memo and `EXPERIMENT.md`.
-- Python validates, executes, and records. It never edits a proposal and never stops the run.
-- A human creates the experiment, launches the loop, halts it, and approves anything downstream.
+- The user owns intent, the existing model configuration, and the round budget.
+- The agent owns hypotheses, target/feature/parameter/seed choices, and the finish recommendation.
+- Python validates, executes, and records. It never edits a proposal.
+
+Research does not write model code, invent architectures, execute shell commands, or submit models.
 
 # The Prompt
 
-Two files compose the prompt every round:
+Three inputs compose each round:
 
 ```text
-programs/PROGRAM.md   {{STRATEGY}}      <- the experiment brief
-                      {{CONTEXT_JSON}}  <- the bounded context
+prompts/agent.md                                      internal operating instructions
+.numereng/experiments/<id>/agentic_research/PROGRAM.md  literal user program
+bounded evidence JSON                                 catalogs, budget, leaderboard, latest memo
 ```
 
-`PROGRAM.md` is tracked and holds the harness contract and the generic research doctrine: the
-metric table and the BMC-versus-FNC rule, the frozen evaluator, the mechanical champion and the
-seed trio, search discipline, the memo and `EXPERIMENT.md` contracts, the output schema, and the
-context glossary. Editing it reaches every run at its next round. There is no per-experiment copy
-of it and no re-splice step.
-
-The brief holds what differs per experiment and lives at
-`.numereng/experiments/<id>/agentic_research/STRATEGY.md`, a fixed filename that remote experiment
-sync carries. An experiment with no brief falls back to the tracked generic
-[programs/STRATEGY.md](programs/STRATEGY.md), whose headings a real brief follows:
-
-- `## This Experiment`, opening with the hypothesis in one falsifiable sentence.
-- `### Lane` — the fixed surface (feature set, target, dataset variant, profile) and what the
-  allowed change paths leave mutable.
-- `### Prior Evidence` — closed lanes, retired claims, inert axes, anchors, and the calibration
-  stance, written as standalone prose. The harness injects no research memory, so everything the
-  model should know from earlier work goes here.
-- `### Sweep Plan` — which knob families to probe, in what order, at what step size.
-- `### Confirmation And Handoff` — how a candidate is confirmed and what the run hands forward.
-
-Substrate facts for the model family — legal shapes, enum values, host limits — belong in the brief
-too. A brief carries neither placeholder.
-
-`programs/` tracks only `PROGRAM.md`, `STRATEGY.md`, and this repository's gitignore rules for
-them. Everything else there, `archive/` included, is local-only history and nothing in it is loaded
-at run time.
+`PROGRAM.md` is required, nonempty, and not a template. There is no separate strategy document and
+no `INIT-PROGRAM.md` setup step. Historical `programs/PROGRAM.md` and `programs/STRATEGY.md` remain
+for inspecting legacy experiments.
 
 # Running The Loop
 
 ```bash
 uv run numereng research status --experiment-id <experiment_id> --format json
-uv run numereng research run --experiment-id <experiment_id> --max-rounds <n>
+uv run numereng research run \
+  --experiment-id <experiment_id> \
+  --config path/to/existing-model-config.json \
+  --budget-rounds 100
 ```
 
-`research run` initializes its own state on first use. With no scored primary metric yet, the first
-round trains the seed config as the baseline; every later round goes through the model. Each round:
+The experiment must already exist. `--config` is copied into the experiment and never modified in
+place. Resume needs only `--experiment-id`. `--max-rounds` may reduce one invocation and cannot
+exceed the remaining budget. Legacy experiments keep their previous `--max-rounds` default of 1.
 
-1. Builds bounded context: state, the recent journal, the recipe leaderboard, coverage, binding
-   caps, observed seed noise, the previous memo, and the current `EXPERIMENT.md`. No term grows
-   with round count.
-2. Asks the model for one `decision_form` carrying one to five config changes and optionally one to
-   three seeds.
-3. Materializes the config, rejecting whole any proposal that leaves the allowed paths, exceeds a
-   value cap, mismatches horizon and target, or fails the training-config schema. Nothing is
+With no scored primary metric yet, the first reserved round trains the pinned baseline. Each later
+round:
+
+1. Builds bounded context: catalogs, frozen evaluation identity, remaining rounds, recipe
+   leaderboard with seed counts, recent outcomes, the latest valid working memo, and last error.
+2. Asks the model for `train` or `finish`.
+3. Materializes the config, deriving `target_horizon`, freezing scoring targets and embargo, and
+   rejecting unsupported or frozen-evaluator changes whole. Nothing is
    clamped or repaired.
 4. Trains and scores, appends the journal, writes the round memo, and updates the champion and
    `believed_best`.
@@ -191,11 +176,9 @@ the live regression in `.numereng/analysis/live_calibration/report.json`, and de
 when the candidate is credible and adds coverage the fleet lacks. The
 `numerai-package-validation` skill runs this gate end to end.
 
-**The next experiment.** [prompts/INIT-PROGRAM.md](prompts/INIT-PROGRAM.md) is the pre-run playbook.
-An agent working it compresses research memory into a dossier, writes one proposal, has a critic on
-a different vendor's model attack it in one exchange, then creates the experiment folder with its
-brief, seed config, manifest metadata, and design record. It stops at a human launch gate and never
-trains, launches, or deploys.
+**The next experiment.** Create an experiment, write a paragraph to
+`agentic_research/PROGRAM.md`, pick an existing working config, and launch with `--budget-rounds`.
+Do not require a strategy document, placeholders, or INIT-PROGRAM.
 
 # Operational Rules
 
@@ -212,31 +195,26 @@ trains, launches, or deploys.
 - `engine/` — all harness code: `types.py`, `memory.py`, `aggregate.py`, `boundary.py`, `llm.py`,
   `context.py`, `loop.py`, plus `engine/closeout/` (`evidence.py`, `runner.py`, `types.py`), which
   turns a finished run into an evidence bundle and one decision memo.
-- `prompts/` — `closeout-finalize.md`, the one closeout LLM call, plus the pre-run
-  `INIT-PROGRAM.md` playbook that designs and stages the next experiment from research memory.
-- `programs/` — the round prompt and the generic brief, as described above.
+- `prompts/` — `agent.md` (operating instructions) and `closeout-finalize.md`.
+- `programs/` — historical tracked copies for legacy experiments only.
 
 ## The one boundary
 
-The LLM proposes one `decision_form` per round; Python validates, executes, and records — it never
-edits a proposal. The harness holds no research strategy: what to try, when to confirm, when to
-diversify all live in `PROGRAM.md` and the experiment's brief. If a change adds strategy to Python,
-it is in the wrong place.
+The LLM proposes `train` or `finish`; Python validates, executes, and records — it never edits a
+proposal. Search strategy lives in the user's program and the model, not in Python.
 
 ## Invariants to preserve
 
 - **Bounded context.** No term assembled by `engine/context.py` may grow with round count. This
   killed a 500-round run once (prompts grew to ~890 KB and the API stream-disconnected).
-- **No auto-stop.** The only LLM action is `"run"`. Runs end on CLI budget, human stop, or the
-  5-consecutive-failure bail (resumable).
+- **Terminal stops are explicit.** `finish` ends with `agent_finished`. Exhausted reserved rounds
+  end with `budget_exhausted` after one finish-only decision. Resume does not clear those.
 - **Reject whole, never clamp.** Boundary violations (path allowlist, value caps, horizon/target
   match, strict `TrainingConfig`) fail the round with a stable error token; see `engine/boundary.py`.
   The one in-round retry hands that token back as `last_error` and re-asks; it never repairs a
   proposal, and a second failure is recorded and counted exactly as a single failure was.
-- **The prompt is `PROGRAM.md` plus the experiment's `STRATEGY.md`**, composed at run time by two
-  placeholder substitutions in `engine/llm.py`. Editing `PROGRAM.md` reaches every run, live ones
-  included, at its next round. Keep both placeholders present exactly once and keep briefs free of
-  them.
+- **The prompt is `agent.md` plus the experiment's literal `PROGRAM.md` plus bounded evidence.**
+  Do not reintroduce tracked global strategy fallback for new experiments.
 - **`data.dataset_variant` and `training.engine.*` are not LLM-mutable** — deliberately absent
   from `ALLOWED_CHANGE_PATHS` so one experiment can never mix downsampled and full-data metrics or
   move its own evaluator (profile, window, embargo). Manifests may only narrow the allowlist.
@@ -253,9 +231,8 @@ it is in the wrong place.
   `agentic_research_stale_run_reuse_blocked:`.
 - **Scored or failed.** A round that links a FINISHED run must end with that run scored; a reused run
   with no primary metric on disk is rescored. Never complete a round with an unscored run.
-- **Closeout never launches anything.** It ends at the evidence bundle and the memo; research-memory
-  writes belong to the `research-memory-update` skill and next-experiment design to
-  `prompts/INIT-PROGRAM.md`, both behind a human gate. Do not add auto-launch.
+- **Closeout never launches anything.** It is allowed after agent finish or budget exhaustion
+  without `--allow-incomplete`. A null recommendation does not open holdout.
 - **BMC200 is the search objective, not a deploy signal.** Never wire deploy automation to the
   within-lane champion.
 

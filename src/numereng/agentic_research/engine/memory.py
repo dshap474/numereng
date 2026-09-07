@@ -28,6 +28,11 @@ _STATE_DEFAULTS: dict[str, object] = {
     "champion": None,
     "believed_best": None,
     "believed_best_changed_round": None,
+    "recommendation": None,
+    "finish_resolved": False,
+    "consumed_rounds": 0,
+    "last_valid_memo_round": None,
+    "pending_round": None,
     "last_error": None,
     "last_heartbeat": None,
 }
@@ -212,9 +217,50 @@ def experiment_markdown_path(experiment: ExperimentRecord) -> Path:
 
 
 def strategy_path(experiment: ExperimentRecord) -> Path:
-    """The experiment's own brief at a fixed filename, else the tracked generic brief."""
+    """Legacy brief path: experiment STRATEGY.md if present, else the tracked generic brief."""
     experiment_strategy = agentic_dir(experiment) / ar_types.STRATEGY_FILENAME
     return experiment_strategy if experiment_strategy.is_file() else ar_types.DEFAULT_STRATEGY_PATH
+
+
+def program_path(experiment: ExperimentRecord) -> Path:
+    """Experiment-local user program; the sole required authoring document for the new workflow."""
+    return agentic_dir(experiment) / ar_types.PROGRAM_FILENAME
+
+
+def read_program_text(experiment: ExperimentRecord) -> str:
+    path = program_path(experiment)
+    if not path.is_file():
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_program_missing:{experiment.experiment_id}")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_program_unreadable:{path}") from exc
+    if not text.strip():
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_program_empty:{experiment.experiment_id}")
+    return text
+
+
+def latest_valid_working_memo(experiment: ExperimentRecord, state: dict[str, object]) -> str | None:
+    """Latest agent memo that was accepted; failed rounds without a memo do not replace it."""
+    labeled = ar_types.optional_str(state.get("last_valid_memo_round"))
+    if labeled is not None:
+        path = rounds_dir(experiment) / f"{labeled}.md"
+        text = _agent_memo_body(ar_types.read_text(path, limit=ar_types.MAX_CONTEXT_CHARS) or "")
+        if text:
+            return text
+    return latest_round_markdown(experiment)
+
+
+def _agent_memo_body(text: str) -> str | None:
+    if not text.strip():
+        return None
+    head, _, _tail = text.partition("\n---\n## Machine Result")
+    if head == text:
+        head, _, _tail = text.partition("\n## Machine Result")
+    body = head.strip()
+    if not body or body == f"# {body.lstrip('#').strip()}" and "\n" not in body:
+        return body or None
+    return body
 
 
 def latest_round_markdown(experiment: ExperimentRecord) -> str | None:

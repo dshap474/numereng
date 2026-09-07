@@ -23,7 +23,7 @@ def test_build_evidence_happy_path(closeout_fixture: CloseoutFixture) -> None:
     assert summary["experiment_id"] == closeout_fixture.experiment_id
     assert summary["believed_best"]["config"] == "config_001.json"
     assert summary["totals"]["completed"] == 3
-    assert summary["sweep_abandoned"]["count"] == 1
+    assert summary["sweep_abandoned"]["count"] == 0
 
 
 def test_malformed_journal_line_raises(closeout_fixture: CloseoutFixture) -> None:

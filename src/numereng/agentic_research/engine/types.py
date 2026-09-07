@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -10,14 +11,18 @@ from pathlib import Path
 from typing import Literal, cast
 
 ResearchStatus = Literal["initialized", "running", "interrupted", "stopped", "failed"]
-ResearchAction = Literal["baseline", "run"]
+ResearchAction = Literal["baseline", "run", "train", "finish"]
+ResearchDecisionAction = Literal["run", "train", "finish"]
+StopReason = Literal["agent_finished", "budget_exhausted", "interrupted", "failed"]
 
 CUSTOM_PROGRAM_DIR = Path(__file__).parents[1] / "programs"
 PROGRAM_PATH = CUSTOM_PROGRAM_DIR / "PROGRAM.md"
+AGENT_PROMPT_PATH = Path(__file__).parents[1] / "prompts" / "agent.md"
+PROGRAM_FILENAME = "PROGRAM.md"
 ALLOWED_PATHS_METADATA_KEY = "agentic_research_allowed_change_paths"
 
-# The round prompt is PROGRAM.md with two substitutions: the experiment brief (its own
-# `agentic_research/STRATEGY.md`, else the tracked generic one) and the bounded context JSON.
+# Legacy round prompt: tracked PROGRAM.md with {{STRATEGY}} / {{CONTEXT_JSON}} substitutions.
+# New program workflow composes agent.md + experiment-local PROGRAM.md + bounded evidence instead.
 DEFAULT_STRATEGY_PATH = CUSTOM_PROGRAM_DIR / "STRATEGY.md"
 STRATEGY_FILENAME = "STRATEGY.md"
 STRATEGY_PLACEHOLDER, CONTEXT_PLACEHOLDER = "{{STRATEGY}}", "{{CONTEXT_JSON}}"
@@ -25,10 +30,21 @@ VALUE_CAPS_METADATA_KEY, BUDGET_ROUNDS_METADATA_KEY = "agentic_research_value_ca
 # Dotted config path the trio-seed injection writes to; overridable per experiment because model
 # families name their seed param differently (LGBM `random_state`, custom NN models `seed`).
 SEED_PATH_METADATA_KEY, DEFAULT_SEED_PATH = "agentic_research_seed_path", "model.params.random_state"
+WORKFLOW_VERSION_METADATA_KEY = "agentic_research_workflow_version"
+PROGRAM_WORKFLOW_VERSION = 3
+BASELINE_CONFIG_METADATA_KEY = "agentic_research_baseline_config"
+BASELINE_SOURCE_METADATA_KEY = "agentic_research_baseline_source"
+PROGRAM_SHA_METADATA_KEY = "agentic_research_program_sha256"
+EVALUATION_METADATA_KEY = "agentic_research_evaluation"
+MAX_SEEDS_PER_ROUND = 3
 
 AGENTIC_DIRNAME, STATE_FILENAME, JOURNAL_FILENAME = "agentic_research", "state.json", "journal.jsonl"
 SCOUT_DIGEST_FILENAME = "SCOUT.md"
 STATE_SCHEMA_VERSION = 2
+STOP_REASON_AGENT_FINISHED = "agent_finished"
+STOP_REASON_BUDGET_EXHAUSTED = "budget_exhausted"
+STOP_REASON_INTERRUPTED = "interrupted"
+STOP_REASON_FAILED = "failed"
 
 PRIMARY_METRIC, PRIMARY_METRIC_FIELD = "bmc_last_200_eras.mean", "bmc_last_200_eras_mean"
 SCORING_STAGE = "post_training_full"
@@ -90,6 +106,10 @@ class ResearchStatusResult:
     stop_reason: str | None
     champion: dict[str, object] | None
     agentic_research_dir: Path
+    budget_rounds: int | None = None
+    consumed_rounds: int | None = None
+    remaining_rounds: int | None = None
+    recommendation: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -103,18 +123,22 @@ class ResearchRunResult:
     champion: dict[str, object] | None
     rounds: tuple[ResearchRoundResult, ...]
     interrupted: bool = False
+    budget_rounds: int | None = None
+    consumed_rounds: int | None = None
+    remaining_rounds: int | None = None
+    recommendation: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
 class ResearchChange:
     path: str
     value: object
-    reason: str
+    reason: str = ""
 
 
 @dataclass(frozen=True)
 class ResearchDecision:
-    action: Literal["run"]
+    action: ResearchDecisionAction
     learning: str
     belief_update: str
     next_hypothesis: str | None
@@ -123,6 +147,9 @@ class ResearchDecision:
     stop_reason: str | None
     believed_best: str | None = None
     seeds: tuple[int, ...] = ()
+    reason: str = ""
+    memo: str = ""
+    candidate_config: str | None = None
 
 
 @dataclass(frozen=True)
@@ -165,8 +192,13 @@ def optional_float(value: object) -> float | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        typed = float(value)
+        return typed if math.isfinite(typed) else None
     return None
+
+
+def is_finite_number(value: object) -> bool:
+    return optional_float(value) is not None
 
 
 def status_value(value: object) -> ResearchStatus:

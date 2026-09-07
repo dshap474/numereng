@@ -93,6 +93,16 @@ def test_preflight_rejects_a_brief_carrying_a_placeholder(tmp_path: Path) -> Non
 # --------------------------------------------------------------------------- #
 
 
+def test_render_program_prompt_includes_literal_program_and_one_operating_copy() -> None:
+    program = "Explore all available targets and feature sets using this NN."
+    prompt = llm.render_program_prompt({"champion": "r007"}, program_text=program, agent_text="ops\n{{CONTEXT_JSON}}\n")
+
+    assert prompt.count(program) == 1
+    assert prompt.count("ops") == 1
+    assert prompt.count('"champion": "r007"') == 1
+    assert ar_types.CONTEXT_PLACEHOLDER not in prompt
+
+
 def test_tracked_program_carries_each_placeholder_exactly_once() -> None:
     program_text = ar_types.PROGRAM_PATH.read_text(encoding="utf-8")
 

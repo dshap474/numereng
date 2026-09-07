@@ -2147,7 +2147,7 @@ def test_research_api_success(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         api_module,
         "run_research",
-        lambda *, store_root, experiment_id, max_rounds: ResearchRunResult(
+        lambda *, store_root, experiment_id, max_rounds, config=None, budget_rounds=None: ResearchRunResult(
             experiment_id=experiment_id,
             status="stopped",
             next_round_number=3,

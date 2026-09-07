@@ -203,9 +203,21 @@ def test_droid_exec_schema_none_sends_plain_prompt(tmp_path: Path, monkeypatch: 
     assert captured["input"] == "p"
 
 
+def test_codex_exec_fails_closed_without_no_tool_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm, "_codex_help_text", lambda: "sandbox read-only\n--output-schema FILE\n")
+    with pytest.raises(ar_types.AgenticResearchError, match="agentic_research_codex_proposal_only_unsupported"):
+        llm._call_codex_exec(
+            prompt="p",
+            artifact_dir=tmp_path,
+            round_label="r001",
+            config=OpenRouterConfig(active_model_source="codex-exec", active_model=None),
+        )
+
+
 def test_codex_exec_schema_none_omits_output_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The codex transport drops `--output-schema` (and its temp file) for a plain-text call."""
     captured: dict[str, object] = {}
+    monkeypatch.setattr(llm, "_codex_proposal_only_args", lambda: ["--no-tools"])
 
     def fake_run(cmd: list[str], **kwargs: object) -> SimpleNamespace:
         captured["cmd"] = cmd

@@ -256,9 +256,9 @@ def _install_seams(monkeypatch: pytest.MonkeyPatch, store_root: Path, experiment
 
 def test_public_api_signatures_and_result_fields() -> None:
     run_params = inspect.signature(run_research).parameters
-    assert list(run_params) == ["store_root", "experiment_id", "max_rounds"]
+    assert list(run_params) == ["store_root", "experiment_id", "max_rounds", "config", "budget_rounds"]
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in run_params.values())
-    assert run_params["max_rounds"].default == 1
+    assert run_params["max_rounds"].default is None
 
     status_params = inspect.signature(get_research_status).parameters
     assert list(status_params) == ["store_root", "experiment_id"]
@@ -274,6 +274,10 @@ def test_public_api_signatures_and_result_fields() -> None:
         "champion",
         "rounds",
         "interrupted",
+        "budget_rounds",
+        "consumed_rounds",
+        "remaining_rounds",
+        "recommendation",
     }
     assert {f.name for f in fields(ResearchRoundResult)} == {
         "round_number",
@@ -297,6 +301,10 @@ def test_public_api_signatures_and_result_fields() -> None:
         "stop_reason",
         "champion",
         "agentic_research_dir",
+        "budget_rounds",
+        "consumed_rounds",
+        "remaining_rounds",
+        "recommendation",
     }
 
 
@@ -738,4 +746,4 @@ def test_keyboard_interrupt_marks_state_interrupted(tmp_path: Path, monkeypatch:
     assert result.status == "interrupted"
     state = _read_state(experiment_dir)
     assert state["status"] == "interrupted"
-    assert state["stop_reason"] == "keyboard_interrupt"
+    assert state["stop_reason"] == "interrupted"

@@ -36,12 +36,12 @@ order, each substantive:
 
 1. `## Verdict`: hypothesis supported, partially supported, or rejected, with the one-line reason.
 2. `## Evidence And Gaps`: what the record proves, what is missing, and the dataset tier and scope.
-3. `## Candidates`: `believed_best` against the mechanical champion and any parsimony ties, with
-   trio statistics and the observed seed-noise floor, using the labels above, and an explicit
-   champion or no-champion decision.
+3. `## Candidates`: the agent's `recommendation` (which may be null) against the mechanical
+   champion and any parsimony ties, with trio statistics and the observed seed-noise floor, using
+   the labels above. Do not replace a null recommendation with the champion.
 4. `## Metric Conflicts`: where BMC200, FNC, and benchmark correlation disagree, with severity.
-5. `## Search Audit`: from the deterministic counts, coverage, parentage, abandoned sweeps,
-   duplicate skips, and failures, whether the search was disciplined.
+5. `## Search Audit`: from the deterministic counts, coverage, parentage, duplicate skips, and
+   failures, whether the search was disciplined.
 6. `## Design-Space Roles`: a table of the axes varied, controlled, and left untested, and what
    each tells us.
 7. `## Implications`: what the next experiment should test or avoid, including hidden selection

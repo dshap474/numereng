@@ -1,54 +1,41 @@
 # Agentic Research
 
-Use `numereng research` when you want numereng to run a simple autonomous config loop:
+Use `numereng research` when you want numereng to run a bounded autonomous config loop over an
+existing model implementation. The user writes a plain-language program, selects a working config,
+and supplies a round budget. The agent proposes `train` or `finish`; the harness validates, trains,
+scores, records, and resumes.
 
-1. run a deterministic ML round
-2. send the resulting configs, metrics, latest rolling memo, and recent decision log to the LLM
-3. let the LLM propose one config mutation (`run` is the only action)
-4. validate, train, score, and record the next round
-
-The LLM does not edit Python code. It returns a structured decision form plus cumulative markdown
-research state. Python converts the form into the strict machine decision, mutates an experiment
-config, and appends exact execution results.
+The LLM does not write model code, invent architectures, execute shell commands, or submit models.
 
 ## Use This When
 
-- you already have an experiment with at least one viable config under `configs/`
-- you want numereng to search configs instead of hand-editing every child config
-- you want a round-by-round decision trail under the experiment
+- an experiment already exists
+- you have a working training JSON for a supported model
+- you want the agent to search targets, named feature sets, parameters, and seeds
 
 ## Research Prompt
 
-Every round's prompt is composed from two files:
+Every round's prompt is three parts: internal operating instructions
+(`src/numereng/agentic_research/prompts/agent.md`), the experiment's literal
+`.numereng/experiments/<id>/agentic_research/PROGRAM.md`, and bounded evidence JSON. The user
+program is not a template and is not compiled into execution policy.
 
-```text
-src/numereng/agentic_research/programs/PROGRAM.md   the tracked contract and generic doctrine
-.numereng/experiments/<id>/agentic_research/STRATEGY.md   the experiment brief
-```
-
-`PROGRAM.md` defines the objective, the evaluator, the champion and seed-trio rules, search
-discipline, and the required `decision_form + round_markdown` response. It is tracked and edited in
-one place; an edit reaches every run, live ones included, at its next round.
-
-`STRATEGY.md` is the experiment brief: hypothesis, lane, prior evidence, sweep plan, confirmation
-plan, and any substrate facts for the model family. The filename is fixed, so remote sync/fetch
-carries it with the experiment. Write it at experiment creation. An experiment without one falls
-back to the tracked generic brief at `src/numereng/agentic_research/programs/STRATEGY.md`, whose
-headings a real brief follows.
-
-`uv run numereng research status --experiment-id <id> --format json` reports the loop's status,
-its champion, and whether the closeout memo exists. The tracked
-`src/numereng/agentic_research/README.md` explains the full flow.
+`uv run numereng research status --experiment-id <id> --format json` reports status, champion,
+budget remaining, and whether the closeout memo exists. See
+`src/numereng/agentic_research/README.md`.
 
 ## Run The Loop
 
 ```bash
 uv run numereng research run \
   --experiment-id 2026-04-18_research-root \
-  --max-rounds 3
+  --config path/to/existing-model-config.json \
+  --budget-rounds 100
 ```
 
-`research run` initializes its own state on first use. If the experiment has no scored primary-metric rows yet, the first round copies and trains the first existing config as a baseline before asking the LLM for mutations.
+Resume with only `--experiment-id`. `--max-rounds` is an optional per-invocation cap and cannot
+exceed the remaining budget. Legacy experiments without a program workflow still default
+`--max-rounds` to 1 and keep their previous prompt/strategy behavior.
 
 Useful inspection commands:
 
@@ -61,8 +48,8 @@ uv run numereng experiment report --id 2026-04-18_research-root
 
 Under `.numereng/experiments/<experiment_id>/agentic_research/`:
 
-- `STRATEGY.md` — the experiment brief spliced into `PROGRAM.md` each round.
-- `state.json` — small session state (schema v2): status, counters, champion, `believed_best`, heartbeat, last error.
+- `PROGRAM.md` — the sole required user-authored research document.
+- `state.json` — small session state (schema v2): status, counters, champion, recommendation, consumed rounds, heartbeat, last error.
 - `journal.jsonl` — one append-only line per round attempt (machine-readable), carrying each run's `seed`, `metric` (BMC200), and `fnc`.
 - `rounds/rNNN.md` — the model's verbatim round memo with one `## Machine Result` block appended by the harness.
 - `rounds/rNNN.debug.*` — written only on an LLM/Codex failure.
@@ -71,13 +58,12 @@ Durable history lives in `journal.jsonl` plus `rounds/*.md`. `EXPERIMENT.md` (on
 
 ## Round Actions
 
-There is exactly one action:
+- **`train`** — propose one parent config, path/value changes, and up to three seeds.
+- **`finish`** — recommend an eligible scored recipe, or `null` if none merits recommendation.
 
-**`run`** — mutate one parent config on allowed paths, train, and score a new model.
-
-The harness never edits the proposal: it validates the `decision_form` against fixed boundaries, materializes one config (rejecting out-of-bounds proposals whole, never clamping), trains, scores, and records the round. There is no `ensemble` action and no `stop` action — `stop_reason` is kept in the schema for shape stability and is ignored. A plateau is a reason to diversify, not to quit; the loop runs until the requested round budget, a human stop, an unhandled failure, or the five-consecutive-failure bail.
-
-Strategy (what to try, when to seed-confirm, when to diversify, what to believe) lives in the prompt and the model, not in Python. To change how the loop behaves, edit `PROGRAM.md` for every experiment or the experiment's own `STRATEGY.md` for one.
+The harness never edits the proposal. Unknown or frozen evaluator fields are rejected, never
+clamped. Ranking uses a frozen common BMC objective and payout target; native training-target
+scores are diagnostics. Legacy experiments that still emit `run` remain readable.
 
 ## High-Risk Gotchas
 

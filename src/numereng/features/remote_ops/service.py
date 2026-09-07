@@ -978,7 +978,11 @@ def _experiment_sync_entries(store_root: Path, *, experiment_id: str) -> list[Sy
         raise RemoteValidationError(f"experiment_not_found:{experiment_id}")
 
     entries: list[SyncEntry] = []
-    for file_name in ("EXPERIMENT.md", "run_plan.csv"):
+    manifest = _read_json_dict(experiment_root / "experiment.json")
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    program_workflow = isinstance(metadata, dict) and metadata.get("agentic_research_workflow_version") == 3
+    authoring_files = ("run_plan.csv",) if program_workflow else ("EXPERIMENT.md", "run_plan.csv")
+    for file_name in authoring_files:
         path = experiment_root / file_name
         if path.is_file():
             entries.append(
@@ -2272,6 +2276,11 @@ from numereng.features.store import resolve_workspace_layout_from_store_root
 
 
 AUTHORING_METADATA_PREFIX = "agentic_research_"
+FROZEN_EXECUTION_KEYS = {
+    "agentic_research_evaluation",
+    "agentic_research_holdout",
+    "agentic_research_baseline_config",
+}
 
 
 def main() -> None:
@@ -2292,24 +2301,44 @@ def main() -> None:
 
     remote_metadata = manifest.get("metadata")
     merged_metadata = dict(remote_metadata) if isinstance(remote_metadata, dict) else {}
+    preserved = {
+        key: merged_metadata[key]
+        for key in FROZEN_EXECUTION_KEYS
+        if key in merged_metadata and _frozen_identity_established(key, merged_metadata[key])
+    }
     for key in list(merged_metadata):
-        if isinstance(key, str) and key.startswith(AUTHORING_METADATA_PREFIX):
+        if isinstance(key, str) and key.startswith(AUTHORING_METADATA_PREFIX) and key not in preserved:
             del merged_metadata[key]
     local_metadata = payload.get("metadata")
     if isinstance(local_metadata, dict):
-        merged_metadata.update(
-            {
-                str(key): value
-                for key, value in local_metadata.items()
-                if isinstance(key, str) and key.startswith(AUTHORING_METADATA_PREFIX)
-            }
-        )
+        incoming = {
+            str(key): value
+            for key, value in local_metadata.items()
+            if isinstance(key, str) and key.startswith(AUTHORING_METADATA_PREFIX)
+        }
+        for key, remote_value in preserved.items():
+            local_value = incoming.get(key)
+            if local_value is not None and local_value != remote_value:
+                raise SystemExit(f"remote_experiment_authoring_identity_conflict:{key}")
+            incoming.pop(key, None)
+        merged_metadata.update(incoming)
+        merged_metadata.update(preserved)
     manifest["metadata"] = merged_metadata
 
     temp_path = manifest_path.with_name(f".{manifest_path.name}.tmp")
     temp_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
     temp_path.replace(manifest_path)
     print(json.dumps({"updated": True}, sort_keys=True))
+
+
+def _frozen_identity_established(key, value):
+    if key == "agentic_research_holdout":
+        return isinstance(value, dict) and (value.get("fingerprint") or value.get("sealed"))
+    if key == "agentic_research_evaluation":
+        return isinstance(value, dict) and value.get("fingerprint")
+    if key == "agentic_research_baseline_config":
+        return isinstance(value, str) and bool(value.strip())
+    return value is not None
 
 
 if __name__ == "__main__":

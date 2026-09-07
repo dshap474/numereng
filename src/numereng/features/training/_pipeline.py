@@ -758,7 +758,9 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
         cv_config["train_eras"] = simple_train_eras
         cv_config["val_eras"] = simple_val_eras
     elif state.data_embargo_eras is not None:
-        cv_config.setdefault("embargo", state.data_embargo_eras)
+        current = _coerce_int(cv_config.get("embargo"), default=0)
+        required = int(state.data_embargo_eras)
+        cv_config["embargo"] = max(current, required)
     state.cv_enabled = bool(cv_config.get("enabled", True))
     state.train_model_progress_total = _resolve_train_model_progress_total(state=state, cv_config=cv_config)
     state.train_model_progress_current = 0

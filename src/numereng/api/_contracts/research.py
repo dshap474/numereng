@@ -38,11 +38,17 @@ class ResearchStatusResponse(BaseModel):
     champion: dict[str, object] | None = None
     agentic_research_dir: str
     closeout_memo: str
+    budget_rounds: int | None = None
+    consumed_rounds: int | None = None
+    remaining_rounds: int | None = None
+    recommendation: dict[str, object] | None = None
 
 
 class ResearchRunRequest(WorkspaceBoundRequest):
     experiment_id: str
-    max_rounds: int = Field(default=1, ge=1)
+    max_rounds: int | None = Field(default=None, ge=1)
+    config: str | None = None
+    budget_rounds: int | None = Field(default=None, ge=1)
 
 
 class ResearchRunResponse(BaseModel):
@@ -55,6 +61,10 @@ class ResearchRunResponse(BaseModel):
     champion: dict[str, object] | None = None
     rounds: list[ResearchRoundResponse] = Field(default_factory=list)
     interrupted: bool = False
+    budget_rounds: int | None = None
+    consumed_rounds: int | None = None
+    remaining_rounds: int | None = None
+    recommendation: dict[str, object] | None = None
 
 
 class ResearchCloseoutRequest(WorkspaceBoundRequest):

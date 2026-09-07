@@ -52,6 +52,10 @@ def research_status(request: ResearchStatusRequest) -> ResearchStatusResponse:
         champion=result.champion,
         agentic_research_dir=str(result.agentic_research_dir),
         closeout_memo="present" if closeout_memo_path(Path(result.agentic_research_dir)).is_file() else "absent",
+        budget_rounds=result.budget_rounds,
+        consumed_rounds=result.consumed_rounds,
+        remaining_rounds=result.remaining_rounds,
+        recommendation=result.recommendation,
     )
 
 
@@ -64,6 +68,8 @@ def research_run(request: ResearchRunRequest) -> ResearchRunResponse:
             store_root=request.store_root,
             experiment_id=request.experiment_id,
             max_rounds=request.max_rounds,
+            config=request.config,
+            budget_rounds=request.budget_rounds,
         )
     except (
         AgenticResearchValidationError,
@@ -100,6 +106,10 @@ def research_run(request: ResearchRunRequest) -> ResearchRunResponse:
             for item in result.rounds
         ],
         interrupted=result.interrupted,
+        budget_rounds=result.budget_rounds,
+        consumed_rounds=result.consumed_rounds,
+        remaining_rounds=result.remaining_rounds,
+        recommendation=result.recommendation,
     )
 
 
