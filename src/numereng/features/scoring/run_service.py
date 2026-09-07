@@ -12,6 +12,7 @@ import pandas as pd
 
 from numereng.features import holdout
 from numereng.features.holdout import EraFilter
+from numereng.features.scoring.metrics import filter_common_benchmark_rows
 from numereng.features.scoring.models import (
     CanonicalScoringStage,
     PostTrainingScoringRequest,
@@ -360,7 +361,25 @@ def _common_evaluation_filter(
     population_eras = evaluation.get("population_eras")
     if not isinstance(population_eras, list):
         raise TrainingError("training_score_evaluation_identity_invalid")
-    common = common[common[era_col].astype(str).isin([str(era) for era in population_eras])]
+    coverage = evaluation.get("benchmark_coverage")
+    excluded_eras = coverage.get("excluded_eras", []) if isinstance(coverage, dict) else []
+    label_eras = {str(era) for era in population_eras} | {str(era) for era in excluded_eras}
+    common = common[common[era_col].astype(str).isin(label_eras)]
+    source = resolve_benchmark_source(
+        data_config={"benchmark_source": evaluation.get("benchmark_source")}, data_root=DEFAULT_DATASETS_DIR
+    )
+    benchmark = evaluation.get("benchmark")
+    if (
+        not isinstance(benchmark, dict)
+        or not source.predictions_path.is_file()
+        or _file_sha256(source.predictions_path) != benchmark.get("predictions_sha256")
+    ):
+        raise TrainingError("training_score_benchmark_identity_mismatch")
+    common, actual_coverage = filter_common_benchmark_rows(
+        common, source=source, era_col=era_col, id_col=id_col, data_root=DEFAULT_DATASETS_DIR
+    )
+    if coverage is not None and actual_coverage != coverage:
+        raise TrainingError("training_score_benchmark_coverage_mismatch")
     all_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
     actual_fingerprint = holdout.population_fingerprint(all_keys)
     if actual_fingerprint != evaluation.get("population_fingerprint"):

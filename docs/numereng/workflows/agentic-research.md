@@ -75,6 +75,9 @@ The prompt exposes only locally available named feature sets and supported targe
 derives target horizons, applies the longest admitted horizon's purge, and freezes a common
 evaluation population before any run. The common BMC payout target, benchmark content, split,
 evaluation rows/eras, dataset identities, and holdout partition cannot change inside the experiment.
+Scoring eligibility intersects label-complete validation rows with finite benchmark observations;
+excluded rows and eras are recorded and shown to the agent. Benchmark files must contain unique
+IDs and an era column. This eligibility check does not change the training CV windows.
 Auxiliary baseline predictions consumed by the model are also pinned by content and checked on
 resume, before training, and during scoring. Changing that file requires a new experiment.
 The prompt includes the fixed model structure and target-transform settings alongside mutable
@@ -83,6 +86,8 @@ recipe parameters. These descriptive fields do not expand the agent's mutation p
 Predictions must cover the frozen population exactly before they can rank. This prevents targets
 with different label availability from silently using different last-200-era windows. Native target
 scores are diagnostic; the common primary score ranks recipes.
+The benchmark join must preserve that same population; further narrowing or nonfinite scoring
+values are rejected.
 
 Scoring rechecks dataset content and rebuilds the common label-row population. Full datasets can
 therefore add substantial verification I/O and memory cost; the round budget is not a time or

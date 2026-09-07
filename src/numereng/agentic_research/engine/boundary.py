@@ -20,7 +20,7 @@ from numereng.features.experiments import (
     ExperimentTrainResult,
     link_run_to_experiment,
 )
-from numereng.features.scoring.metrics import DEFAULT_PAYOUT_TARGET_COL
+from numereng.features.scoring.metrics import DEFAULT_PAYOUT_TARGET_COL, filter_common_benchmark_rows
 from numereng.features.training.cv import era_cv_splits
 from numereng.features.training.errors import TrainingError, TrainingModelError
 from numereng.features.training.model_factory import resolve_research_seed_param, validate_research_model_params
@@ -574,13 +574,28 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
     if not evaluation_eras:
         raise ar_types.AgenticResearchValidationError("agentic_research_common_split_empty")
     common = common[common[era_col].astype(str).isin(evaluation_eras)]
-    ranking_eras = evaluation_eras[-200:] if len(evaluation_eras) > 200 else evaluation_eras
     id_col = str(data.get("id_col") or "id")
     common_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
     if len(common_keys) != len(set(common_keys)):
         raise ar_types.AgenticResearchValidationError("agentic_research_evaluation_population_duplicate_rows")
-    population_fingerprint = holdout.population_fingerprint(common_keys)
+    del common_keys
     benchmark = _benchmark_identity(data=data, data_root=root)
+    # Derive CV windows from label availability first; benchmark coverage only narrows scoring rows.
+    try:
+        source = resolve_benchmark_source(data_config=data, data_root=root)
+        common, benchmark_coverage = filter_common_benchmark_rows(
+            common, source=source, era_col=era_col, id_col=id_col, data_root=root
+        )
+    except TrainingError as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_benchmark_coverage_invalid:{exc}") from exc
+    if common.empty:
+        raise ar_types.AgenticResearchValidationError("agentic_research_benchmark_population_empty")
+    if bool((common.groupby(era_col).size() < 2).any()):
+        raise ar_types.AgenticResearchValidationError("agentic_research_benchmark_population_era_too_small")
+    evaluation_eras = sorted({str(era) for era in common[era_col]}, key=_era_sort_key)
+    ranking_eras = evaluation_eras[-200:]
+    common_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
+    population_fingerprint = holdout.population_fingerprint(common_keys)
     identity = {
         "primary_metric": ar_types.PRIMARY_METRIC,
         "payout_target": payout if payout in columns else targets[0],
@@ -602,6 +617,7 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
         "dataset_fingerprints": {path.name: _file_sha256(path) for path in parquet_paths},
         "benchmark": benchmark,
         "benchmark_source": data.get("benchmark_source"),
+        "benchmark_coverage": benchmark_coverage,
         "feature_sets": named_feature_sets,
         "feature_catalog_sha256": _file_sha256(features_path),
         "feature_exclusions": feature_exclusions,

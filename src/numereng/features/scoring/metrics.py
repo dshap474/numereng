@@ -1632,6 +1632,78 @@ def load_benchmark_predictions_from_path(
     return benchmark, benchmark_col
 
 
+def filter_common_benchmark_rows(
+    frame: pd.DataFrame,
+    *,
+    source: BenchmarkSource,
+    era_col: str,
+    id_col: str,
+    data_root: Path,
+) -> tuple[pd.DataFrame, dict[str, object]]:
+    """Intersect research validation rows with unique, finite benchmark observations."""
+    # Unlike metric column discovery, physical schema includes pandas index columns.
+    pq = import_module("pyarrow.parquet")
+    try:
+        columns = pq.read_schema(source.predictions_path).names
+    except (OSError, ValueError) as exc:
+        raise TrainingDataError(f"training_benchmark_schema_unreadable:{source.predictions_path}") from exc
+    missing = [col for col in (id_col, era_col) if col not in columns]
+    if missing:
+        raise TrainingDataError(f"training_benchmark_identity_columns_missing:{','.join(missing)}")
+    benchmark, benchmark_col = load_benchmark_predictions_from_path(
+        source.predictions_path,
+        source.pred_col,
+        benchmark_name=source.name,
+        era_col=era_col,
+        id_col=id_col,
+        data_root=data_root,
+    )
+    if benchmark.index.has_duplicates:
+        # The scoring join is keyed by id, so even cross-era duplicate ids are ambiguous.
+        raise TrainingDataError("training_benchmark_duplicate_ids")
+    if benchmark.index.isna().any() or benchmark[era_col].isna().any():
+        raise TrainingDataError("training_benchmark_identity_null")
+    finite = np.isfinite(pd.to_numeric(benchmark[benchmark_col], errors="coerce").to_numpy(dtype=float))
+    benchmark_keys = pd.MultiIndex.from_arrays([benchmark.index.astype(str), benchmark[era_col].astype(str)])
+    row_keys = pd.MultiIndex.from_arrays([frame[id_col].astype(str), frame[era_col].astype(str)])
+    present = row_keys.isin(benchmark_keys)
+    eligible = row_keys.isin(benchmark_keys[finite])
+    filtered = frame if eligible.all() else frame.loc[eligible]
+    excluded_eras = set(frame[era_col].astype(str)) - set(filtered[era_col].astype(str))
+    coverage: dict[str, object] = {
+        "policy": "finite_benchmark_intersection",
+        "label_population_rows": len(frame),
+        "eligible_rows": len(filtered),
+        "excluded_rows": int((~eligible).sum()),
+        "excluded_missing_rows": int((~present).sum()),
+        "excluded_nonfinite_rows": int((present & ~eligible).sum()),
+        "excluded_eras": sorted(excluded_eras, key=_era_sort_key),
+    }
+    return filtered, coverage
+
+
+def _assert_common_benchmark_population(
+    frame: pd.DataFrame,
+    *,
+    era_filter: EraFilter | None,
+    era_col: str,
+    id_col: str,
+    benchmark_col: str,
+    payout_target_col: str,
+    prediction_cols: Sequence[str],
+) -> None:
+    """Reject any post-join narrowing or nonfinite values in frozen research scores."""
+    if era_filter is None or era_filter.row_keys is None:
+        return
+    keys = [f"{era}\0{row_id}" for era, row_id in zip(frame[era_col], frame[id_col], strict=True)]
+    if len(keys) != len(era_filter.row_keys) or frozenset(keys) != era_filter.row_keys:
+        raise TrainingDataError("training_scoring_common_benchmark_population_mismatch")
+    columns = [benchmark_col, payout_target_col, *prediction_cols]
+    values = frame[columns].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise TrainingDataError("training_scoring_common_benchmark_nonfinite")
+
+
 def resolve_meta_model_path(
     client: TrainingDataClient,
     data_version: str,
@@ -2610,6 +2682,16 @@ def _summarize_prediction_file_with_scores_materialized(
             era_col=era_col,
             id_col=id_col,
             min_overlap_ratio=resolved_scoring_policy.benchmark_min_overlap_ratio,
+        )
+
+        _assert_common_benchmark_population(
+            predictions_for_benchmark,
+            era_filter=era_filter,
+            era_col=era_col,
+            id_col=id_col,
+            benchmark_col=benchmark_col,
+            payout_target_col=DEFAULT_PAYOUT_TARGET_COL,
+            prediction_cols=resolved_pred_cols,
         )
 
         benchmark_corr = per_era_reference_corr(

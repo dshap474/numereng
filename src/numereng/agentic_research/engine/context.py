@@ -38,6 +38,9 @@ def build_context(
     budget_rounds = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
     consumed_rounds = ar_types.as_int(state.get("consumed_rounds"), default=0)
     remaining = max(0, budget_rounds - consumed_rounds) if budget_rounds > 0 else None
+    pending = state.get("pending_round")
+    current_round_reserved = isinstance(pending, dict) and pending.get("action") in ("baseline", "train")
+    decision_mode = "train_or_finish" if current_round_reserved or remaining is None or remaining > 0 else "finish_only"
     configs = aggregate.load_config_cache(memory.configs_dir(experiment))
     journal_entries = memory.journal_all(experiment)
     recipe_groups = aggregate.aggregate_recipes(
@@ -72,6 +75,8 @@ def build_context(
             "budget_rounds": budget_rounds if budget_rounds > 0 else None,
             "consumed_rounds": consumed_rounds,
             "remaining_rounds": remaining,
+            "current_round_reserved": current_round_reserved,
+            "decision_mode": decision_mode,
         },
         "catalog": _catalog_context(experiment),
         "fixed_model": _fixed_model_context(experiment),
@@ -141,6 +146,7 @@ def _evaluation_context(evaluation: object) -> dict[str, object] | None:
         "population_rows",
         "fingerprint",
         "benchmark",
+        "benchmark_coverage",
     )
     return {key: evaluation.get(key) for key in keys}
 

@@ -33,6 +33,11 @@ the latest valid working memo, and the last error when a correction is in progre
 candidates only on the frozen common objective. Native training-target scores are
 diagnostics. Seed-count means are not ensembles.
 
+`budget.remaining_rounds` excludes the current reserved round. When
+`budget.current_round_reserved` is true, that round may still train even if remaining
+rounds is zero. In `budget.decision_mode: train_or_finish`, either action is allowed;
+in `finish_only`, return `finish`.
+
 If `last_error` is set, correct that proposal. You get one correction attempt.
 
 Unknown fields and unsupported choices are rejected, never repaired.

@@ -1112,8 +1112,22 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
         supplied = load_training_config_json(Path(config))
         if boundary.config_sha256(supplied) != actual_sha:
             raise AgenticResearchValidationError("agentic_research_baseline_mismatch")
-    catalog = boundary.resolve_research_catalog(pinned_payload)
     current_evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    data = pinned_payload.get("data")
+    if (
+        not isinstance(current_evaluation, dict)
+        or not isinstance(current_evaluation.get("benchmark"), dict)
+        or not isinstance(data, dict)
+    ):
+        raise AgenticResearchValidationError("agentic_research_evaluation_identity_missing")
+    # Compare frozen bytes before catalog parsing can fail on a replaced/corrupted benchmark.
+    try:
+        actual_benchmark = boundary._benchmark_identity(data=data, data_root=boundary.DEFAULT_DATASETS_DIR)
+    except (AgenticResearchValidationError, OSError, TrainingError) as exc:
+        raise AgenticResearchValidationError("agentic_research_evaluation_identity_mismatch") from exc
+    if actual_benchmark != current_evaluation["benchmark"]:
+        raise AgenticResearchValidationError("agentic_research_evaluation_identity_mismatch")
+    catalog = boundary.resolve_research_catalog(pinned_payload)
     resolved_evaluation = catalog.get("evaluation")
     if not isinstance(current_evaluation, dict) or not isinstance(resolved_evaluation, dict):
         raise AgenticResearchValidationError("agentic_research_evaluation_identity_missing")
