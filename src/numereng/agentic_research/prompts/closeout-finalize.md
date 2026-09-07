@@ -1,50 +1,46 @@
 # Closeout: Finalize
 
-You are writing the decision memo for one completed agentic research experiment. The evidence
-bundle below is complete and authoritative. Use only its numbers. Where a metric is marked
-unavailable, name it as a gap rather than a value.
+Write a concise decision memo for the completed experiment, using the supplied evidence and
+program intent. The evidence summary is a compact view, not an inventory of every computed metric.
+Use only supplied numbers. Distinguish facts, inferences, and untested claims.
 
 ```json
 {{CONTEXT_JSON}}
 ```
 
-## Doctrine
+## Interpret the record
 
-Within-lane BMC200 ranks candidates; it is not a deploy signal. Scout-tier outputs are candidates,
-not results, until a full-data successor confirms them. Label every claim as verified artifact,
-computed metric, supported inference, or hypothesis.
+- Judge the objective stated in `program_contract.program` when present. An acceptance experiment
+  tests system behavior; a search-score win alone does not establish a useful production model.
+- Use `program_contract.baseline_data` for the actual dataset variant and scope. A tiny model or
+  single seed does not imply downsampled data or a scout dataset. Do not invent deployment gates.
+- `state.recommendation` is authoritative for program workflows. The evidence summary's
+  `believed_best` is that recommendation resolved to a recipe. Legacy state fields with the same
+  name are not a second recommendation. The mechanical champion is the highest-scoring run;
+  neither designation implies production readiness. Preserve an explicit null recommendation.
+- Rank recipes on the frozen common BMC objective. BMC already measures benchmark-relative
+  contribution; higher benchmark correlation alone does not demonstrate a confound. Native-target
+  CORR/FNC values across different training targets are diagnostics, not a common ranking metric.
+- A metric absent from this summary is unavailable here; do not say it was never computed.
+  Do not infer an unreported dataset, exposure, drawdown, or contribution result.
+- `state.consumed_rounds` counts reserved research slots. Journal totals count attempts and finish
+  events, so they may exceed the slot count. A recovered failed scoring attempt does not imply a
+  second fit, an extra slot, a transient cause, or wholly wasted training time.
+- The holdout was frozen before search and opened/sealed at closeout. Report its disagreement with
+  search plainly. Do not suggest tuning against, reopening, or continuing research on that sealed
+  holdout. Further research needs a new experiment and fresh evaluation discipline.
+- A single seed leaves seed variability unmeasured. Do not estimate a noise floor from differences
+  between configurations or claim significance from a visible score gap.
 
-Use the weakest candidate label the evidence supports: `best single run`; `candidate family` when
-seed or family evidence supports a recipe rather than one row; `stabilizer candidate` until a scored
-blend proves stabilization; `ensemble candidate` until an ensemble is built and scored; `champion`
-only with production-ready evidence and the handoff checks in place; or `no champion`, the default
-whenever evidence is validation-only, single-row, or missing ensemble, correlation, or production
-checks. Keep special-case candidates separate from production-ready ones.
+## The memo
 
-Rate metric conflicts by severity, never as a binary. BMC is strong, moderate, weak, or mixed. MMC is
-strong, positive but marginal, mixed, weak, or missing. FNC is positive, mixed, negative, or missing.
-Drawdown is clean, target-dependent, or warning. Exposure is measured, missing, or a promotion gate.
-Call out limited coverage, missing full summaries, target preselection, feature-set differences,
-recipe changes, and post-selection effects. Never write an unqualified "no conflict" when a
-supporting metric is small, mixed, seed-sensitive, or coverage-limited.
+Return Markdown directly, without a preamble or code fence. Aim for 500–800 words and avoid
+repeating evidence. Use these sections:
 
-## The Memo
+1. `## Verdict`: the program's outcome, recommendation, and any holdout contradiction.
+2. `## Evidence And Gaps`: compact candidate table, actual data scope, and limits of the evidence.
+3. `## Search Audit`: changes made, slot/attempt accounting, recovery, and untested behavior.
+4. `## Implications`: a short next-step interpretation appropriate to the stated program. Do not
+   turn a bounded acceptance test into a mandatory model-development or deployment checklist.
 
-Return the memo directly as GitHub-flavored markdown, with no preamble and no surrounding code
-fence. Name the experiment id and the agent recommendation when one exists; otherwise state that
-the recommendation is null or unavailable. Use these level-2 sections in order, each substantive:
-
-1. `## Verdict`: hypothesis supported, partially supported, or rejected, with the one-line reason.
-2. `## Evidence And Gaps`: what the record proves, what is missing, and the dataset tier and scope.
-3. `## Candidates`: the agent's `recommendation` (which may be null) against the mechanical
-   champion and any parsimony ties, with trio statistics and the observed seed-noise floor, using
-   the labels above. Do not replace a null recommendation with the champion.
-4. `## Metric Conflicts`: where BMC200, FNC, and benchmark correlation disagree, with severity.
-5. `## Search Audit`: from the deterministic counts, coverage, parentage, duplicate skips, and
-   failures, whether the search was disciplined.
-6. `## Design-Space Roles`: a table of the axes varied, controlled, and left untested, and what
-   each tells us.
-7. `## Implications`: what the next experiment should test or avoid, including hidden selection
-   pressure from target, recipe, metric, or prior-experiment choices.
-8. `## Memory Notes`: concrete recommendations for the six research-memory ledgers. This memo
-   writes no memory itself.
+This memo does not change the recommendation, promote a model, reopen research, or write memory.

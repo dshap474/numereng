@@ -100,7 +100,7 @@ def _fill_bounded[T](running: int, items: list[T], cost_of: Callable[[T], int]) 
     return kept, dropped
 
 
-def _state_summary(state: dict[str, object]) -> dict[str, object]:
+def _state_summary(state: dict[str, object], *, program_workflow: bool = False) -> dict[str, object]:
     keys = (
         "status",
         "stop_reason",
@@ -111,8 +111,12 @@ def _state_summary(state: dict[str, object]) -> dict[str, object]:
         "believed_best",
         "believed_best_changed_round",
         "last_error",
+        "recommendation",
+        "consumed_rounds",
+        "finish_resolved",
     )
-    return {key: state.get(key) for key in keys if key in state}
+    legacy = {"believed_best", "believed_best_changed_round"} if program_workflow else set()
+    return {key: state.get(key) for key in keys if key in state and key not in legacy}
 
 
 def _round_memos_newest_first(experiment: ExperimentRecord) -> list[dict[str, str]]:
@@ -136,14 +140,26 @@ def build_finalize_context(
 ) -> dict[str, object]:
     """Finalize context: evidence (never truncated) > state > working set > round memos."""
     working_set = ar_types.read_text(memory.experiment_markdown_path(experiment), limit=_WORKING_SET_CAP)
+    program_workflow = (
+        experiment.metadata.get(ar_types.WORKFLOW_VERSION_METADATA_KEY) == ar_types.PROGRAM_WORKFLOW_VERSION
+    )
     base: dict[str, object] = {
         "phase": FINALIZE_LABEL,
         "experiment_id": experiment.experiment_id,
         "evidence_summary": evidence,
-        "state": _state_summary(state),
+        "state": _state_summary(state, program_workflow=program_workflow),
         "experiment_working_set": working_set,
         "round_memos": [],
     }
+    if program_workflow:
+        baseline_name = experiment.metadata.get(ar_types.BASELINE_CONFIG_METADATA_KEY)
+        baseline_path = memory.configs_dir(experiment) / str(baseline_name)
+        baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.is_file() else {}
+        base["program_contract"] = {
+            "program": _truncate(memory.read_program_text(experiment), _MEMO_CAP),
+            "baseline_data": baseline.get("data"),
+            "budget_rounds": experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY),
+        }
     kept, dropped = _fill_bounded(
         len(json.dumps(base, default=str)),
         _round_memos_newest_first(experiment),
