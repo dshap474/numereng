@@ -192,3 +192,89 @@ def test_holdout_partition_reports_actual_window_and_rejects_resume_partition_ch
     tampered = get_experiment(store_root=experiment_dir.parents[1], experiment_id=EXPERIMENT_ID)
     with pytest.raises(ar_types.AgenticResearchValidationError, match="evaluation_identity_mismatch"):
         loop._compare_resume_identity(tampered, config=source)
+
+
+# --------------------------------------------------------------------------- #
+# Sealed holdout lifecycle
+# --------------------------------------------------------------------------- #
+
+
+def _sealed_case(tmp_path, monkeypatch):
+    from numereng.agentic_research.engine import aggregate, memory
+    from numereng.agentic_research.engine.closeout import evidence
+    from tests.unit.numereng.test_agentic_research_program_workflow import _finish_response, _install_seams
+
+    store, _, source = _setup(tmp_path, monkeypatch, holdout_n_eras=4, holdout_era_gap=2)
+    seams = _install_seams(monkeypatch, store)
+    seams.train_queue = [("baseline", 0.11)]
+    loop.run_research(store_root=store, experiment_id=EXPERIMENT_ID, config=source, budget_rounds=1, max_rounds=1)
+    first_candidate = seams.trained_configs[0]
+    seams.llm_queue = [_finish_response(candidate=first_candidate)]
+    finished = loop.run_research(store_root=store, experiment_id=EXPERIMENT_ID)
+    assert finished.stop_reason == ar_types.STOP_REASON_BUDGET_EXHAUSTED
+    assert finished.recommendation["config"] == first_candidate
+
+    monkeypatch.setattr(evidence, "score_run_eras", lambda **_: {"bmc_last_200_eras": {"mean": 0.10}})
+    experiment = get_experiment(store_root=store, experiment_id=EXPERIMENT_ID)
+    state = memory.load_state(memory.state_path(experiment))
+    first = evidence.build_evidence(experiment=experiment, state=state, store_root=store)
+    assert first["holdout"]["sealed"] is True
+    experiment = get_experiment(store_root=store, experiment_id=EXPERIMENT_ID)
+    groups = aggregate.aggregate_recipes(
+        memory.journal_all(experiment),
+        configs=aggregate.load_config_cache(memory.configs_dir(experiment)),
+        seed_path=boundary.seed_change_path(experiment),
+    )
+    return store, experiment, state, first, groups[0], seams
+
+
+@pytest.mark.parametrize("budget", [None, 2])
+def test_sealed_holdout_blocks_continuation_without_mutation_and_preserves_closeout(tmp_path, monkeypatch, budget):
+    from numereng.agentic_research.engine.closeout import evidence
+
+    store, experiment, state, first, _, seams = _sealed_case(tmp_path, monkeypatch)
+    experiment_dir = experiment.manifest_path.parent
+    before = {
+        str(path.relative_to(experiment_dir)): path.read_bytes() for path in experiment_dir.rglob("*") if path.is_file()
+    }
+    monkeypatch.setattr(loop, "train_experiment", lambda **_: pytest.fail("sealed experiment reached training"))
+    with pytest.raises(ar_types.AgenticResearchValidationError, match="agentic_research_holdout_sealed"):
+        loop.run_research(store_root=store, experiment_id=EXPERIMENT_ID, budget_rounds=budget)
+    after = {
+        str(path.relative_to(experiment_dir)): path.read_bytes() for path in experiment_dir.rglob("*") if path.is_file()
+    }
+    assert after == before
+    assert len(seams.trained_configs) == 1
+    status = loop.get_research_status(store_root=store, experiment_id=EXPERIMENT_ID)
+    assert status.recommendation == state["recommendation"]
+    monkeypatch.setattr(evidence, "score_run_eras", lambda **_: pytest.fail("sealed evidence was rescored"))
+    assert evidence.build_evidence(experiment=experiment, state=state, store_root=store)["holdout"] == first["holdout"]
+
+
+@pytest.mark.parametrize("mismatch", ["candidate_recipe", "candidate_runs", "fingerprint", "missing", "corrupt"])
+def test_sealed_record_refuses_wrong_candidate_or_missing_corrupt_evidence(tmp_path, monkeypatch, mismatch):
+    from dataclasses import replace
+
+    from numereng.agentic_research.engine import memory
+    from numereng.agentic_research.engine.closeout import evidence
+    from numereng.agentic_research.engine.closeout import types as ct
+
+    store, experiment, _, _, group, _ = _sealed_case(tmp_path, monkeypatch)
+    path = memory.agentic_dir(experiment) / ct.CLOSEOUT_DIRNAME / ct.CLOSEOUT_HOLDOUT_FILENAME
+    if mismatch == "candidate_recipe":
+        group = replace(group, recipe_key="another-recipe")
+    elif mismatch == "candidate_runs":
+        group = replace(group, run_ids=("another-run",))
+    elif mismatch == "fingerprint":
+        record = json.loads(path.read_text())
+        record["fingerprint"] = "another-population"
+        path.write_text(json.dumps(record))
+    elif mismatch == "missing":
+        path.unlink()
+    else:
+        path.write_text("{broken")
+    before = path.read_bytes() if path.exists() else None
+    monkeypatch.setattr(evidence, "score_run_eras", lambda **_: pytest.fail("sealed evidence was rescored"))
+    with pytest.raises(ct.CloseoutError, match="holdout_reuse_blocked:record_"):
+        evidence._open_holdout(experiment=experiment, believed_best=group, store_root=store)
+    assert (path.read_bytes() if path.exists() else None) == before

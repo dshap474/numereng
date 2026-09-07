@@ -916,6 +916,11 @@ def _run_research_locked(
     experiment = get_experiment(store_root=root, experiment_id=experiment_id)
     if experiment.status == "archived":
         raise AgenticResearchValidationError("agentic_research_experiment_archived")
+    holdout_spec = holdout.spec_from_metadata(experiment.metadata.get(holdout.METADATA_KEY))
+    if holdout_spec is not None and holdout_spec.sealed:
+        if not boundary.is_program_workflow(experiment):
+            raise AgenticResearchValidationError("agentic_research_legacy_evidence_requires_new_experiment")
+        raise AgenticResearchValidationError("agentic_research_holdout_sealed")
     previous_state = memory.load_state(memory.state_path(experiment))
     if previous_state and previous_state.get("stop_reason") == ar_types.STOP_REASON_AGENT_FINISHED:
         raise AgenticResearchValidationError("agentic_research_already_finished")

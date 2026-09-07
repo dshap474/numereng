@@ -102,6 +102,9 @@ uv run numereng research closeout --experiment-id <id> --format json
 
 Closeout refuses an active run. A recommended recipe opens the frozen holdout once and seals it. A
 no-candidate outcome produces a report without opening holdout.
+Once the holdout is sealed, research cannot resume or extend its budget. Repeating closeout reuses
+the saved result only when its recipe, run IDs, and holdout fingerprint still match; missing or
+mismatched sealed evidence is an error.
 
 ## Inspect
 

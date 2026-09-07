@@ -6,6 +6,7 @@ USAGE:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from statistics import NormalDist
@@ -13,6 +14,7 @@ from statistics import NormalDist
 import pandas as pd
 import pytest
 
+from numereng.agentic_research.engine import boundary
 from numereng.agentic_research.engine import loop as research_module
 from numereng.agentic_research.engine import types as ar_types
 from numereng.features.scoring import metrics, run_service, service
@@ -30,7 +32,9 @@ class _OfflineClient:
         pytest.fail(f"Unexpected dataset download: {filename}")
 
 
-def _initialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, missing_row: bool = False):
+def _initialize(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, missing_row: bool = False, id_as_index: bool = False
+):
     store, experiment, source = _setup(tmp_path, monkeypatch, holdout_n_eras=4, holdout_era_gap=2)
     version = store / "datasets" / "v5.2"
     for name in ("train.parquet", "validation.parquet"):
@@ -40,7 +44,10 @@ def _initialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, missing_row:
             frame[target] = 1.0 - frame[target]
         if missing_row:
             frame.loc[frame["id"] == "id800", "target_cyrusd_60"] = float("nan")
-        frame.to_parquet(path, index=False)
+        if id_as_index:
+            frame.set_index("id").to_parquet(path)
+        else:
+            frame.to_parquet(path, index=False)
     benchmark = store / "datasets" / "baselines" / "active_benchmark" / "predictions.parquet"
     frame = pd.read_parquet(benchmark)
     frame["prediction"] = [0.0, 1.0, 1.0, 0.0] * 330
@@ -103,8 +110,11 @@ def _predictions() -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 
 
-def test_literal_common_rows_exclude_partial_labels_and_frozen_suffix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    store, metadata = _initialize(tmp_path, monkeypatch, missing_row=True)
+@pytest.mark.parametrize("id_as_index", [False, True])
+def test_literal_common_rows_exclude_partial_labels_and_frozen_suffix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, id_as_index: bool
+):
+    store, metadata = _initialize(tmp_path, monkeypatch, missing_row=True, id_as_index=id_as_index)
     evaluation = metadata[ar_types.EVALUATION_METADATA_KEY]
     frozen = metadata["agentic_research_holdout"]
     assert evaluation["required_embargo_eras"] == 16  # 60d requires the larger purge, even for the 20d seed.
@@ -118,10 +128,15 @@ def test_literal_common_rows_exclude_partial_labels_and_frozen_suffix(tmp_path: 
     expected = frozenset(f"{i // 4 + 1:04d}\0id{i}" for i in range(624, 1276) if i != 800)
     assert actual.row_keys == expected
     assert len(actual.row_keys) == 651
+    expected_hash = hashlib.sha256("\n".join(sorted(expected)).encode()).hexdigest()
+    assert actual.population_fingerprint == expected_hash
 
 
-def test_payout_bmc_orders_cross_target_candidates_against_native_corr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    store, metadata = _initialize(tmp_path, monkeypatch)
+@pytest.mark.parametrize("id_as_index", [False, True])
+def test_payout_bmc_orders_cross_target_candidates_against_native_corr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, id_as_index: bool
+):
+    store, metadata = _initialize(tmp_path, monkeypatch, id_as_index=id_as_index)
     # Four Gaussian ranks are (-a,-b,b,a); symmetric benchmark is orthogonal.
     # Centered payout labels are (-2,-2/3,2/3,2), so contribution is a+b/3.
     # NormalDist is stdlib; no production ranking, projection, or scoring helper is used.
@@ -170,3 +185,12 @@ def test_common_scoring_rejects_incomplete_or_duplicate_predictions(
         service.run_scoring(
             request=_request(store, metadata, path, "target_cyrusd_20", "small"), client=_OfflineClient()
         )
+
+
+def test_common_labels_reject_missing_id_without_synthesizing_row_numbers(tmp_path: Path):
+    path = tmp_path / "missing_id.parquet"
+    pd.DataFrame({"era": ["0001"], "target_ender_20": [0.5]}).to_parquet(path, index=False)
+    with pytest.raises(
+        ar_types.AgenticResearchValidationError, match="evaluation_columns_missing:missing_id.parquet:id"
+    ):
+        boundary._common_label_frame([path], era_col="era", id_col="id", targets=["target_ender_20"])

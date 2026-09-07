@@ -327,6 +327,8 @@ def _common_evaluation_filter(
     evaluation: dict[str, object], *, eras_override: frozenset[str] | None = None
 ) -> EraFilter:
     """Rebuild and verify the frozen common row population from bounded label columns."""
+    import pyarrow.parquet as pq
+
     data_version = str(evaluation.get("data_version") or "")
     dataset_variant = str(evaluation.get("dataset_variant") or "non_downsampled")
     filenames = evaluation.get("dataset_files")
@@ -351,7 +353,9 @@ def _common_evaluation_filter(
         expected = fingerprints.get(str(filename)) if isinstance(fingerprints, dict) else None
         if not path.is_file() or not isinstance(expected, str) or _file_sha256(path) != expected:
             raise TrainingError(f"training_score_evaluation_dataset_identity_mismatch:{filename}")
-        frames.append(pd.read_parquet(path, columns=[era_col, id_col, *[str(target) for target in targets]]))
+        # Match startup: pandas index metadata must not remove the physical id column.
+        columns = [era_col, id_col, *[str(target) for target in targets]]
+        frames.append(pq.read_table(path, columns=columns).to_pandas(ignore_metadata=True))
     common = pd.concat(frames, ignore_index=True).dropna(subset=[str(target) for target in targets])
     population_eras = evaluation.get("population_eras")
     if not isinstance(population_eras, list):

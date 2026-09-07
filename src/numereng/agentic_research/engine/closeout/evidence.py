@@ -185,18 +185,37 @@ def _open_holdout(
     """
     runs_dir = store_root / "runs"
     spec = get_experiment_holdout(store_root=store_root, experiment_id=experiment.experiment_id)
-    if spec is None or not spec.is_frozen:
+    if spec is None:
+        return None
+    if not spec.is_frozen:
+        if spec.sealed:
+            raise ct.CloseoutError(f"{ct.ERR_HOLDOUT_REUSE}:sealed_spec_invalid")
         return None
 
     result_path = memory.agentic_dir(experiment) / ct.CLOSEOUT_DIRNAME / ct.CLOSEOUT_HOLDOUT_FILENAME
-    if spec.sealed:
-        if result_path.is_file():
-            record = json.loads(result_path.read_text(encoding="utf-8"))
-            if isinstance(record, dict):
-                return record
-        return {"enabled": True, "sealed": True, "note": "sealed_without_record"}
-
     run_ids = [run_id for run_id in believed_best.run_ids if run_id]
+    if spec.sealed:
+        if not result_path.is_file():
+            raise ct.CloseoutError(f"{ct.ERR_HOLDOUT_REUSE}:record_missing")
+        try:
+            record = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+            raise ct.CloseoutError(f"{ct.ERR_HOLDOUT_REUSE}:record_invalid") from exc
+        if not isinstance(record, dict) or record.get("enabled") is not True or record.get("sealed") is not True:
+            raise ct.CloseoutError(f"{ct.ERR_HOLDOUT_REUSE}:record_invalid")
+        recorded_runs = record.get("run_ids")
+        if (
+            not isinstance(recorded_runs, list)
+            or not all(isinstance(run_id, str) for run_id in recorded_runs)
+            or not run_ids
+            or len(recorded_runs) != len(run_ids)
+            or set(recorded_runs) != set(run_ids)
+            or record.get("recipe_key") != believed_best.recipe_key
+            or record.get("fingerprint") != spec.fingerprint
+        ):
+            raise ct.CloseoutError(f"{ct.ERR_HOLDOUT_REUSE}:record_identity_mismatch")
+        return record
+
     if not run_ids:
         raise ct.CloseoutError(ct.ERR_BELIEVED_BEST_UNRESOLVED)
 

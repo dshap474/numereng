@@ -700,7 +700,8 @@ def _common_label_frame(paths: list[Path], *, era_col: str, id_col: str, targets
                 f"agentic_research_evaluation_columns_missing:{path.name}:{','.join(missing)}"
             )
         try:
-            frames.append(pq.read_table(path, columns=columns).to_pandas())
+            # Keep physical id columns even when pandas metadata marks them as an index.
+            frames.append(pq.read_table(path, columns=columns).to_pandas(ignore_metadata=True))
         except OSError as exc:
             raise ar_types.AgenticResearchValidationError(f"agentic_research_evaluation_unreadable:{path}") from exc
     return pd.concat(frames, ignore_index=True)
