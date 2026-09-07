@@ -20,6 +20,7 @@ from numereng.agentic_research.engine import loop as research_module
 from numereng.agentic_research.engine import types as ar_types
 from numereng.features.experiments import get_experiment
 from numereng.features.scoring import metrics, run_service, service
+from numereng.features.scoring.artifacts import persist_scoring_artifacts
 from numereng.features.scoring.models import BenchmarkSource, RunScoringRequest
 from numereng.features.training.errors import TrainingError
 from tests.unit.numereng.test_agentic_research_program_workflow import EXPERIMENT_ID, _install_seams, _setup
@@ -162,8 +163,9 @@ def test_literal_common_rows_exclude_partial_labels_and_frozen_suffix(
 
 
 @pytest.mark.parametrize("id_as_index", [False, True])
+@pytest.mark.parametrize("stage", ["post_training_core", "post_training_full"])
 def test_payout_bmc_orders_cross_target_candidates_against_native_corr(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, id_as_index: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, id_as_index: bool, stage: str
 ):
     store, metadata = _initialize(tmp_path, monkeypatch, id_as_index=id_as_index)
     # Four Gaussian ranks are (-a,-b,b,a); symmetric benchmark is orthogonal.
@@ -179,8 +181,19 @@ def test_payout_bmc_orders_cross_target_candidates_against_native_corr(
         path = tmp_path / f"{target}.parquet"
         frame.to_parquet(path, index=False)
         result = service.run_scoring(
-            request=_request(store, metadata, path, target, feature_set), client=_OfflineClient()
+            request=replace(_request(store, metadata, path, target, feature_set), stage=stage), client=_OfflineClient()
         )
+        # Exercise the persistence boundary that rejects incomplete native diagnostics.
+        output = tmp_path / target
+        persisted = persist_scoring_artifacts(
+            result.artifacts,
+            scoring_dir=output / "artifacts/scoring",
+            output_dir=output,
+            selected_stage="all",
+        )
+        saved = pd.read_parquet(persisted.stage_paths["post_training_core_summary"])
+        assert saved["corr_native_mean"].iloc[0] * sign < 0
+        assert result.score_provenance["columns"]["contribution_target_cols"] == ["target_ender_20"]
         summaries = result.summaries
         # Well-conditioned four-row analytic solution, float64, order-one score.
         assert summaries["bmc_last_200_eras"].loc["prediction", "mean"] == pytest.approx(
@@ -188,7 +201,7 @@ def test_payout_bmc_orders_cross_target_candidates_against_native_corr(
         )
         native_corr = metrics.per_era_corr(frame, ["prediction"], target, "era")
         assert float(native_corr["prediction"].mean()) * sign < 0
-        assert "corr" not in summaries  # Native diagnostics are not the pinned ranking objective.
+        assert summaries["corr"].loc["prediction", "mean"] * sign < 0
         results.append(summaries)
     assert (
         results[0]["bmc_last_200_eras"].loc["prediction", "mean"]

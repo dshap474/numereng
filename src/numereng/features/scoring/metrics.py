@@ -75,7 +75,9 @@ def _resolve_scoring_targets(
         raise TrainingDataError("training_scoring_targets_invalid")
     if "target_ender_20" not in resolved:
         optional_targets.add("target_ender_20")
-    return _dedupe_scoring_targets([*resolved, *sorted(optional_targets)]), optional_targets
+    # Canonical summaries always include native diagnostics. Explicit targets still
+    # control contribution metrics through _resolve_contribution_scoring_targets.
+    return _dedupe_scoring_targets([target_col, *resolved, *sorted(optional_targets)]), optional_targets
 
 
 def _normalize_requested_scoring_targets(scoring_target_cols: Sequence[str] | None) -> list[str]:
