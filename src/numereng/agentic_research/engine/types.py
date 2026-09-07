@@ -12,20 +12,14 @@ from typing import Literal, cast
 
 ResearchStatus = Literal["initialized", "running", "interrupted", "stopped", "failed"]
 ResearchAction = Literal["baseline", "run", "train", "finish"]
-ResearchDecisionAction = Literal["run", "train", "finish"]
+ResearchDecisionAction = Literal["train", "finish"]
 StopReason = Literal["agent_finished", "budget_exhausted", "interrupted", "failed"]
 
-CUSTOM_PROGRAM_DIR = Path(__file__).parents[1] / "programs"
-PROGRAM_PATH = CUSTOM_PROGRAM_DIR / "PROGRAM.md"
 AGENT_PROMPT_PATH = Path(__file__).parents[1] / "prompts" / "agent.md"
 PROGRAM_FILENAME = "PROGRAM.md"
 ALLOWED_PATHS_METADATA_KEY = "agentic_research_allowed_change_paths"
 
-# Legacy round prompt: tracked PROGRAM.md with {{STRATEGY}} / {{CONTEXT_JSON}} substitutions.
-# New program workflow composes agent.md + experiment-local PROGRAM.md + bounded evidence instead.
-DEFAULT_STRATEGY_PATH = CUSTOM_PROGRAM_DIR / "STRATEGY.md"
-STRATEGY_FILENAME = "STRATEGY.md"
-STRATEGY_PLACEHOLDER, CONTEXT_PLACEHOLDER = "{{STRATEGY}}", "{{CONTEXT_JSON}}"
+CONTEXT_PLACEHOLDER = "{{CONTEXT_JSON}}"
 VALUE_CAPS_METADATA_KEY, BUDGET_ROUNDS_METADATA_KEY = "agentic_research_value_caps", "agentic_research_budget_rounds"
 # Dotted config path the trio-seed injection writes to; overridable per experiment because model
 # families name their seed param differently (LGBM `random_state`, custom NN models `seed`).
@@ -34,6 +28,7 @@ WORKFLOW_VERSION_METADATA_KEY = "agentic_research_workflow_version"
 PROGRAM_WORKFLOW_VERSION = 3
 BASELINE_CONFIG_METADATA_KEY = "agentic_research_baseline_config"
 BASELINE_SOURCE_METADATA_KEY = "agentic_research_baseline_source"
+BASELINE_SHA_METADATA_KEY = "agentic_research_baseline_sha256"
 PROGRAM_SHA_METADATA_KEY = "agentic_research_program_sha256"
 EVALUATION_METADATA_KEY = "agentic_research_evaluation"
 MAX_SEEDS_PER_ROUND = 3
@@ -139,15 +134,10 @@ class ResearchChange:
 @dataclass(frozen=True)
 class ResearchDecision:
     action: ResearchDecisionAction
-    learning: str
-    belief_update: str
-    next_hypothesis: str | None
+    reason: str
     parent_config: str | None
     changes: tuple[ResearchChange, ...]
-    stop_reason: str | None
-    believed_best: str | None = None
     seeds: tuple[int, ...] = ()
-    reason: str = ""
     memo: str = ""
     candidate_config: str | None = None
 
@@ -156,7 +146,6 @@ class ResearchDecision:
 class ResearchLLMResponse:
     decision: ResearchDecision
     round_markdown: str
-    experiment_markdown: str | None
 
 
 def utc_now_iso() -> str:

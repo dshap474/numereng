@@ -23,7 +23,6 @@ def test_build_evidence_happy_path(closeout_fixture: CloseoutFixture) -> None:
     assert summary["experiment_id"] == closeout_fixture.experiment_id
     assert summary["believed_best"]["config"] == "config_001.json"
     assert summary["totals"]["completed"] == 3
-    assert summary["sweep_abandoned"]["count"] == 0
 
 
 def test_malformed_journal_line_raises(closeout_fixture: CloseoutFixture) -> None:
@@ -48,6 +47,18 @@ def test_completed_entry_non_numeric_metric_raises(closeout_fixture: CloseoutFix
     with closeout_fixture.journal_path().open("a", encoding="utf-8") as handle:
         handle.write(
             json.dumps({"round": 4, "config": "config_001.json", "seed": 99, "metric": "n/a", "status": "completed"})
+            + "\n"
+        )
+    with pytest.raises(ct.CloseoutError) as exc:
+        _build(closeout_fixture)
+    assert str(exc.value) == f"{ct.ERROR_PREFIX}journal_entry_invalid:4:metric"
+
+
+@pytest.mark.parametrize("metric", [float("nan"), float("inf"), float("-inf")])
+def test_completed_entry_non_finite_metric_raises(closeout_fixture: CloseoutFixture, metric: float) -> None:
+    with closeout_fixture.journal_path().open("a", encoding="utf-8") as handle:
+        handle.write(
+            json.dumps({"round": 4, "config": "config_001.json", "seed": 99, "metric": metric, "status": "completed"})
             + "\n"
         )
     with pytest.raises(ct.CloseoutError) as exc:

@@ -47,24 +47,24 @@ def _journal_nonempty(experiment: ExperimentRecord) -> bool:
 
 
 def _gate(experiment: ExperimentRecord, state: dict[str, object] | None, *, allow_incomplete: bool) -> None:
-    """Refuse what closeout cannot distill. ``allow_incomplete`` waives the live-run and budget gates."""
+    """Refuse what closeout cannot distill; ``allow_incomplete`` waives only the budget gate."""
     if experiment.status == "archived":
         raise ct.CloseoutError(ct.ERR_EXPERIMENT_ARCHIVED)
     if state is None or not memory.state_path(experiment).is_file():
         raise ct.CloseoutError(ct.ERR_NOT_AGENTIC)
     if not _journal_nonempty(experiment):
         raise ct.CloseoutError(ct.ERR_NO_ROUNDS)
-    if allow_incomplete:
-        return
     if state.get("status") == "running":
         raise ct.CloseoutError(ct.ERR_RUN_ACTIVE)
+    if allow_incomplete:
+        return
     if experiment.metadata.get(ar_types.WORKFLOW_VERSION_METADATA_KEY) == ar_types.PROGRAM_WORKFLOW_VERSION:
         stop_reason = ar_types.optional_str(state.get("stop_reason"))
         budget = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
         consumed = ar_types.as_int(state.get("consumed_rounds"), default=0)
-        if stop_reason in {ar_types.STOP_REASON_AGENT_FINISHED, ar_types.STOP_REASON_BUDGET_EXHAUSTED}:
+        if stop_reason == ar_types.STOP_REASON_AGENT_FINISHED:
             return
-        if budget > 0 and consumed >= budget:
+        if budget > 0 and consumed >= budget and stop_reason == ar_types.STOP_REASON_BUDGET_EXHAUSTED:
             return
         raise ct.CloseoutError(f"{ct.ERROR_PREFIX}budget_not_reached:{consumed}/{budget}")
     budget = experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY)
@@ -194,6 +194,7 @@ def run_closeout(
     run_state = memory.load_state(memory.state_path(experiment))
     _gate(experiment, run_state, allow_incomplete=allow_incomplete)
     run_state = run_state or {}
+    llm.assert_proposal_only_transport()
 
     directory = ct.closeout_dir(memory.agentic_dir(experiment))
     directory.mkdir(parents=True, exist_ok=True)

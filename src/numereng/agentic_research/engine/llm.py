@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from copy import deepcopy
+from functools import lru_cache
 from pathlib import Path
 
 from numereng.agentic_research.engine import memory
@@ -19,48 +20,9 @@ from numereng.platform.clients.openrouter import OpenRouterConfig, load_openrout
 # Round decision schema
 # --------------------------------------------------------------------------- #
 _SCALAR_TYPES = [{"type": kind} for kind in ("string", "number", "integer", "boolean", "null")]
-_CHANGE_PROPS: dict[str, object] = {
-    "path": {"type": "string"},
-    "value": {"anyOf": [*_SCALAR_TYPES, {"type": "array", "items": {"anyOf": _SCALAR_TYPES}}]},
-    "reason": {"type": "string"},
-}
 _PROGRAM_CHANGE_PROPS: dict[str, object] = {
     "path": {"type": "string"},
     "value": {"anyOf": [*_SCALAR_TYPES, {"type": "array", "items": {"anyOf": _SCALAR_TYPES}}]},
-}
-_DECISION_PROPS: dict[str, object] = {
-    "action": {"type": "string", "enum": ["run"]},
-    "learning": {"type": "string"},
-    "belief_update": {"type": "string"},
-    "next_hypothesis": {"type": ["string", "null"]},
-    "parent_config": {"type": ["string", "null"]},
-    "believed_best": {"type": ["string", "null"]},
-    "seeds": {"type": ["array", "null"], "items": {"type": "integer"}, "minItems": 1, "maxItems": 3},
-    "changes": {
-        "type": "array",
-        "items": {
-            "type": "object",
-            "properties": _CHANGE_PROPS,
-            "required": list(_CHANGE_PROPS),
-            "additionalProperties": False,
-        },
-    },
-    "stop_reason": {"type": ["string", "null"]},
-}
-LLM_RESPONSE_SCHEMA: dict[str, object] = {
-    "type": "object",
-    "properties": {
-        "decision_form": {
-            "type": "object",
-            "properties": _DECISION_PROPS,
-            "required": list(_DECISION_PROPS),
-            "additionalProperties": False,
-        },
-        "round_markdown": {"type": "string"},
-        "experiment_markdown": {"type": ["string", "null"]},
-    },
-    "required": ["decision_form", "round_markdown", "experiment_markdown"],
-    "additionalProperties": False,
 }
 PROGRAM_RESPONSE_SCHEMA: dict[str, object] = {
     "type": "object",
@@ -90,13 +52,8 @@ PROGRAM_RESPONSE_SCHEMA: dict[str, object] = {
     "additionalProperties": False,
 }
 _CODEX_PROPOSAL_ONLY_UNSUPPORTED = "agentic_research_codex_proposal_only_unsupported"
-_CODEX_NO_TOOL_FLAGS = ("--no-tools", "--disabled-tools")
-
-
-def render_prompt(context: dict[str, object], *, strategy_text: str) -> str:
-    """Legacy round prompt: tracked ``PROGRAM.md`` with brief and context substituted in."""
-    program = ar_types.PROGRAM_PATH.read_text(encoding="utf-8")
-    return _substitute_context(program.replace(ar_types.STRATEGY_PLACEHOLDER, strategy_text), context)
+_CODEX_NO_TOOL_FLAG = "--no-tools"
+_DROID_PROPOSAL_ONLY_UNSUPPORTED = "agentic_research_droid_proposal_only_unsupported"
 
 
 def render_program_prompt(context: dict[str, object], *, program_text: str, agent_text: str | None = None) -> str:
@@ -121,7 +78,7 @@ def call_research_llm(
     prompt: str,
     artifact_dir: Path,
     round_label: str,
-    schema: dict[str, object] | None = LLM_RESPONSE_SCHEMA,
+    schema: dict[str, object] | None = PROGRAM_RESPONSE_SCHEMA,
     timeout_seconds: float = ar_types.CODEX_TIMEOUT_SECONDS,
 ) -> tuple[str, str]:
     """Call the active research LLM; return ``(response_text, source)``.
@@ -138,6 +95,7 @@ def call_research_llm(
     ``rNNN``) cycle through it by round number; non-round callers (e.g. closeout stages) keep
     the static active model. The returned source carries the resolved model for attribution.
     """
+    assert_proposal_only_transport()
     config = load_openrouter_config().for_round(_research_round_number(round_label))
     if config.active_model_source == "droid-exec":
         return _call_droid_exec(
@@ -156,6 +114,53 @@ def call_research_llm(
         schema=schema,
         timeout_seconds=timeout_seconds,
     ), _source_label("codex-exec", config)
+
+
+def assert_proposal_only_transport() -> None:
+    """Fail before research side effects unless the configured backend can expose zero tools."""
+    config = load_openrouter_config()
+    models = {config.active_model, *(model for model, _effort in config.active_model_rotation)}
+    for model in models:
+        _assert_proposal_only_transport(config.active_model_source, model)
+
+
+@lru_cache(maxsize=8)
+def _assert_proposal_only_transport(active_model_source: str, active_model: str | None) -> None:
+    if active_model_source == "droid-exec":
+        executable = _resolve_executable("droid")
+        help_text = _command_output([executable, "exec", "--help"])
+        if "--disabled-tools" not in help_text or "--list-tools" not in help_text:
+            raise ar_types.AgenticResearchError(_DROID_PROPOSAL_ONLY_UNSUPPORTED)
+        command = [executable, "exec", "--list-tools"]
+        if active_model is not None:
+            command.extend(["--model", active_model])
+        listed = _command_output(command)
+        allowed = {
+            match.group(1).strip()
+            for match in re.finditer(r"^\s*[•*-]\s+([A-Za-z0-9_]+).*status:\s*allowed\s*$", listed, re.MULTILINE)
+        }
+        if not allowed or not allowed.issubset(DROID_DISABLED_TOOLS):
+            raise ar_types.AgenticResearchError(_DROID_PROPOSAL_ONLY_UNSUPPORTED)
+        return
+    _codex_proposal_only_args()
+
+
+def _command_output(command: list[str]) -> str:
+    try:
+        completed = subprocess.run(
+            command,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            check=False,
+            timeout=15,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+        raise ar_types.AgenticResearchError("agentic_research_transport_preflight_failed") from exc
+    if completed.returncode != 0:
+        raise ar_types.AgenticResearchError("agentic_research_transport_preflight_failed")
+    return f"{completed.stdout}\n{completed.stderr}"
 
 
 def _research_round_number(round_label: str) -> int | None:
@@ -178,7 +183,7 @@ def _call_codex_exec(
     artifact_dir: Path,
     round_label: str,
     config: OpenRouterConfig,
-    schema: dict[str, object] | None = LLM_RESPONSE_SCHEMA,
+    schema: dict[str, object] | None = PROGRAM_RESPONSE_SCHEMA,
     timeout_seconds: float = ar_types.CODEX_TIMEOUT_SECONDS,
 ) -> str:
     artifact_dir.mkdir(parents=True, exist_ok=True)
@@ -269,7 +274,7 @@ def _call_droid_exec(
     artifact_dir: Path,
     round_label: str,
     config: OpenRouterConfig,
-    schema: dict[str, object] | None = LLM_RESPONSE_SCHEMA,
+    schema: dict[str, object] | None = PROGRAM_RESPONSE_SCHEMA,
     timeout_seconds: float = ar_types.CODEX_TIMEOUT_SECONDS,
 ) -> str:
     """Call Factory's headless `droid exec` (read-only autonomy, all tools disabled, JSON envelope on stdout).
@@ -288,6 +293,7 @@ def _call_droid_exec(
         "exec",
         "--output-format",
         "json",
+        "--disable-builtin-skills",
         "--disabled-tools",
         ",".join(DROID_DISABLED_TOOLS),
     ]
@@ -388,30 +394,17 @@ def _codex_help_text() -> str:
 def _codex_proposal_only_args() -> list[str]:
     """Require a real no-tool Codex flag. A read-only sandbox is not enough."""
     help_text = _codex_help_text()
-    for flag in _CODEX_NO_TOOL_FLAGS:
-        if re.search(rf"(?:^|\s){re.escape(flag)}(?:\s|$)", help_text):
-            if flag == "--disabled-tools":
-                return [flag, "all"]
-            return [flag]
+    if re.search(rf"(?:^|\s){re.escape(_CODEX_NO_TOOL_FLAG)}(?:\s|$)", help_text):
+        return [_CODEX_NO_TOOL_FLAG]
     raise ar_types.AgenticResearchError(_CODEX_PROPOSAL_ONLY_UNSUPPORTED)
 
 
 def parse_llm_response(raw_response: str) -> ar_types.ResearchLLMResponse:
     payload = extract_json_object(raw_response)
-    decision_form = payload.get("decision_form")
-    if isinstance(decision_form, dict):
-        experiment_markdown = payload.get("experiment_markdown")
-        if experiment_markdown is not None and not isinstance(experiment_markdown, str):
-            raise ar_types.AgenticResearchValidationError("agentic_research_experiment_markdown_invalid")
-        return ar_types.ResearchLLMResponse(
-            decision=_parse_decision_object(decision_form),
-            round_markdown=ar_types.required_str(payload, "round_markdown"),
-            experiment_markdown=experiment_markdown,
-        )
     if payload.get("action") in {"train", "finish"}:
         decision = _parse_program_decision(payload)
-        return ar_types.ResearchLLMResponse(decision=decision, round_markdown=decision.memo, experiment_markdown=None)
-    raise ar_types.AgenticResearchValidationError("agentic_research_decision_form_missing")
+        return ar_types.ResearchLLMResponse(decision=decision, round_markdown=decision.memo)
+    raise ar_types.AgenticResearchValidationError("agentic_research_action_invalid")
 
 
 def _parse_program_decision(payload: dict[str, object]) -> ar_types.ResearchDecision:
@@ -428,12 +421,8 @@ def _parse_program_decision(payload: dict[str, object]) -> ar_types.ResearchDeci
             raise ar_types.AgenticResearchValidationError("agentic_research_candidate_config_invalid")
         return ar_types.ResearchDecision(
             action="finish",
-            learning=reason,
-            belief_update=reason,
-            next_hypothesis=None,
             parent_config=None,
             changes=(),
-            stop_reason=ar_types.STOP_REASON_AGENT_FINISHED,
             reason=reason,
             memo=memo,
             candidate_config=candidate.strip() if isinstance(candidate, str) else None,
@@ -442,43 +431,17 @@ def _parse_program_decision(payload: dict[str, object]) -> ar_types.ResearchDeci
     if parent_config is None:
         raise ar_types.AgenticResearchValidationError("agentic_research_parent_config_missing")
     changes = tuple(_parse_change(item, require_reason=False) for item in ar_types.as_list(payload.get("changes")))
-    if not 1 <= len(changes) <= 5:
+    seeds = _parse_seeds(payload.get("seeds"))
+    if not (1 <= len(changes) <= 5 or not changes and seeds):
         raise ar_types.AgenticResearchValidationError("agentic_research_change_count_invalid")
     return ar_types.ResearchDecision(
         action="train",
-        learning=reason,
-        belief_update=reason,
-        next_hypothesis=None,
         parent_config=parent_config,
         changes=changes,
-        stop_reason=None,
-        seeds=_parse_seeds(payload.get("seeds")),
+        seeds=seeds,
         reason=reason,
         memo=memo,
     )
-
-
-def _parse_decision_object(payload: dict[str, object]) -> ar_types.ResearchDecision:
-    if payload.get("action") != "run":
-        raise ar_types.AgenticResearchValidationError("agentic_research_action_invalid")
-    decision = ar_types.ResearchDecision(
-        action="run",
-        learning=ar_types.required_str(payload, "learning"),
-        belief_update=ar_types.required_str(payload, "belief_update"),
-        next_hypothesis=ar_types.optional_str(payload.get("next_hypothesis")),
-        parent_config=ar_types.optional_str(payload.get("parent_config")),
-        changes=tuple(_parse_change(item) for item in ar_types.as_list(payload.get("changes"))),
-        stop_reason=ar_types.optional_str(payload.get("stop_reason")),
-        believed_best=ar_types.optional_str(payload.get("believed_best")),
-        seeds=_parse_seeds(payload.get("seeds")),
-        reason=ar_types.optional_str(payload.get("learning")) or "",
-        memo=ar_types.optional_str(payload.get("learning")) or "",
-    )
-    if decision.parent_config is None:
-        raise ar_types.AgenticResearchValidationError("agentic_research_parent_config_missing")
-    if not 1 <= len(decision.changes) <= 5:
-        raise ar_types.AgenticResearchValidationError("agentic_research_change_count_invalid")
-    return decision
 
 
 def _parse_seeds(value: object) -> tuple[int, ...]:
@@ -497,13 +460,14 @@ def _parse_seeds(value: object) -> tuple[int, ...]:
     return tuple(seeds)
 
 
-def _parse_change(payload: object, *, require_reason: bool = True) -> ar_types.ResearchChange:
+def _parse_change(payload: object, *, require_reason: bool = False) -> ar_types.ResearchChange:
     if not isinstance(payload, dict):
         raise ar_types.AgenticResearchValidationError("agentic_research_change_invalid")
-    if require_reason:
-        reason = ar_types.required_str(payload, "reason")
-    else:
-        reason = ar_types.optional_str(payload.get("reason")) or ""
+    reason = (
+        ar_types.required_str(payload, "reason")
+        if require_reason
+        else ar_types.optional_str(payload.get("reason")) or ""
+    )
     return ar_types.ResearchChange(
         path=ar_types.required_str(payload, "path"),
         value=deepcopy(payload.get("value")),

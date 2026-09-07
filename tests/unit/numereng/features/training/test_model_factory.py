@@ -12,6 +12,14 @@ from numereng.features.training import model_factory
 from numereng.features.training.errors import TrainingModelError
 
 
+def test_research_lightgbm_accepts_backend_parameters_but_rejects_unknown_keys() -> None:
+    model_factory.validate_research_model_params(
+        "LGBMRegressor", {"random_state": 42, "verbosity": -1, "max_bin": 63, "device_type": "cpu"}
+    )
+    with pytest.raises(TrainingModelError, match="unknown=not_a_lightgbm_parameter"):
+        model_factory.validate_research_model_params("LGBMRegressor", {"not_a_lightgbm_parameter": 1})
+
+
 class _DummyModel:
     def __init__(self, feature_cols: list[str] | None = None, **_: object) -> None:
         self.feature_cols = feature_cols

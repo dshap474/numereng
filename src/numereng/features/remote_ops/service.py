@@ -285,6 +285,12 @@ def sync_remote_experiment(
         experiment_id=experiment_id,
         store_root=resolved_store_root,
     )
+    # Validate and merge execution identity before any authored file can overwrite the remote.
+    _sync_remote_experiment_authoring_manifest(
+        target=target,
+        experiment_id=experiment_id,
+        store_root=resolved_store_root,
+    )
     entries = _experiment_sync_entries(resolved_store_root, experiment_id=experiment_id)
     local_marker_path, _ = build_experiment_marker_paths(
         store_root=resolved_store_root,
@@ -296,6 +302,12 @@ def sync_remote_experiment(
         target_id=target.id,
         experiment_id=experiment_id,
     )
+    experiment_root = resolve_workspace_layout_from_store_root(resolved_store_root).experiments_root / experiment_id
+    metadata = _read_json_dict(experiment_root / "experiment.json").get("metadata")
+    if isinstance(metadata, dict) and metadata.get("agentic_research_workflow_version") == 3:
+        # A narrower authoring scope must not delete files owned by the old broad push marker.
+        local_marker_path = local_marker_path.with_name(f"program_{local_marker_path.name}")
+        remote_marker_path += ".program"
     outcome = sync_entries_to_remote(
         target=target,
         entries=entries,
@@ -306,11 +318,6 @@ def sync_remote_experiment(
         local_commit_sha=_git_head_sha(_repository_root()),
         dirty=_git_is_dirty(_repository_root()),
         timeout_seconds=max(target.command_timeout_seconds, _SYNC_TIMEOUT_SECONDS),
-    )
-    _sync_remote_experiment_authoring_manifest(
-        target=target,
-        experiment_id=experiment_id,
-        store_root=resolved_store_root,
     )
     return RemoteExperimentSyncResult(
         target_id=target.id,
@@ -981,7 +988,7 @@ def _experiment_sync_entries(store_root: Path, *, experiment_id: str) -> list[Sy
     manifest = _read_json_dict(experiment_root / "experiment.json")
     metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
     program_workflow = isinstance(metadata, dict) and metadata.get("agentic_research_workflow_version") == 3
-    authoring_files = ("run_plan.csv",) if program_workflow else ("EXPERIMENT.md", "run_plan.csv")
+    authoring_files = () if program_workflow else ("EXPERIMENT.md", "run_plan.csv")
     for file_name in authoring_files:
         path = experiment_root / file_name
         if path.is_file():
@@ -992,7 +999,7 @@ def _experiment_sync_entries(store_root: Path, *, experiment_id: str) -> list[Sy
                 )
             )
 
-    for subdir in ("configs", "run_scripts"):
+    for subdir in () if program_workflow else ("configs", "run_scripts"):
         root = experiment_root / subdir
         if not root.is_dir():
             continue
@@ -1011,7 +1018,8 @@ def _experiment_sync_entries(store_root: Path, *, experiment_id: str) -> list[Sy
     # which would clobber the remote's live run state on a re-sync.
     program_dir = experiment_root / "agentic_research"
     if program_dir.is_dir():
-        for path in sorted(program_dir.glob("*.md")):
+        pattern = "PROGRAM.md" if program_workflow else "*.md"
+        for path in sorted(program_dir.glob(pattern)):
             if not path.is_file():
                 continue
             entries.append(
@@ -1020,6 +1028,19 @@ def _experiment_sync_entries(store_root: Path, *, experiment_id: str) -> list[Sy
                     remote_relpath=str(path.relative_to(workspace_layout.workspace_root)).replace("\\", "/"),
                 )
             )
+    if program_workflow and isinstance(metadata, dict):
+        baseline_name = metadata.get("agentic_research_baseline_config")
+        if isinstance(baseline_name, str) and baseline_name.strip():
+            baseline_path = experiment_root / "configs" / baseline_name
+            if baseline_path.is_file():
+                entries.append(
+                    SyncEntry(
+                        local_path=baseline_path,
+                        remote_relpath=str(baseline_path.relative_to(workspace_layout.workspace_root)).replace(
+                            "\\", "/"
+                        ),
+                    )
+                )
     return entries
 
 
@@ -1090,7 +1111,7 @@ def _sync_remote_experiment_authoring_manifest(
         _experiment_authoring_merge_python_script(),
         args=[experiment_id, target.store_root, encoded],
     )
-    if not result or result.get("updated") is not True:
+    if not result or result.get("ok") is not True:
         raise RemoteExecutionError(f"remote_experiment_authoring_sync_failed:{experiment_id}")
 
 
@@ -2272,17 +2293,11 @@ import json
 import sys
 from pathlib import Path
 
+from numereng.features.experiments import merge_experiment_metadata
 from numereng.features.store import resolve_workspace_layout_from_store_root
 
 
 AUTHORING_METADATA_PREFIX = "agentic_research_"
-FROZEN_EXECUTION_KEYS = {
-    "agentic_research_evaluation",
-    "agentic_research_holdout",
-    "agentic_research_baseline_config",
-}
-
-
 def main() -> None:
     if len(sys.argv) != 4:
         raise SystemExit("remote_experiment_authoring_sync_arguments_invalid")
@@ -2294,51 +2309,55 @@ def main() -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict) or not isinstance(manifest, dict):
         raise SystemExit("remote_experiment_authoring_sync_payload_invalid")
+    if manifest.get("status") == "archived":
+        raise SystemExit("remote_experiment_archived")
 
+    manifest_changed = False
     for key in ("name", "hypothesis", "tags"):
-        if key in payload:
+        if key in payload and manifest.get(key) != payload[key]:
             manifest[key] = payload[key]
+            manifest_changed = True
 
     remote_metadata = manifest.get("metadata")
-    merged_metadata = dict(remote_metadata) if isinstance(remote_metadata, dict) else {}
-    preserved = {
-        key: merged_metadata[key]
-        for key in FROZEN_EXECUTION_KEYS
-        if key in merged_metadata and _frozen_identity_established(key, merged_metadata[key])
-    }
-    for key in list(merged_metadata):
-        if isinstance(key, str) and key.startswith(AUTHORING_METADATA_PREFIX) and key not in preserved:
-            del merged_metadata[key]
+    existing = dict(remote_metadata) if isinstance(remote_metadata, dict) else {}
+    established = existing.get("agentic_research_workflow_version") is not None
     local_metadata = payload.get("metadata")
+    incoming = {}
     if isinstance(local_metadata, dict):
         incoming = {
             str(key): value
             for key, value in local_metadata.items()
             if isinstance(key, str) and key.startswith(AUTHORING_METADATA_PREFIX)
         }
-        for key, remote_value in preserved.items():
+    for key in ("agentic_research_holdout", "agentic_research_evaluation"):
+        previous = existing.get(key)
+        frozen = isinstance(previous, dict) and (
+            key == "agentic_research_evaluation" or previous.get("sealed") or previous.get("holdout_eras")
+        )
+        if frozen and key in incoming and incoming[key] != previous:
+            raise SystemExit(f"remote_experiment_authoring_identity_conflict:{key}")
+    if established:
+        for key, remote_value in existing.items():
+            if not isinstance(key, str) or not key.startswith(AUTHORING_METADATA_PREFIX):
+                continue
             local_value = incoming.get(key)
-            if local_value is not None and local_value != remote_value:
+            if key == "agentic_research_budget_rounds":
+                if isinstance(local_value, int) and isinstance(remote_value, int) and local_value >= remote_value:
+                    continue
+            if local_value != remote_value:
                 raise SystemExit(f"remote_experiment_authoring_identity_conflict:{key}")
-            incoming.pop(key, None)
-        merged_metadata.update(incoming)
-        merged_metadata.update(preserved)
-    manifest["metadata"] = merged_metadata
+        for key in incoming:
+            if key not in existing:
+                raise SystemExit(f"remote_experiment_authoring_identity_conflict:{key}")
+    updates = {key: value for key, value in incoming.items() if existing.get(key) != value}
 
-    temp_path = manifest_path.with_name(f".{manifest_path.name}.tmp")
-    temp_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
-    temp_path.replace(manifest_path)
-    print(json.dumps({"updated": True}, sort_keys=True))
-
-
-def _frozen_identity_established(key, value):
-    if key == "agentic_research_holdout":
-        return isinstance(value, dict) and (value.get("fingerprint") or value.get("sealed"))
-    if key == "agentic_research_evaluation":
-        return isinstance(value, dict) and value.get("fingerprint")
-    if key == "agentic_research_baseline_config":
-        return isinstance(value, str) and bool(value.strip())
-    return value is not None
+    if manifest_changed:
+        temp_path = manifest_path.with_name(f".{manifest_path.name}.tmp")
+        temp_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+        temp_path.replace(manifest_path)
+    if updates or manifest_changed:
+        merge_experiment_metadata(store_root=store_root, experiment_id=experiment_id, updates=updates)
+    print(json.dumps({"ok": True, "updated": bool(updates or manifest_changed)}, sort_keys=True))
 
 
 if __name__ == "__main__":

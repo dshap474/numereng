@@ -13,7 +13,7 @@ Numereng-managed runtime state lives under:
 Repo-local extension roots live under:
 
 - `src/numereng/features/models/custom_models/`
-- `src/numereng/agentic_research/programs/PROGRAM.md`
+- `.numereng/experiments/<id>/agentic_research/PROGRAM.md`
 - `.agents/skills/` for tracked agent skills
 
 ## Store Roots

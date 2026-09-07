@@ -31,8 +31,8 @@ supporting metric is small, mixed, seed-sensitive, or coverage-limited.
 ## The Memo
 
 Return the memo directly as GitHub-flavored markdown, with no preamble and no surrounding code
-fence. Name the experiment id and the `believed_best` config filename. Use these level-2 sections in
-order, each substantive:
+fence. Name the experiment id and the agent recommendation when one exists; otherwise state that
+the recommendation is null or unavailable. Use these level-2 sections in order, each substantive:
 
 1. `## Verdict`: hypothesis supported, partially supported, or rejected, with the one-line reason.
 2. `## Evidence And Gaps`: what the record proves, what is missing, and the dataset tier and scope.

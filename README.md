@@ -152,7 +152,6 @@ Extension and authoring roots:
 
 - `src/numereng/features/models/custom_models/` — drop in a custom model wrapper (auto-discovered)
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md` — user-authored research intent for `numereng research run`
-- `src/numereng/agentic_research/programs/` — historical tracked `PROGRAM.md` / `STRATEGY.md` for legacy experiments (other files gitignored)
 - `.agents/skills/` — tracked agent skills; the subset packaged into the wheel is listed in `.agents/skills/SHIPPED.txt`
 
 ## Python API

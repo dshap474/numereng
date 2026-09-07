@@ -15,6 +15,7 @@ Common fields: `action`, `reason`, `memo`.
 
 - `train`: propose one recipe. Additional fields: `parent_config` (filename in this
   experiment's `configs/`), `changes` (array of `{path, value}`), `seeds` (1-3 integers).
+  `changes` may be empty only when explicit seeds repeat the parent recipe.
   Paths must be on the allowed list. Do not change frozen evaluator settings, scoring
   targets, horizon, embargo, split policy, or holdout. The harness derives `target_horizon`
   from the chosen target.

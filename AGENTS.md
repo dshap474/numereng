@@ -43,7 +43,6 @@ This mirror is intentional for repo-clone use. Follow `docs/numerai/SYNC_POLICY.
 - `src/numereng/features/models/custom_models/`: default custom model discovery root
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md`: user-authored research intent for `research run`
 - `src/numereng/agentic_research/prompts/agent.md`: internal operating prompt for program-based research
-- `src/numereng/agentic_research/programs/`: historical tracked `PROGRAM.md` / `STRATEGY.md` for legacy experiments; anything else there is local-only
 - `src/numereng/platform/remotes/profiles/`: local-only remote profile directory; keep real YAMLs gitignored
 - `.agents/skills/`: tracked agent skills; packaged subset listed in `.agents/skills/SHIPPED.txt`
 

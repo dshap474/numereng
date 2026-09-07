@@ -74,27 +74,20 @@ def build_context(
             "remaining_rounds": remaining,
         },
         "catalog": _catalog_context(experiment),
-        "evaluation": evaluation if isinstance(evaluation, dict) else None,
+        "evaluation": _evaluation_context(evaluation),
         "recommendation": state.get("recommendation"),
         "champion_is_mechanical": True,
         "allowed_change_paths": list(boundary.program_allowed_paths(experiment)),
         "value_caps": {path: list(bounds) for path, bounds in boundary.program_value_caps(experiment).items()},
         "seed_path": boundary.seed_change_path(experiment),
         "champion": state.get("champion"),
-        "believed_best": state.get("believed_best"),
         "recipe_leaderboard": _recipe_leaderboard(recipe_groups, configs),
-        "rounds_since_new_believed_best": _rounds_since_new_believed_best(journal_entries, state),
         "coverage": _coverage(configs),
-        "caps_binding": _caps_binding(experiment, configs, state),
         "observed_seed_noise": aggregate.observed_seed_noise(recipe_groups),
         "report": _report_context(report),
         "recent_journal": journal_entries[-ar_types.RECENT_JOURNAL_LIMIT :],
         "configs": _config_context(experiment, state=state),
         "last_round_memo": memory.latest_valid_working_memo(experiment, state),
-        "working_memo": memory.latest_valid_working_memo(experiment, state),
-        "experiment_notes": ar_types.read_text(
-            memory.experiment_markdown_path(experiment), limit=ar_types.MAX_CONTEXT_CHARS
-        ),
         "scout_digest": ar_types.read_text(memory.scout_digest_path(experiment), limit=ar_types.MAX_CONTEXT_CHARS),
         "scout_digest_updated_at": _scout_digest_updated_at(experiment),
         "last_error": ar_types.optional_str(state.get("last_error")),
@@ -110,10 +103,33 @@ def _catalog_context(experiment: ExperimentRecord) -> dict[str, object]:
         "feature_sets": evaluation.get("feature_sets") or [],
         "targets": evaluation.get("admitted_targets") or [],
         "target_horizons": evaluation.get("target_horizons") or {},
+        "target_exclusions": evaluation.get("target_exclusions") or [],
+        "feature_exclusions": evaluation.get("feature_exclusions") or [],
         "seed_path": boundary.seed_change_path(experiment),
         "max_seeds": ar_types.MAX_SEEDS_PER_ROUND,
         "frozen_paths": list(boundary.PROGRAM_FROZEN_PATHS),
     }
+
+
+def _evaluation_context(evaluation: object) -> dict[str, object] | None:
+    if not isinstance(evaluation, dict):
+        return None
+    keys = (
+        "primary_metric",
+        "payout_target",
+        "scoring_targets",
+        "required_embargo_eras",
+        "last_n_eras",
+        "evaluation_eras",
+        "dataset_variant",
+        "data_version",
+        "dataset_scope",
+        "split_policy",
+        "population_rows",
+        "fingerprint",
+        "benchmark",
+    )
+    return {key: evaluation.get(key) for key in keys}
 
 
 def _scout_digest_updated_at(experiment: ExperimentRecord) -> str | None:
@@ -151,18 +167,6 @@ def _recipe_leaderboard(
     return leaderboard
 
 
-def _rounds_since_new_believed_best(entries: list[dict[str, object]], state: dict[str, object]) -> int:
-    """Completed rounds since the believed-best last changed (resume-safe; derived, not stored)."""
-    changed = state.get("believed_best_changed_round")
-    if not isinstance(changed, int) or isinstance(changed, bool):
-        return 0
-    return sum(
-        1
-        for entry in entries
-        if entry.get("status") == "completed" and ar_types.as_int(entry.get("round"), default=0) > changed
-    )
-
-
 def _coverage(configs: dict[str, dict[str, object]]) -> dict[str, object]:
     """Per allowed-path map of distinct values tried, cardinality-capped to stay bounded."""
     buckets: dict[str, list[object]] = {}
@@ -184,27 +188,6 @@ def _coverage(configs: dict[str, dict[str, object]]) -> dict[str, object]:
         else:
             coverage[path] = {"count": len(distinct), "recent_samples": distinct[-ar_types.COVERAGE_VALUE_LIMIT :]}
     return coverage
-
-
-def _caps_binding(
-    experiment: ExperimentRecord, configs: dict[str, dict[str, object]], state: dict[str, object]
-) -> list[dict[str, object]]:
-    """Allowed paths where the believed-best config sits at a value_caps edge (optimum may lie beyond)."""
-    believed = state.get("believed_best")
-    config_name = believed.get("config") if isinstance(believed, dict) else None
-    if not isinstance(config_name, str) or config_name not in configs:
-        return []
-    flat = dict(_flatten_dotted(_mutable_config_view(configs[config_name])))
-    binding: list[dict[str, object]] = []
-    for path, (lo, hi) in boundary.program_value_caps(experiment).items():
-        value = flat.get(path)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            continue
-        if value <= lo:
-            binding.append({"path": path, "value": value, "edge": "min", "cap": [lo, hi]})
-        elif value >= hi:
-            binding.append({"path": path, "value": value, "edge": "max", "cap": [lo, hi]})
-    return binding
 
 
 def _apply_size_guard(context: dict[str, object]) -> dict[str, object]:

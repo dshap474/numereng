@@ -105,6 +105,18 @@ MODEL_REGISTRY = {"TemplateModel": TemplateModel}
 
 ## Common Errors
 
+The program-based `research run` workflow additionally requires a custom module to expose its
+existing `_DEFAULT_PARAMS` dictionary and `_validated_params(params)` function. The validator
+must reject unsupported values without constructing or training the model. A unique `seed` or
+`random_state` field must be present in the selected config or those defaults. These are the
+current supported research capabilities; the ordinary `run train` plugin contract is unchanged.
+Research can mutate parameter keys already present in the selected parent config, plus the seed.
+
+- `training_model_research_params_unsupported:<type>`: the module lacks the supported defaults
+  or parameter validator. Use a wrapper with these capabilities before starting research.
+- `training_model_research_seed_unsupported:<type>` or `training_model_research_seed_ambiguous:<type>`:
+  the wrapper does not expose one supported seed field.
+
 - `training_model_custom_module_not_found:<path>`:
   module path is wrong or file does not exist.
 - `training_model_registry_missing_or_invalid:<path>`:

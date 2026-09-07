@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import pandas as pd
+
+from numereng.features import holdout
 from numereng.features.scoring.metrics import (
     build_scoring_artifact_bundle,
     score_prediction_file_with_details,
@@ -16,6 +19,7 @@ from numereng.features.scoring.models import (
     default_scoring_policy,
 )
 from numereng.features.training.client import TrainingDataClient
+from numereng.features.training.errors import TrainingError
 
 
 def run_scoring(
@@ -26,6 +30,7 @@ def run_scoring(
     """Compute canonical run-scoring outputs from persisted predictions."""
 
     policy = default_scoring_policy()
+    population = _validate_requested_population(request)
 
     summaries, score_provenance, metric_frames = score_prediction_file_with_details(
         predictions_path=request.predictions_path,
@@ -86,6 +91,9 @@ def run_scoring(
         score_provenance["era_filter"] = {
             "mode": request.era_filter.mode,
             "eras": sorted(request.era_filter.eras),
+            "population_fingerprint": request.era_filter.population_fingerprint,
+            "row_count": len(request.era_filter.row_keys) if request.era_filter.row_keys is not None else None,
+            "scored_population": population,
         }
     score_provenance["benchmark_source"] = {
         "mode": request.benchmark_source.mode,
@@ -139,6 +147,25 @@ def run_scoring(
         requested_stage=request.stage,
         refreshed_stages=tuple(refreshed_stages),
     )
+
+
+def _validate_requested_population(request: RunScoringRequest) -> dict[str, object] | None:
+    era_filter = request.era_filter
+    if era_filter is None or era_filter.row_keys is None:
+        return None
+    frame = pd.read_parquet(request.predictions_path, columns=[request.era_col, request.id_col])
+    filtered = era_filter.apply(frame, era_col=request.era_col)
+    keys = holdout.prediction_row_keys(filtered, era_col=request.era_col, id_col=request.id_col)
+    actual = frozenset(keys)
+    if actual != era_filter.row_keys or len(keys) != len(era_filter.row_keys):
+        raise TrainingError(
+            f"scoring_common_population_mismatch:expected={len(era_filter.row_keys)}:actual={len(actual)}"
+        )
+    return {
+        "rows": len(keys),
+        "fingerprint": holdout.population_fingerprint(keys),
+        "eras": sorted({str(value) for value in filtered[request.era_col].tolist()}),
+    }
 
 
 def run_post_training_scoring(

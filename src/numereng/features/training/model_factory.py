@@ -211,11 +211,18 @@ def resolve_research_seed_param(
     Built-ins are always in scope. A custom wrapper is accepted only when the class
     resolves and exactly one of ``random_state`` / ``seed`` is present in params.
     """
-    _resolve_model_class(model_type, model_config)
+    model_cls = _resolve_model_class(model_type, model_config)
     present = [name for name in _RESEARCH_SEED_PARAM_NAMES if name in model_params]
     if len(present) == 1:
         return present[0]
     if not present:
+        if model_type in _RESEARCH_SUPPORTED_BUILTINS:
+            return "random_state"
+        module = sys.modules.get(model_cls.__module__)
+        defaults = getattr(module, "_DEFAULT_PARAMS", None) if module is not None else None
+        default_names = [name for name in _RESEARCH_SEED_PARAM_NAMES if isinstance(defaults, dict) and name in defaults]
+        if len(default_names) == 1:
+            return default_names[0]
         raise TrainingModelError(f"training_model_research_seed_unsupported:{model_type}")
     raise TrainingModelError(f"training_model_research_seed_ambiguous:{model_type}")
 
@@ -225,26 +232,41 @@ def validate_research_model_params(
     model_params: dict[str, Any],
     model_config: dict[str, Any] | None = None,
 ) -> None:
-    """Reject params the resolved wrapper cannot accept, without claiming arbitrary plugins."""
+    """Reject params the resolved wrapper cannot accept without constructing custom models."""
     model_cls = _resolve_model_class(model_type, model_config)
-    if model_type in _RESEARCH_SUPPORTED_BUILTINS:
+    if model_type not in _RESEARCH_SUPPORTED_BUILTINS:
+        module = sys.modules.get(model_cls.__module__)
+        validator = getattr(module, "_validated_params", None) if module is not None else None
+        defaults = getattr(module, "_DEFAULT_PARAMS", None) if module is not None else None
+        if not callable(validator) or not isinstance(defaults, dict):
+            raise TrainingModelError(f"training_model_research_params_unsupported:{model_type}")
+        unknown = sorted(set(model_params) - set(defaults))
+        if unknown:
+            raise TrainingModelError(f"training_model_params_invalid:{model_type}:unknown={','.join(unknown)}")
         try:
-            model_cls(feature_cols=[], **dict(model_params))
-        except TypeError as exc:
+            validator(dict(model_params))
+        except (TypeError, ValueError, TrainingModelError) as exc:
             raise TrainingModelError(f"training_model_params_invalid:{model_type}:{exc}") from exc
-        except TrainingModelError:
-            raise
-        except Exception:
-            return
         return
+
+    # Built-in wrappers deliberately accept **params because their backends own the schema.
+    # Validate through the backend's parameter registry, not by allocating the numereng wrapper.
     try:
-        model_cls(feature_cols=[], **dict(model_params))
-    except TypeError as exc:
-        raise TrainingModelError(f"training_model_params_invalid:{model_type}:{exc}") from exc
-    except TrainingModelError:
-        raise
-    except Exception:
-        return
+        if model_type == "LGBMRegressor":
+            import lightgbm as lgb
+
+            known = set(lgb.LGBMRegressor().get_params(deep=False))
+            aliases = lgb.basic._ConfigAliases._get_all_param_aliases()
+            known.update(name for names in aliases.values() for name in names)
+        else:
+            import xgboost
+
+            known = set(xgboost.XGBRegressor().get_params(deep=False))
+    except Exception as exc:  # noqa: BLE001
+        raise TrainingModelError(f"training_model_research_params_unavailable:{model_type}") from exc
+    unknown = sorted(set(model_params) - known)
+    if unknown:
+        raise TrainingModelError(f"training_model_params_invalid:{model_type}:unknown={','.join(unknown)}")
 
 
 def _normalize_model_params(

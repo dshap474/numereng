@@ -35,11 +35,11 @@ There are three `remote experiment` verbs with distinct data directions:
 
 | Verb | Direction | What it moves |
 | ---- | --------- | ------------- |
-| `remote experiment sync` | PUSH ↑ | Authoring bundle: `EXPERIMENT.md`, `run_plan.csv`, `configs/`, `run_scripts/`, plus `name`/`hypothesis`/`tags` and `agentic_research_*` manifest metadata. Preserves remote run/status state and does **not** push the `agentic_research/` record. |
+| `remote experiment sync` | PUSH ↑ | Program workflow: literal `agentic_research/PROGRAM.md`, pinned baseline config, and compatible initial settings. Preserves remote state, journal, memos, generated configs, reports, and frozen evaluation/holdout identity. Legacy authoring bundles also include `EXPERIMENT.md`, `run_plan.csv`, `configs/`, and `run_scripts/`. |
 | `remote experiment fetch` | PULL ↓ | Experiment record written by the controller: `agentic_research/` (state.json, trace.jsonl, rounds/), `configs/`, `EXPERIMENT.md`, `run_plan.csv`, `run_scripts/`. Does **not** pull `runs/` artifacts. |
 | `remote experiment pull --mode scoring\|full` | PULL ↓ | Run artifacts only: `runs/<run_id>/` subtree. Does **not** touch the experiment record. |
 
-**Direction gotcha — do not use `sync` to "pull" remote state.** Running `remote experiment sync` when the remote is ahead (e.g., the controller has updated `run_plan.csv` or `EXPERIMENT.md`) will overwrite the remote’s newer files with your stale local copies. Use `remote experiment fetch` when you want to bring the controller-written experiment record back to your local machine.
+Use `remote experiment fetch` to bring the controller-written experiment record back to your local machine. `sync` pushes authored inputs. The program workflow rejects incompatible frozen settings before pushing and uses a separate authoring marker so narrowing an old sync bundle cannot delete previously pushed evidence. Legacy authoring sync can overwrite local-authored reports and run plans on the remote.
 
 Push only one experiment’s authoring files:
 
@@ -141,7 +141,7 @@ Re-run the command per experiment. `scoring` is idempotent and also upgrades to 
 
 - `remote repo sync` mirrors the git-visible working tree only.
 - It does **not** sync the full `.numereng/` runtime store.
-- `remote experiment sync` mirrors experiment authoring files **up** to the remote (PUSH). It does not pull.
+- `remote experiment sync` pushes the program and pinned baseline for program experiments; legacy experiments use the broader authoring bundle listed above.
 - `remote experiment fetch` pulls the controller-written experiment record **down** from the remote (PULL). It does not pull `runs/` artifacts.
 - `remote experiment pull --mode <scoring|full>` materializes eligible finished remote runs into local `.numereng/runs/<run_id>/`. It does not touch the experiment record.
 
@@ -158,7 +158,7 @@ Pulled finished runs become normal local runs under `.numereng/runs/`, so later 
 
 - remote targets are declarative; the target definition must already exist and be valid
 - repo sync excludes `.numereng/`, env files, and local machine-specific profiles
-- **do not run `remote experiment sync` to retrieve remote state** — it pushes your local authoring files to the remote and will clobber a remote `run_plan.csv` or `EXPERIMENT.md` that is ahead of your local copy; use `remote experiment fetch` instead
+- use `remote experiment fetch` to retrieve remote state; `sync` pushes authored inputs and preserves program-workflow execution artifacts
 - experiment pull only materializes finished runs; incomplete remote runs stay remote
 - remote experiment launch/status/maintain/stop operate on explicit experiment windows, so keep the same target, experiment ID, and index window across commands
 

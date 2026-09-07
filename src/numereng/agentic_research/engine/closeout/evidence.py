@@ -64,7 +64,7 @@ def _validate_completed_configs(
             except Exception as exc:  # noqa: BLE001 - any loader failure is an invalid config
                 raise ct.CloseoutError(f"{ct.ERROR_PREFIX}journal_entry_invalid:{lineno}:config") from exc
         metric = entry.get("metric")
-        if isinstance(metric, bool) or not isinstance(metric, (int, float)):
+        if not ar_types.is_finite_number(metric):
             raise ct.CloseoutError(f"{ct.ERROR_PREFIX}journal_entry_invalid:{lineno}:metric")
     return cache
 
@@ -119,12 +119,6 @@ def _parentage(parsed: list[tuple[int, dict[str, object]]]) -> dict[str, object]
         "max_children": max(children.values()) if children else 0,
         "branch_points": branch_points,
     }
-
-
-def _sweep_abandoned(experiment: ExperimentRecord) -> dict[str, object]:
-    """Retired prose convention; kept as an empty summary for historical closeout JSON."""
-    del experiment
-    return {"count": 0, "rounds": []}
 
 
 def _rounds_table(parsed: list[tuple[int, dict[str, object]]]) -> list[dict[str, object]]:
@@ -206,7 +200,15 @@ def _open_holdout(
     if not run_ids:
         raise ct.CloseoutError(ct.ERR_BELIEVED_BEST_UNRESOLVED)
 
-    era_order = _run_era_order(runs_dir, run_ids[0])
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    evaluation = evaluation if isinstance(evaluation, dict) else {}
+    era_order_raw = evaluation.get("population_eras")
+    if isinstance(era_order_raw, list) and all(isinstance(era, str) for era in era_order_raw):
+        era_order = tuple(era_order_raw)
+    elif boundary.is_program_workflow(experiment):
+        raise ct.CloseoutError(ct.ERR_HOLDOUT_TAMPERED)
+    else:
+        era_order = _run_era_order(runs_dir, run_ids[0])
     try:
         holdout.verify_fingerprint(spec, era_order=era_order)
     except holdout.HoldoutError as exc:
@@ -245,6 +247,7 @@ def _open_holdout(
 
 
 def _run_era_order(runs_dir: Path, run_id: str) -> tuple[str, ...]:
+    """Read prediction eras only for historical experiments without frozen population identity."""
     run_dir = runs_dir / run_id
     run_manifest = json.loads(resolve_run_manifest_path(run_dir).read_text(encoding="utf-8"))
     artifacts = run_manifest.get("artifacts") if isinstance(run_manifest, dict) else None
@@ -273,13 +276,21 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
     seed_path = boundary.seed_change_path(experiment)
     leaderboard = aggregate.aggregate_recipes(entries, configs=configs, seed_path=seed_path)
     recommendation = state.get("recommendation") if isinstance(state.get("recommendation"), dict) else None
-    no_candidate = bool(recommendation and recommendation.get("unavailable") is True)
+    program_workflow = (
+        experiment.metadata.get(ar_types.WORKFLOW_VERSION_METADATA_KEY) == ar_types.PROGRAM_WORKFLOW_VERSION
+    )
+    no_candidate = bool(
+        program_workflow
+        and (recommendation is None or recommendation.get("unavailable") is True or not recommendation.get("config"))
+    )
     if not leaderboard and not no_candidate:
         raise ct.CloseoutError(ct.ERR_LEADERBOARD_EMPTY)
 
-    believed_best_config = _believed_best_config(state)
-    if recommendation and recommendation.get("unavailable") is not True:
-        believed_best_config = ar_types.optional_str(recommendation.get("config")) or believed_best_config
+    believed_best_config = (
+        ar_types.optional_str(recommendation.get("config"))
+        if program_workflow and recommendation is not None
+        else _believed_best_config(state)
+    )
     believed_best_group = (
         aggregate.group_for_config(leaderboard, believed_best_config, configs, seed_path=seed_path)
         if believed_best_config is not None
@@ -312,7 +323,6 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
         "failure_taxonomy": _failure_taxonomy(parsed),
         "coverage": _coverage(parsed),
         "parentage": _parentage(parsed),
-        "sweep_abandoned": _sweep_abandoned(experiment),
         "duplicate_skips": skipped,
         "rounds_table": _rounds_table(parsed),
         "holdout": None

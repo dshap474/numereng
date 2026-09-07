@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,6 +50,16 @@ class HoldoutError(Exception):
     """Raised on invalid holdout partitions, tamper, or reuse of a sealed holdout."""
 
 
+def prediction_row_keys(frame: pd.DataFrame, *, era_col: str, id_col: str) -> list[str]:
+    """Encode the same evaluation row identity for startup, filtering, and scoring."""
+    return [f"{era}\0{row_id}" for era, row_id in zip(frame[era_col], frame[id_col], strict=True)]
+
+
+def population_fingerprint(keys: Iterable[str]) -> str:
+    """Hash a row population independently of parquet row ordering."""
+    return hashlib.sha256("\n".join(sorted(keys)).encode("utf-8")).hexdigest()
+
+
 # --------------------------------------------------------------------------- #
 # Era filter
 # --------------------------------------------------------------------------- #
@@ -64,6 +75,9 @@ class EraFilter:
 
     mode: FilterMode
     eras: frozenset[str]
+    row_keys: frozenset[str] | None = None
+    id_col: str = "id"
+    population_fingerprint: str | None = None
 
     def apply(self, frame: pd.DataFrame, *, era_col: str) -> pd.DataFrame:
         if era_col not in frame.columns:
@@ -76,6 +90,14 @@ class EraFilter:
         mask = era_values.isin(self.eras)
         if self.mode == "exclude":
             mask = ~mask
+        if self.row_keys is not None:
+            if self.id_col not in frame.columns:
+                raise HoldoutError(f"holdout_id_col_missing:{self.id_col}")
+            keys = pd.Series(
+                prediction_row_keys(frame, era_col=era_col, id_col=self.id_col),
+                index=frame.index,
+            )
+            mask &= keys.isin(self.row_keys)
         return frame.loc[mask]
 
 
@@ -273,6 +295,20 @@ def resolve_active_spec(*, store_root: str | Path, experiment_id: str) -> Holdou
     return spec_from_metadata(metadata.get(METADATA_KEY))
 
 
+def resolve_evaluation_identity(*, store_root: str | Path, experiment_id: str) -> dict[str, object] | None:
+    """Read the frozen program-workflow evaluation identity without importing experiments."""
+    manifest_path = _manifest_path(store_root=store_root, experiment_id=experiment_id)
+    if manifest_path is None:
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
+    evaluation = metadata.get("agentic_research_evaluation") if isinstance(metadata, dict) else None
+    return dict(evaluation) if isinstance(evaluation, dict) else None
+
+
 def read_prediction_era_order(predictions_path: str | Path, *, era_col: str = "era") -> tuple[str, ...]:
     """Return the numeric-chronological distinct era order from a predictions parquet."""
     frame = pd.read_parquet(Path(predictions_path), columns=[era_col])
@@ -319,6 +355,7 @@ __all__ = [
     "partition_eras",
     "read_prediction_era_order",
     "resolve_active_spec",
+    "resolve_evaluation_identity",
     "restriction_filter",
     "seal",
     "spec_from_metadata",

@@ -185,7 +185,7 @@ def closeout_fixture(tmp_path: Path) -> CloseoutFixture:
     rounds_dir = agentic / "rounds"
     rounds_dir.mkdir(exist_ok=True)
     (rounds_dir / "r001.md").write_text("# r001\n\nBaseline round.\n", encoding="utf-8")
-    (rounds_dir / "r002.md").write_text("# r002\n\nSWEEP ABANDONED because the axis was inert.\n", encoding="utf-8")
+    (rounds_dir / "r002.md").write_text("# r002\n\nThe axis was inert.\n", encoding="utf-8")
 
     (experiment_dir / "EXPERIMENT.md").write_text("# Champion State\n\nWorking set.\n", encoding="utf-8")
 

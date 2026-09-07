@@ -61,11 +61,8 @@ def test_cli_closeout_running_experiment_exit_one(
     assert ct.ERR_RUN_ACTIVE in capsys.readouterr().err
 
 
-def test_cli_closeout_allow_incomplete_exit_zero(
-    closeout_fixture: CloseoutFixture, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_closeout_allow_incomplete_still_rejects_active_run(closeout_fixture: CloseoutFixture) -> None:
     closeout_fixture.set_run_status("running")
-    install_fake_llm(monkeypatch, closeout_fixture)
     code = handle_research_command(
         [
             "closeout",
@@ -76,7 +73,7 @@ def test_cli_closeout_allow_incomplete_exit_zero(
             _workspace(closeout_fixture),
         ]
     )
-    assert code == 0
+    assert code == 1
 
 
 def test_cli_missing_experiment_id_exit_two(closeout_fixture: CloseoutFixture) -> None:

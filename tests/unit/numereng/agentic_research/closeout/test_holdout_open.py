@@ -19,6 +19,7 @@ import pandas as pd
 import pytest
 
 from numereng.agentic_research.engine import aggregate
+from numereng.agentic_research.engine import types as ar_types
 from numereng.agentic_research.engine.closeout import evidence
 from numereng.agentic_research.engine.closeout import types as ct
 from numereng.features import holdout
@@ -26,6 +27,7 @@ from numereng.features.experiments import (
     create_experiment,
     freeze_experiment_holdout,
     get_experiment,
+    merge_experiment_metadata,
 )
 
 EXP_ID = "2026-07-16_closeout-holdout"
@@ -178,3 +180,30 @@ def test_open_holdout_refuses_tampered_era_universe(tmp_path: Path, monkeypatch:
             store_root=store_root,
         )
     assert calls == []  # never reached scoring
+
+
+def test_program_closeout_verifies_frozen_common_population_not_run_era_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store_root = tmp_path / ".numereng"
+    experiment = _frozen_experiment(store_root, ("run_a",))
+    merge_experiment_metadata(
+        store_root=store_root,
+        experiment_id=EXP_ID,
+        updates={
+            ar_types.WORKFLOW_VERSION_METADATA_KEY: ar_types.PROGRAM_WORKFLOW_VERSION,
+            ar_types.EVALUATION_METADATA_KEY: {"population_eras": ERAS},
+        },
+    )
+    experiment = get_experiment(store_root=store_root, experiment_id=EXP_ID)
+    _write_run(store_root, "run_a", eras=[*ERAS, "0041", "0042"])
+    calls = _stub_scoring(monkeypatch, 0.006)
+
+    record = evidence._open_holdout(
+        experiment=experiment,
+        believed_best=_recipe_group(("run_a",)),
+        store_root=store_root,
+    )
+
+    assert record is not None and record["sealed"] is True
+    assert len(calls) == 1

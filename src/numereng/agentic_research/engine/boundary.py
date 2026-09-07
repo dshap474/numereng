@@ -8,10 +8,12 @@ import json
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 from numereng.agentic_research.engine import memory
 from numereng.agentic_research.engine import types as ar_types
 from numereng.config.training import TrainingConfig, load_training_config_json
+from numereng.features import holdout
 from numereng.features.experiments import (
     ExperimentError,
     ExperimentRecord,
@@ -19,6 +21,7 @@ from numereng.features.experiments import (
     link_run_to_experiment,
 )
 from numereng.features.scoring.metrics import DEFAULT_PAYOUT_TARGET_COL
+from numereng.features.training.cv import era_cv_splits
 from numereng.features.training.errors import TrainingError, TrainingModelError
 from numereng.features.training.model_factory import resolve_research_seed_param, validate_research_model_params
 from numereng.features.training.repo import (
@@ -27,20 +30,16 @@ from numereng.features.training.repo import (
     resolve_run_manifest_path,
     resolve_variant_dataset_filename,
 )
-from numereng.features.training.run_store import compute_config_hash
+from numereng.features.training.run_store import compute_config_hash, compute_run_hash, run_id_from_hash
+from numereng.features.training.service import resolve_benchmark_source
 from numereng.features.training.strategies.core.config import default_embargo_for_horizon, infer_target_horizon
+from numereng.features.training.strategies.core.dispatch import resolve_training_engine
 
 # Global ceiling on what an experiment may let the model mutate; each manifest narrows it further.
 # Deliberately absent: `data.dataset_variant` (never mix downsampled and full-data metrics) and the
 # whole `training.engine.*` block — the evaluator's profile, window, and embargo are frozen by the
 # seed config so no round can move the goalposts it is scored against.
-ALLOWED_CHANGE_PATHS = tuple(
-    "data.feature_set data.target_col data.scoring_targets "
-    "preprocessing.nan_missing_all_twos preprocessing.missing_value "
-    "model.type model.module_path model.device model.params.* model.x_groups "
-    "model.data_needed model.target_transform.* "
-    "training.resources.parallel_folds training.resources.max_threads_per_worker output.predictions_name".split()
-)
+ALLOWED_CHANGE_PATHS = ("data.feature_set", "data.target_col", "model.params.*")
 GENERATED_CONFIG_PREFIX = "config_"
 _SCORING_FROZEN_PREFIXES = ("scoring", "validation", "evaluation")
 _TRAIN_RUN_DIR_NOT_FRESH_PREFIX = "training_run_dir_not_fresh:"
@@ -54,6 +53,13 @@ PROGRAM_FROZEN_PATHS = (
     "training.engine",
     "training.engine.profile",
     "training.post_training_scoring",
+    "model.type",
+    "model.module_path",
+    "model.device",
+    "model.x_groups",
+    "model.data_needed",
+    "model.target_transform",
+    "output",
 )
 _TARGET_PREFIX = "target"
 
@@ -62,12 +68,13 @@ def materialize_config(
     *, experiment: ExperimentRecord, round_label: str, decision: ar_types.ResearchDecision, seed: int | None = None
 ) -> Path:
     config_dir = memory.configs_dir(experiment)
-    parent_path = config_dir / str(decision.parent_config)
+    parent_path = _contained_config_path(config_dir, str(decision.parent_config))
     if not parent_path.is_file():
         raise ar_types.AgenticResearchValidationError(
             f"agentic_research_parent_config_not_found:{decision.parent_config}"
         )
     payload = load_training_config_json(parent_path)
+    baseline_model = deepcopy(payload.get("model"))
     allowed_paths = program_allowed_paths(experiment)
     value_caps = program_value_caps(experiment)
     seed_path = seed_change_path(experiment)
@@ -94,6 +101,7 @@ def materialize_config(
                 raise ar_types.AgenticResearchValidationError(f"agentic_research_change_path_frozen:{change.path}")
         _apply_program_evaluation(payload, experiment)
         _assert_catalog_choice(payload, experiment)
+        _assert_model_identity_and_param_keys(payload, baseline_model, seed_path=seed_path)
     _derive_target_horizon(payload)
     _assert_horizon_matches_target(payload)
     try:
@@ -171,7 +179,7 @@ def pinned_baseline_path(experiment: ExperimentRecord) -> Path | None:
     name = experiment.metadata.get(ar_types.BASELINE_CONFIG_METADATA_KEY)
     if not isinstance(name, str) or not name.strip():
         return None
-    path = memory.configs_dir(experiment) / name.strip()
+    path = _contained_config_path(memory.configs_dir(experiment), name.strip())
     if not path.is_file():
         raise ar_types.AgenticResearchValidationError(f"agentic_research_baseline_config_missing:{name}")
     return path
@@ -181,13 +189,56 @@ def copy_baseline_config(*, experiment: ExperimentRecord, source: Path) -> Path:
     """Copy an existing training JSON into the experiment without modifying the source."""
     if not source.is_file():
         raise ar_types.AgenticResearchValidationError(f"agentic_research_config_source_missing:{source}")
+    if source.suffix.lower() != ".json":
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_config_source_not_json:{source}")
     payload = load_training_config_json(source)
     config_dir = memory.configs_dir(experiment)
     config_dir.mkdir(parents=True, exist_ok=True)
+    source_hash = config_sha256(payload)
     destination = config_dir / source.name
+    if destination.exists() and destination.resolve() != source.resolve():
+        try:
+            same_identity = config_sha256(load_training_config_json(destination)) == source_hash
+        except Exception:
+            same_identity = False
+        if not same_identity:
+            destination = config_dir / f"baseline_{source_hash[:12]}.json"
     if destination.resolve() != source.resolve():
-        ar_types.write_json(destination, payload)
+        if destination.exists():
+            try:
+                same_identity = config_sha256(load_training_config_json(destination)) == source_hash
+            except Exception as exc:
+                raise ar_types.AgenticResearchValidationError(
+                    f"agentic_research_baseline_destination_conflict:{destination.name}"
+                ) from exc
+            if not same_identity:
+                raise ar_types.AgenticResearchValidationError(
+                    f"agentic_research_baseline_destination_conflict:{destination.name}"
+                )
+        else:
+            ar_types.write_json(destination, payload)
     return destination
+
+
+def config_sha256(payload: dict[str, object]) -> str:
+    """Stable content identity for a validated training configuration."""
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _contained_config_path(config_dir: Path, name: str) -> Path:
+    """Resolve one experiment config name without allowing traversal or external files."""
+    if not name.strip():
+        raise ar_types.AgenticResearchValidationError("agentic_research_config_name_invalid")
+    root = config_dir.resolve()
+    candidate = (root / name).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_config_outside_experiment:{name}") from exc
+    if candidate.parent != root or candidate.suffix.lower() != ".json":
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_config_name_invalid:{name}")
+    return candidate
 
 
 def reuse_finished_run_on_hash_collision(
@@ -277,6 +328,27 @@ def record_round_config_in_run_plan(*, experiment: ExperimentRecord, round_label
         writer = csv.DictWriter(handle, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)
+
+
+def intended_run_id(config_path: Path) -> str:
+    """Resolve the deterministic run id the normal research training call will own."""
+    payload = load_training_config_json(config_path)
+    data = payload.get("data")
+    model = payload.get("model")
+    training = payload.get("training")
+    if not isinstance(data, dict) or not isinstance(model, dict) or not isinstance(training, dict):
+        raise ar_types.AgenticResearchValidationError("agentic_research_config_identity_invalid")
+    plan = resolve_training_engine(training_config=training, data_config=data)
+    run_hash = compute_run_hash(
+        config=payload,
+        data_version=str(data.get("data_version") or "v5.3"),
+        feature_set=str(data.get("feature_set") or "small"),
+        target_col=str(data.get("target_col") or "target"),
+        model_type=str(model.get("type") or "LGBMRegressor"),
+        engine_mode=plan.mode,
+        engine_settings=plan.resolved_config,
+    )
+    return run_id_from_hash(run_hash)
 
 
 def assert_scoring_paths_frozen(experiment: ExperimentRecord) -> None:
@@ -383,7 +455,9 @@ def evaluation_identity(experiment: ExperimentRecord) -> dict[str, object]:
 
 
 def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | None = None) -> dict[str, object]:
-    """Named feature sets and supported targets from local dataset metadata, no matrix load."""
+    """Resolve the finite catalog and one common, content-addressed ranking population."""
+    seed_path = resolve_seed_path_from_config(payload)
+    _validate_wrapper_params(payload)
     data = payload.get("data")
     if not isinstance(data, dict):
         raise ar_types.AgenticResearchValidationError("agentic_research_data_config_missing")
@@ -391,6 +465,18 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
     dataset_variant = str(data.get("dataset_variant") or "non_downsampled")
     era_col = str(data.get("era_col") or "era")
     root = data_root or DEFAULT_DATASETS_DIR
+    training = payload.get("training")
+    if not isinstance(training, dict):
+        raise ar_types.AgenticResearchValidationError("agentic_research_training_config_missing")
+    try:
+        engine_plan = resolve_training_engine(training_config=training, data_config=data)
+    except Exception as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_split_policy_invalid:{exc}") from exc
+    if engine_plan.mode != "purged_walk_forward":
+        raise ar_types.AgenticResearchValidationError(
+            f"agentic_research_profile_unsupported:{engine_plan.mode}:requires_purged_walk_forward"
+        )
+    dataset_scope = "train_plus_validation"
     version_root = resolve_data_version_root(data_root=root, data_version=data_version, dataset_variant=dataset_variant)
     features_name = resolve_variant_dataset_filename(dataset_variant=dataset_variant, filename="features.json")
     features_path = version_root / features_name
@@ -405,17 +491,41 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
     feature_sets = features_payload.get("feature_sets")
     if not isinstance(feature_sets, dict) or not feature_sets:
         raise ar_types.AgenticResearchValidationError("agentic_research_feature_sets_empty")
-    named_feature_sets = sorted(str(name) for name in feature_sets if str(name).strip())
-    parquet_path = _first_existing_parquet(version_root, dataset_variant)
-    if parquet_path is None:
+    parquet_paths = _evaluation_parquet_paths(version_root, dataset_variant)
+    if not parquet_paths:
         raise ar_types.AgenticResearchValidationError(f"agentic_research_target_catalog_missing:{version_root}")
-    columns = _parquet_column_names(parquet_path)
+    columns = sorted(set.intersection(*(set(_parquet_column_names(path)) for path in parquet_paths)))
+    named_feature_sets: list[str] = []
+    feature_exclusions: list[dict[str, object]] = []
+    for name, feature_names in sorted(feature_sets.items()):
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or not isinstance(feature_names, list)
+            or not feature_names
+            or any(not isinstance(feature, str) or not feature.startswith("feature_") for feature in feature_names)
+        ):
+            raise ar_types.AgenticResearchValidationError(f"agentic_research_feature_set_invalid:{name}")
+        missing = sorted(set(feature_names) - set(columns))
+        if missing:
+            feature_exclusions.append({"feature_set": name, "reason": "columns_missing", "columns": missing})
+        else:
+            named_feature_sets.append(name)
+    if not named_feature_sets:
+        raise ar_types.AgenticResearchValidationError("agentic_research_feature_sets_unavailable")
+    if data.get("feature_set") not in named_feature_sets:
+        raise ar_types.AgenticResearchValidationError(
+            f"agentic_research_feature_set_unavailable:{data.get('feature_set')}"
+        )
     targets = [name for name in columns if name == "target" or name.startswith("target_")]
     if not targets:
         raise ar_types.AgenticResearchValidationError("agentic_research_targets_empty")
     payout = DEFAULT_PAYOUT_TARGET_COL
     if payout not in columns and payout != "target":
         raise ar_types.AgenticResearchValidationError(f"agentic_research_payout_target_missing:{payout}")
+    source_frame = _common_label_frame(
+        parquet_paths, era_col=era_col, id_col=str(data.get("id_col") or "id"), targets=targets
+    )
     horizons: dict[str, str] = {}
     exclusions: list[dict[str, object]] = []
     admitted: list[dict[str, object]] = []
@@ -425,50 +535,109 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
         except Exception as exc:
             exclusions.append({"target": target, "reason": f"horizon_unresolved:{exc}"})
             continue
+        if not bool(source_frame[target].notna().any()):
+            exclusions.append({"target": target, "reason": "no_labeled_rows"})
+            continue
         horizons[target] = horizon
         admitted.append({"target": target, "horizon": horizon})
     if not admitted:
         raise ar_types.AgenticResearchValidationError("agentic_research_no_admitted_targets")
+    if data.get("target_col") not in horizons:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_target_not_admitted:{data.get('target_col')}")
     required_embargo = max(default_embargo_for_horizon(item["horizon"]) for item in admitted)  # type: ignore[arg-type]
-    evaluation_eras = _evaluation_eras(
-        parquet_path, era_col=era_col, payout_target=payout if payout in columns else targets[0]
+    common_horizon = max((str(item["horizon"]) for item in admitted), key=default_embargo_for_horizon)
+    common_split_policy = {
+        **engine_plan.resolved_config,
+        "target_horizon": common_horizon,
+        "embargo_eras": required_embargo,
+    }
+    admitted_targets = [str(item["target"]) for item in admitted]
+    common = source_frame.dropna(subset=admitted_targets)
+    common_eras = sorted({str(value) for value in common[era_col].tolist()}, key=_era_sort_key)
+    if not common_eras:
+        raise ar_types.AgenticResearchValidationError("agentic_research_evaluation_coverage_missing")
+    cv_config = dict(engine_plan.cv_config)
+    cv_config["embargo"] = required_embargo
+    try:
+        splits = era_cv_splits(
+            common_eras,
+            embargo=required_embargo,
+            mode=str(cv_config.get("mode", "official_walkforward")),
+            min_train_size=int(cv_config.get("min_train_size", 1)),
+            chunk_size=int(cv_config.get("chunk_size", 156)),
+        )
+    except Exception as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_common_split_unavailable:{exc}") from exc
+    evaluation_eras = sorted(
+        {str(era) for _train_eras, validation_eras in splits for era in validation_eras}, key=_era_sort_key
     )
     if not evaluation_eras:
-        raise ar_types.AgenticResearchValidationError("agentic_research_evaluation_coverage_missing")
+        raise ar_types.AgenticResearchValidationError("agentic_research_common_split_empty")
+    common = common[common[era_col].astype(str).isin(evaluation_eras)]
     ranking_eras = evaluation_eras[-200:] if len(evaluation_eras) > 200 else evaluation_eras
+    id_col = str(data.get("id_col") or "id")
+    common_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
+    if len(common_keys) != len(set(common_keys)):
+        raise ar_types.AgenticResearchValidationError("agentic_research_evaluation_population_duplicate_rows")
+    population_fingerprint = holdout.population_fingerprint(common_keys)
+    benchmark = _benchmark_identity(data=data, data_root=root)
     identity = {
         "primary_metric": ar_types.PRIMARY_METRIC,
         "payout_target": payout if payout in columns else targets[0],
         "scoring_targets": [payout if payout in columns else targets[0]],
         "required_embargo_eras": required_embargo,
         "last_n_eras": min(200, len(evaluation_eras)),
+        "population_eras": evaluation_eras,
+        "search_eras": evaluation_eras,
         "evaluation_eras": ranking_eras,
-        "split_policy": (
-            (payload.get("training") or {}).get("engine") if isinstance(payload.get("training"), dict) else {}
-        ),
+        "population_rows": len(common_keys),
+        "population_fingerprint": population_fingerprint,
+        "split_policy": common_split_policy,
         "dataset_variant": dataset_variant,
         "data_version": data_version,
+        "dataset_scope": dataset_scope,
+        "era_col": era_col,
+        "id_col": id_col,
+        "dataset_files": [path.name for path in parquet_paths],
+        "dataset_fingerprints": {path.name: _file_sha256(path) for path in parquet_paths},
+        "benchmark": benchmark,
         "benchmark_source": data.get("benchmark_source"),
-        "fingerprint": hashlib.sha256("|".join(ranking_eras).encode("utf-8")).hexdigest()[:16],
+        "fingerprint": hashlib.sha256(
+            json.dumps(
+                {
+                    "population": population_fingerprint,
+                    "ranking_eras": ranking_eras,
+                    "benchmark": benchmark,
+                    "split": common_split_policy,
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest(),
         "feature_sets": named_feature_sets,
+        "feature_catalog_sha256": _file_sha256(features_path),
+        "feature_exclusions": feature_exclusions,
         "admitted_targets": [item["target"] for item in admitted],
         "target_horizons": horizons,
+        "target_exclusions": exclusions,
     }
     return {
         "feature_sets": named_feature_sets,
         "targets": admitted,
         "exclusions": exclusions,
-        "seed_path": resolve_seed_path_from_config(payload),
+        "seed_path": seed_path,
         "evaluation": identity,
     }
 
 
-def _first_existing_parquet(version_root: Path, dataset_variant: str) -> Path | None:
-    for filename in ("validation.parquet", "train.parquet", "full.parquet"):
-        resolved = version_root / resolve_variant_dataset_filename(dataset_variant=dataset_variant, filename=filename)
-        if resolved.is_file():
-            return resolved
-    return None
+def _evaluation_parquet_paths(version_root: Path, dataset_variant: str) -> list[Path]:
+    paths = [
+        version_root / resolve_variant_dataset_filename(dataset_variant=dataset_variant, filename=filename)
+        for filename in ("train.parquet", "validation.parquet")
+    ]
+    if all(path.is_file() for path in paths):
+        return paths
+    full = version_root / resolve_variant_dataset_filename(dataset_variant=dataset_variant, filename="full.parquet")
+    return [full] if full.is_file() else []
 
 
 def _parquet_column_names(path: Path) -> list[str]:
@@ -482,26 +651,58 @@ def _parquet_column_names(path: Path) -> list[str]:
         raise ar_types.AgenticResearchValidationError(f"agentic_research_target_catalog_unreadable:{path}") from exc
 
 
-def _evaluation_eras(path: Path, *, era_col: str, payout_target: str) -> list[str]:
+def _common_label_frame(paths: list[Path], *, era_col: str, id_col: str, targets: list[str]) -> Any:
     try:
         import pyarrow.parquet as pq
     except ImportError as exc:
         raise ar_types.AgenticResearchValidationError("agentic_research_parquet_backend_missing") from exc
-    columns = [era_col]
-    names = set(_parquet_column_names(path))
-    if payout_target in names:
-        columns.append(payout_target)
+    import pandas as pd
+
+    columns = [era_col, id_col, *targets]
+    frames = []
+    for path in paths:
+        names = set(_parquet_column_names(path))
+        missing = [name for name in columns if name not in names]
+        if missing:
+            raise ar_types.AgenticResearchValidationError(
+                f"agentic_research_evaluation_columns_missing:{path.name}:{','.join(missing)}"
+            )
+        try:
+            frames.append(pq.read_table(path, columns=columns).to_pandas())
+        except OSError as exc:
+            raise ar_types.AgenticResearchValidationError(f"agentic_research_evaluation_unreadable:{path}") from exc
+    return pd.concat(frames, ignore_index=True)
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
     try:
-        table = pq.read_table(path, columns=columns)
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
     except OSError as exc:
         raise ar_types.AgenticResearchValidationError(f"agentic_research_evaluation_unreadable:{path}") from exc
-    frame = table.to_pandas()
-    if era_col not in frame.columns:
-        return []
-    if payout_target in frame.columns:
-        frame = frame[frame[payout_target].notna()]
-    eras = [str(value) for value in frame[era_col].tolist() if str(value).strip()]
-    return sorted(dict.fromkeys(eras), key=_era_sort_key)
+    return digest.hexdigest()
+
+
+def _benchmark_identity(*, data: dict[str, object], data_root: Path) -> dict[str, object]:
+    try:
+        source = resolve_benchmark_source(data_config=data, data_root=data_root)
+    except Exception as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_benchmark_invalid:{exc}") from exc
+    if not source.predictions_path.is_file():
+        raise ar_types.AgenticResearchValidationError(
+            f"agentic_research_benchmark_predictions_missing:{source.predictions_path}"
+        )
+    return {
+        "mode": source.mode,
+        "name": source.name,
+        "pred_col": source.pred_col,
+        "predictions_sha256": _file_sha256(source.predictions_path),
+        "metadata_sha256": _file_sha256(source.metadata_path)
+        if source.metadata_path and source.metadata_path.is_file()
+        else None,
+    }
 
 
 def _era_sort_key(value: str) -> tuple[int, str]:
@@ -530,6 +731,9 @@ def _apply_program_evaluation(payload: dict[str, object], experiment: Experiment
     embargo = identity.get("required_embargo_eras")
     if isinstance(embargo, int) and not isinstance(embargo, bool):
         data["embargo_eras"] = embargo
+    dataset_scope = identity.get("dataset_scope")
+    if isinstance(dataset_scope, str):
+        data["dataset_scope"] = dataset_scope
 
 
 def _assert_catalog_choice(payload: dict[str, object], experiment: ExperimentRecord) -> None:
@@ -557,3 +761,25 @@ def _validate_wrapper_params(payload: dict[str, object]) -> None:
         validate_research_model_params(model_type, params, model)
     except TrainingModelError as exc:
         raise ar_types.AgenticResearchValidationError(str(exc)) from exc
+
+
+def _assert_model_identity_and_param_keys(
+    payload: dict[str, object], baseline_model: object, *, seed_path: str
+) -> None:
+    """Keep wrapper identity frozen and limit mutation to the selected config's declared params."""
+    model = payload.get("model")
+    if not isinstance(model, dict) or not isinstance(baseline_model, dict):
+        raise ar_types.AgenticResearchValidationError("agentic_research_model_config_missing")
+    for key in ("type", "module_path", "device", "x_groups", "data_needed", "target_transform"):
+        if model.get(key) != baseline_model.get(key):
+            raise ar_types.AgenticResearchValidationError(f"agentic_research_model_identity_frozen:{key}")
+    params = model.get("params")
+    baseline_params = baseline_model.get("params")
+    if not isinstance(params, dict) or not isinstance(baseline_params, dict):
+        raise ar_types.AgenticResearchValidationError("agentic_research_model_params_missing")
+    seed_name = seed_path.removeprefix("model.params.")
+    unknown = sorted(set(params) - set(baseline_params) - {seed_name})
+    if unknown:
+        raise ar_types.AgenticResearchValidationError(
+            f"agentic_research_model_param_not_configured:{','.join(unknown)}"
+        )

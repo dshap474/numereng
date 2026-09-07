@@ -752,15 +752,12 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
         if not simple_train_eras or not simple_val_eras:
             raise TrainingConfigError("training_profile_simple_requires_nonempty_split_eras")
 
-    cv_config = dict(engine_plan.cv_config)
-    if engine_plan.mode == _SIMPLE_PROFILE:
-        cv_config["embargo"] = 0
-        cv_config["train_eras"] = simple_train_eras
-        cv_config["val_eras"] = simple_val_eras
-    elif state.data_embargo_eras is not None:
-        current = _coerce_int(cv_config.get("embargo"), default=0)
-        required = int(state.data_embargo_eras)
-        cv_config["embargo"] = max(current, required)
+    cv_config = _resolve_effective_cv_config(
+        engine_plan=engine_plan,
+        data_embargo_eras=state.data_embargo_eras,
+        simple_train_eras=simple_train_eras,
+        simple_val_eras=simple_val_eras,
+    )
     state.cv_enabled = bool(cv_config.get("enabled", True))
     state.train_model_progress_total = _resolve_train_model_progress_total(state=state, cv_config=cv_config)
     state.train_model_progress_current = 0
@@ -1018,6 +1015,25 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
     except StoreError as exc:
         raise TrainingError(f"training_store_index_failed:{state.run_id}") from exc
     return state
+
+
+def _resolve_effective_cv_config(
+    *,
+    engine_plan: TrainingEnginePlan,
+    data_embargo_eras: int | None,
+    simple_train_eras: list[object] | None = None,
+    simple_val_eras: list[object] | None = None,
+) -> dict[str, object]:
+    """Resolve the exact CV mapping passed to the OOF prediction engine."""
+    cv_config = dict(engine_plan.cv_config)
+    if engine_plan.mode == _SIMPLE_PROFILE:
+        cv_config["embargo"] = 0
+        cv_config["train_eras"] = simple_train_eras
+        cv_config["val_eras"] = simple_val_eras
+    elif data_embargo_eras is not None:
+        current = _coerce_int(cv_config.get("embargo"), default=0)
+        cv_config["embargo"] = max(current, int(data_embargo_eras))
+    return cv_config
 
 
 def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:

@@ -1,85 +1,111 @@
+<!--
+agentic-research.md — user workflow for bounded configuration research.
+USAGE: follow from the repository root after creating a numereng experiment.
+-->
+
 # Agentic Research
 
-Use `numereng research` when you want numereng to run a bounded autonomous config loop over an
-existing model implementation. The user writes a plain-language program, selects a working config,
-and supplies a round budget. The agent proposes `train` or `finish`; the harness validates, trains,
-scores, records, and resumes.
+Use `numereng research` for autonomous, round-bounded configuration research over an existing
+supported model. The user writes one paragraph, selects a working training JSON, and sets a round
+budget. The agent proposes `train` or `finish`; the existing harness validates, executes, scores,
+records, and resumes.
 
-The LLM does not write model code, invent architectures, execute shell commands, or submit models.
+Research changes configurations only. It cannot write model code, execute tools, submit models, or
+change live deployments.
 
-## Use This When
+## Start
 
-- an experiment already exists
-- you have a working training JSON for a supported model
-- you want the agent to search targets, named feature sets, parameters, and seeds
+Create an experiment through the normal experiment workflow. Then write literal, nonempty prose to:
 
-## Research Prompt
+```text
+.numereng/experiments/<id>/agentic_research/PROGRAM.md
+```
 
-Every round's prompt is three parts: internal operating instructions
-(`src/numereng/agentic_research/prompts/agent.md`), the experiment's literal
-`.numereng/experiments/<id>/agentic_research/PROGRAM.md`, and bounded evidence JSON. The user
-program is not a template and is not compiled into execution policy.
+For example:
 
-`uv run numereng research status --experiment-id <id> --format json` reports status, champion,
-budget remaining, and whether the closeout memo exists. See
-`src/numereng/agentic_research/README.md`.
+> Explore all available targets and feature sets using this NN. Start broadly, investigate
+> promising results, and converge on the strongest configurations. Repeat promising candidates
+> enough to distinguish improvements from seed noise.
 
-## Run The Loop
+Launch with an existing valid model config and a round budget:
 
 ```bash
 uv run numereng research run \
-  --experiment-id 2026-04-18_research-root \
+  --experiment-id <id> \
   --config path/to/existing-model-config.json \
   --budget-rounds 100
 ```
 
-Resume with only `--experiment-id`. `--max-rounds` is an optional per-invocation cap and cannot
-exceed the remaining budget. Legacy experiments without a program workflow still default
-`--max-rounds` to 1 and keep their previous prompt/strategy behavior.
+The config is copied into the experiment and pinned by content. Its source is never modified.
+Startup fails before training if the program, local datasets, target/feature catalog, model seed or
+parameter support, benchmark identity, split profile, or common evaluation coverage cannot be
+resolved. Startup does not download datasets.
 
-Useful inspection commands:
+Comparable research currently supports the `purged_walk_forward` profile. Custom wrappers must
+expose the existing defaults, validator, and seed capabilities described in
+[`features/models/CLAUDE.md`](../../../src/numereng/features/models/CLAUDE.md). Parameter research
+uses keys already present in the selected config, plus its seed field.
+
+## Resume and budget
+
+Resume with only the experiment id:
 
 ```bash
-uv run numereng research status --experiment-id 2026-04-18_research-root
-uv run numereng experiment report --id 2026-04-18_research-root
+uv run numereng research run --experiment-id <id>
 ```
 
-## What Numereng Persists
+`--max-rounds` limits one invocation and cannot exceed the remaining experiment budget. The
+baseline consumes one slot. Each distinct reserved round consumes one slot whether it succeeds,
+fails, or is skipped; up to three seeds and the single correction attempt share that slot.
 
-Under `.numereng/experiments/<experiment_id>/agentic_research/`:
+Reservations and exact proposal/config/run/seed outcomes are durable. Completed seed runs are not
+replayed after interruption. A finished experiment-owned run missing its score is recovered and
+scored when possible; an unfinished non-resumable run is preserved and reported distinctly.
 
-- `PROGRAM.md` — the sole required user-authored research document.
-- `state.json` — small session state (schema v2): status, counters, champion, recommendation, consumed rounds, heartbeat, last error.
-- `journal.jsonl` — one append-only line per round attempt (machine-readable), carrying each run's `seed`, `metric` (BMC200), and `fnc`.
-- `rounds/rNNN.md` — the model's verbatim round memo with one `## Machine Result` block appended by the harness.
-- `rounds/rNNN.debug.*` — written only on an LLM/Codex failure.
+An explicitly larger `--budget-rounds` extends an exhausted search. An unchanged or smaller value
+does not replenish budget. Agent finish remains terminal.
 
-Durable history lives in `journal.jsonl` plus `rounds/*.md`. `EXPERIMENT.md` (one level up, next to `configs/`) is the model-curated working set. The latest `rounds/rNNN.md` plus the bounded context assembled from `journal.jsonl` are what the next prompt sees; no context term grows with round count.
+## Comparable target and feature research
 
-## Round Actions
+The prompt exposes only locally available named feature sets and supported targets. The harness
+derives target horizons, applies the longest admitted horizon's purge, and freezes a common
+evaluation population before any run. The common BMC payout target, benchmark content, split,
+evaluation rows/eras, dataset identities, and holdout partition cannot change inside the experiment.
 
-- **`train`** — propose one parent config, path/value changes, and up to three seeds.
-- **`finish`** — recommend an eligible scored recipe, or `null` if none merits recommendation.
+Predictions must cover the frozen population exactly before they can rank. This prevents targets
+with different label availability from silently using different last-200-era windows. Native target
+scores are diagnostic; the common primary score ranks recipes.
 
-The harness never edits the proposal. Unknown or frozen evaluator fields are rejected, never
-clamped. Ranking uses a frozen common BMC objective and payout target; native training-target
-scores are diagnostics. Legacy experiments that still emit `run` remain readable.
+Scoring rechecks dataset content and rebuilds the common label-row population. Full datasets can
+therefore add substantial verification I/O and memory cost; the round budget is not a time or
+memory limit.
 
-## High-Risk Gotchas
+## Finish and closeout
 
-- The mutable research surface is config JSON, not Python source.
-- Python rejects changes outside the allowed paths in `context.allowed_change_paths`, and never clamps or repairs a proposal.
-- Codex CLI runs with a JSON output schema so successful responses contain `decision_form` and `round_markdown`.
-- Candidate configs must validate as `TrainingConfig`.
-- A rejected proposal or a duplicate config comes back to the model once as `context.last_error` for one in-round retry; the round is only recorded as failed (or skipped, for a duplicate) if the second proposal fails too. The round memo's `## Machine Result` block carries the first token as `retry: <token>`.
-- Planner backend selection is controlled by `ACTIVE_MODEL_SOURCE=codex-exec|droid-exec`.
-- `PROGRAM.md` must keep the `{{STRATEGY}}` and `{{CONTEXT_JSON}}` placeholders exactly once each, and a brief must contain neither; the run refuses to start otherwise.
-- `decision_form.seeds` (optional, 1 to 3 integers) trains the same child recipe once per seed inside one round; the seed is written to the experiment's `agentic_research_seed_path`, which must be an allowed change path.
-- `research run` still relies on the normal training/scoring stack, so broken configs or missing datasets fail the same way they would in manual workflows.
-- Boundary violations (disallowed change path, out-of-cap value, target/horizon mismatch, invalid `TrainingConfig`, non-`run` action, cross-experiment stale-run reuse) fail the round and count toward the five-consecutive-failure bail; a duplicate-by-hash is a soft skip that does not count.
+The agent may finish early with an eligible scored config or `null`. At budget exhaustion it gets
+one finish-only decision, which cannot train or consume another slot. The recommendation is stored
+separately from the deterministic champion; null is never replaced with the champion.
 
-## Read Next
+Run closeout separately after agent finish or budget exhaustion:
 
-- [Experiments](experiments.md)
-- [Hyperparameter Optimization](optimization.md)
-- [Runtime Artifacts & Paths](../reference/runtime-artifacts.md)
+```bash
+uv run numereng research closeout --experiment-id <id> --format json
+```
+
+Closeout refuses an active run. A recommended recipe opens the frozen holdout once and seals it. A
+no-candidate outcome produces a report without opening holdout.
+
+## Inspect
+
+```bash
+uv run numereng research status --experiment-id <id> --format json
+uv run numereng experiment report --id <id>
+```
+
+Status exposes budget, consumed and remaining slots, terminal reason, mechanical champion, and
+agent recommendation. Durable evidence lives in `state.json`, append-only `journal.jsonl`, and
+`rounds/rNNN.md` beneath the experiment's `agentic_research/` directory.
+
+Historical experiments remain readable. Start a new experiment for the program workflow when an
+existing experiment already has execution evidence or a frozen holdout. Adoption cannot establish
+that older scores used the same evaluation population, and it must not reset a holdout seal.

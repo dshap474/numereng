@@ -6,7 +6,7 @@ USAGE:
 
 from __future__ import annotations
 
-from numereng.features.training._pipeline import _coerce_int
+from numereng.features.training._pipeline import _resolve_effective_cv_config
 from numereng.features.training.cv import era_cv_splits
 from numereng.features.training.strategies.core.dispatch import resolve_training_engine
 
@@ -14,9 +14,8 @@ from numereng.features.training.strategies.core.dispatch import resolve_training
 def test_required_embargo_widens_20d_dispatch_gap_in_real_splits() -> None:
     plan = resolve_training_engine(training_config={}, data_config={"target_col": "target_cyrusd_20"})
     assert plan.cv_config["embargo"] == 8
-    cv_config = dict(plan.cv_config)
     required = 16
-    cv_config["embargo"] = max(_coerce_int(cv_config.get("embargo"), default=0), required)
+    cv_config = _resolve_effective_cv_config(engine_plan=plan, data_embargo_eras=required)
     assert cv_config["embargo"] == 16
 
     eras = [f"{index:04d}" for index in range(1, 400)]

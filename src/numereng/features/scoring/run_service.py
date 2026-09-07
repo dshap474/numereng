@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -22,6 +23,7 @@ from numereng.features.training.errors import TrainingConfigError, TrainingError
 from numereng.features.training.models import ScoreRunResult
 from numereng.features.training.repo import (
     DEFAULT_DATASETS_DIR,
+    resolve_data_version_root,
     resolve_metrics_path,
     resolve_run_manifest_path,
     resolve_score_provenance_path,
@@ -90,6 +92,7 @@ def score_run(
         stage=stage,
         era_filter=era_filter,
     )
+    _assert_frozen_benchmark_identity(store_root=root, run_manifest=run_manifest, request=request)
 
     log_info(
         run_log_path,
@@ -215,6 +218,11 @@ def score_run_eras(
         missing_code="training_score_run_manifest_not_found",
         invalid_code="training_score_run_manifest_invalid",
     )
+    experiment_id = run_manifest.get("experiment_id")
+    if isinstance(experiment_id, str):
+        evaluation = holdout.resolve_evaluation_identity(store_root=root, experiment_id=experiment_id)
+        if evaluation is not None:
+            era_filter = _common_evaluation_filter(evaluation, eras_override=era_filter.eras)
     resolved = _load_required_json_mapping(
         run_dir / "resolved.json",
         missing_code="training_score_run_resolved_not_found",
@@ -228,6 +236,7 @@ def score_run_eras(
         stage=stage,
         era_filter=era_filter,
     )
+    _assert_frozen_benchmark_identity(store_root=root, run_manifest=run_manifest, request=request)
     scoring_result = run_scoring(request=request, client=client or create_training_data_client())
     return _metrics_payload_from_summaries(scoring_result.summaries)
 
@@ -295,10 +304,103 @@ def _resolve_loop_visible_era_filter(*, store_root: Path, run_manifest: dict[str
     experiment_id = run_manifest.get("experiment_id")
     if not isinstance(experiment_id, str) or not experiment_id.strip():
         return None
+    evaluation = holdout.resolve_evaluation_identity(store_root=store_root, experiment_id=experiment_id)
+    if evaluation is not None:
+        spec = holdout.resolve_active_spec(store_root=store_root, experiment_id=experiment_id)
+        if spec is not None and spec.is_frozen:
+            search_eras = evaluation.get("search_eras")
+            excluded = set(spec.holdout_eras or ()) | set(spec.gap_eras or ())
+            if not isinstance(search_eras, list) or set(search_eras) & excluded:
+                raise TrainingError("training_score_evaluation_holdout_overlap")
+        return _common_evaluation_filter(evaluation)
     spec = holdout.resolve_active_spec(store_root=store_root, experiment_id=experiment_id)
-    if spec is None or not spec.is_frozen:
-        return None
-    return holdout.exclusion_filter(spec)
+    return holdout.exclusion_filter(spec) if spec is not None and spec.is_frozen else None
+
+
+def _common_evaluation_filter(
+    evaluation: dict[str, object], *, eras_override: frozenset[str] | None = None
+) -> EraFilter:
+    """Rebuild and verify the frozen common row population from bounded label columns."""
+    data_version = str(evaluation.get("data_version") or "")
+    dataset_variant = str(evaluation.get("dataset_variant") or "non_downsampled")
+    filenames = evaluation.get("dataset_files")
+    targets = evaluation.get("admitted_targets")
+    search_eras = evaluation.get("search_eras")
+    fingerprints = evaluation.get("dataset_fingerprints")
+    era_col = str(evaluation.get("era_col") or "era")
+    id_col = str(evaluation.get("id_col") or "id")
+    if (
+        not isinstance(filenames, list)
+        or not isinstance(targets, list)
+        or not isinstance(search_eras, list)
+        or not search_eras
+    ):
+        raise TrainingError("training_score_evaluation_identity_invalid")
+    version_root = resolve_data_version_root(
+        data_root=DEFAULT_DATASETS_DIR, data_version=data_version, dataset_variant=dataset_variant
+    )
+    frames: list[pd.DataFrame] = []
+    for filename in filenames:
+        path = version_root / str(filename)
+        expected = fingerprints.get(str(filename)) if isinstance(fingerprints, dict) else None
+        if not path.is_file() or not isinstance(expected, str) or _file_sha256(path) != expected:
+            raise TrainingError(f"training_score_evaluation_dataset_identity_mismatch:{filename}")
+        frames.append(pd.read_parquet(path, columns=[era_col, id_col, *[str(target) for target in targets]]))
+    common = pd.concat(frames, ignore_index=True).dropna(subset=[str(target) for target in targets])
+    population_eras = evaluation.get("population_eras")
+    if not isinstance(population_eras, list):
+        raise TrainingError("training_score_evaluation_identity_invalid")
+    common = common[common[era_col].astype(str).isin([str(era) for era in population_eras])]
+    all_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
+    actual_fingerprint = holdout.population_fingerprint(all_keys)
+    if actual_fingerprint != evaluation.get("population_fingerprint"):
+        raise TrainingError(
+            "training_score_evaluation_population_identity_mismatch:"
+            f"expected={evaluation.get('population_fingerprint')}:actual={actual_fingerprint}:rows={len(all_keys)}"
+        )
+    eras = eras_override or frozenset(str(era) for era in search_eras)
+    common = common[common[era_col].astype(str).isin(eras)]
+    row_keys = frozenset(holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col))
+    scored_population_fingerprint = holdout.population_fingerprint(row_keys)
+    return EraFilter(
+        mode="restrict",
+        eras=eras,
+        row_keys=row_keys,
+        id_col=id_col,
+        population_fingerprint=scored_population_fingerprint,
+    )
+
+
+def _assert_frozen_benchmark_identity(
+    *, store_root: Path, run_manifest: dict[str, object], request: PostTrainingScoringRequest
+) -> None:
+    experiment_id = run_manifest.get("experiment_id")
+    if not isinstance(experiment_id, str):
+        return
+    evaluation = holdout.resolve_evaluation_identity(store_root=store_root, experiment_id=experiment_id)
+    benchmark = evaluation.get("benchmark") if isinstance(evaluation, dict) else None
+    if not isinstance(benchmark, dict):
+        return
+    expected = benchmark.get("predictions_sha256")
+    if (
+        not request.benchmark_source.predictions_path.is_file()
+        or _file_sha256(request.benchmark_source.predictions_path) != expected
+    ):
+        raise TrainingError("training_score_benchmark_identity_mismatch")
+    expected_metadata = benchmark.get("metadata_sha256")
+    metadata_path = request.benchmark_source.metadata_path
+    if expected_metadata is not None and (
+        metadata_path is None or not metadata_path.is_file() or _file_sha256(metadata_path) != expected_metadata
+    ):
+        raise TrainingError("training_score_benchmark_metadata_identity_mismatch")
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _ensure_safe_run_id(run_id: str) -> str:

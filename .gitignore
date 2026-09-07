@@ -11,9 +11,7 @@ CLAUDE.local.md
 src/numereng/features/models/custom_models/*
 !src/numereng/features/models/custom_models/template_model.py
 src/numereng/agentic_research/programs/*
-!src/numereng/agentic_research/programs/PROGRAM.md
-!src/numereng/agentic_research/programs/STRATEGY.md
-# Historical tracked copies remain for legacy experiments; new runs use experiment-local PROGRAM.md.
+# Retired global prompt directory; new runs use experiment-local PROGRAM.md.
 
 
 # Data directories (downloaded and generated files)

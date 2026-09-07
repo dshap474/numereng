@@ -37,6 +37,9 @@ def _print_research_status_table(payload: api.ResearchStatusResponse) -> None:
     print(f"champion_config: {champion.get('config') or 'none'}")
     print(f"champion_run_id: {champion.get('run_id') or 'none'}")
     print(f"champion_metric: {metric:.6f}" if isinstance(metric, float) else "champion_metric: none")
+    recommendation = payload.recommendation or {}
+    print(f"recommendation_config: {recommendation.get('config') or 'none'}")
+    print(f"recommendation_unavailable: {str(bool(recommendation.get('unavailable'))).lower()}")
     print(f"agentic_research_dir: {payload.agentic_research_dir}")
     print(f"closeout_memo: {payload.closeout_memo}")
 
@@ -51,6 +54,9 @@ def _print_research_run_table(payload: api.ResearchRunResponse) -> None:
         print(f"budget_rounds: {payload.budget_rounds}")
         print(f"consumed_rounds: {payload.consumed_rounds}")
         print(f"remaining_rounds: {payload.remaining_rounds}")
+    recommendation = payload.recommendation or {}
+    print(f"recommendation_config: {recommendation.get('config') or 'none'}")
+    print(f"recommendation_unavailable: {str(bool(recommendation.get('unavailable'))).lower()}")
     for item in payload.rounds:
         metric = "n/a" if item.metric_value is None else f"{item.metric_value:.6f}"
         print(f"{item.round_label} | {item.action} | run_id={item.run_id or 'none'} | metric={metric}")

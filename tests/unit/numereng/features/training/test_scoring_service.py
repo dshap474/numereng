@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
 import numereng.features.scoring.service as scoring_service_module
+from numereng.features.holdout import EraFilter
 from numereng.features.scoring.artifacts import refreshed_canonical_stages, resolve_selected_stage_file_keys
 from numereng.features.scoring.models import BenchmarkSource, PostTrainingScoringRequest, ScoringArtifactBundle
 
@@ -159,3 +161,29 @@ def test_stage_limited_core_and_full_report_chart_series_refresh() -> None:
         "post_training_full",
         available_stage_frames=stage_frames,
     ) == ["run_metric_series", "post_training_core", "post_training_full"]
+
+
+def test_common_population_validation_rejects_missing_or_duplicate_prediction_rows(tmp_path: Path) -> None:
+    predictions = tmp_path / "predictions.parquet"
+    pd.DataFrame({"era": ["0001"], "id": ["a"], "prediction": [0.1]}).to_parquet(predictions)
+    expected = frozenset({"0001\0a", "0001\0b"})
+    request = replace(
+        _request(stage="post_training_core"),
+        predictions_path=predictions,
+        era_filter=EraFilter(mode="restrict", eras=frozenset({"0001"}), row_keys=expected),
+    )
+
+    with pytest.raises(
+        scoring_service_module.TrainingError, match="scoring_common_population_mismatch:expected=2:actual=1"
+    ):
+        scoring_service_module._validate_requested_population(request)
+
+    pd.DataFrame({"era": ["0001", "0001"], "id": ["a", "a"], "prediction": [0.1, 0.2]}).to_parquet(predictions)
+    duplicate_request = replace(
+        request,
+        era_filter=EraFilter(mode="restrict", eras=frozenset({"0001"}), row_keys=frozenset({"0001\0a"})),
+    )
+    with pytest.raises(
+        scoring_service_module.TrainingError, match="scoring_common_population_mismatch:expected=1:actual=1"
+    ):
+        scoring_service_module._validate_requested_population(duplicate_request)

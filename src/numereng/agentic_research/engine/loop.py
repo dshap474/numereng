@@ -30,9 +30,11 @@ from numereng.agentic_research.engine.types import (
     AgenticResearchValidationError,
 )
 from numereng.config.training import load_training_config_json
+from numereng.features import holdout
 from numereng.features.experiments import (
     ExperimentRecord,
     ExperimentReport,
+    ExperimentTrainResult,
     freeze_experiment_holdout,
     get_experiment,
     merge_experiment_metadata,
@@ -74,7 +76,7 @@ def _save(experiment: ExperimentRecord, state: dict[str, object]) -> None:
 
 
 def _is_terminal_stop(state: dict[str, object]) -> bool:
-    return ar_types.status_value(state.get("status")) == "stopped"
+    return ar_types.status_value(state.get("status")) != "running"
 
 
 def _budget_fields(experiment: ExperimentRecord, state: dict[str, object]) -> tuple[int | None, int | None, int | None]:
@@ -143,26 +145,17 @@ def _prevalidate_seed_configs(experiment: ExperimentRecord) -> None:
     session after five failures; loading through the contract here names it up front.
     """
     config_dir = memory.configs_dir(experiment)
-    configs = sorted(config_dir.glob("*.json"))
-    for path in boundary.seed_config_paths(config_dir) or configs[:1]:
+    pinned = boundary.pinned_baseline_path(experiment) if boundary.is_program_workflow(experiment) else None
+    configs = (
+        [pinned]
+        if pinned is not None
+        else boundary.seed_config_paths(config_dir) or sorted(config_dir.glob("*.json"))[:1]
+    )
+    for path in configs:
         try:
             load_training_config_json(path)
         except Exception as exc:
             raise AgenticResearchValidationError(f"agentic_research_seed_config_invalid:{path.name}:{exc}") from exc
-
-
-def _prevalidate_prompt_placeholders(experiment: ExperimentRecord) -> None:
-    """Fail fast if the round prompt would not compose: PROGRAM.md must carry each placeholder
-    exactly once and the experiment brief neither, so composing stays two string replacements.
-    """
-    program_text = ar_types.PROGRAM_PATH.read_text(encoding="utf-8")
-    strategy = memory.strategy_path(experiment)
-    strategy_text = strategy.read_text(encoding="utf-8")
-    for placeholder in (ar_types.STRATEGY_PLACEHOLDER, ar_types.CONTEXT_PLACEHOLDER):
-        if program_text.count(placeholder) != 1 or placeholder in strategy_text:
-            raise AgenticResearchValidationError(
-                f"agentic_research_program_placeholder_invalid:{placeholder}:{strategy.name}"
-            )
 
 
 # --------------------------------------------------------------------------- #
@@ -176,7 +169,6 @@ class _Proposal:
 
     decision: ar_types.ResearchDecision
     memo: str
-    experiment_markdown: str | None
     llm_source: str | None = None
 
 
@@ -197,16 +189,12 @@ def _decide(
     if baseline:
         name = boundary.baseline_config(experiment, round_label).name
         learning = f"Baseline round (copy of seed `{name}`) before asking the LLM for mutations."
-        decision = ar_types.ResearchDecision("run", learning, "", None, name, (), None, name)
-        return _Proposal(decision, f"# {round_label} Research State\n\n{learning}\n", None)
+        decision = ar_types.ResearchDecision("train", learning, name, ())
+        return _Proposal(decision, f"# {round_label} Research State\n\n{learning}\n")
     artifact_dir = memory.rounds_dir(experiment)
     built = context.build_context(root=root, experiment=experiment, report=report, state=state)
-    if boundary.is_program_workflow(experiment):
-        prompt = llm.render_program_prompt(built, program_text=memory.read_program_text(experiment))
-        schema = llm.PROGRAM_RESPONSE_SCHEMA
-    else:
-        prompt = llm.render_prompt(built, strategy_text=memory.strategy_path(experiment).read_text(encoding="utf-8"))
-        schema = llm.LLM_RESPONSE_SCHEMA
+    prompt = llm.render_program_prompt(built, program_text=memory.read_program_text(experiment))
+    schema = llm.PROGRAM_RESPONSE_SCHEMA
     raw_response: str | None = None
     try:
         raw_response, model_source = _call_research_llm(
@@ -220,7 +208,7 @@ def _decide(
             artifact_dir=artifact_dir, round_label=round_label, prompt=prompt, error=str(exc), raw_response=raw_response
         )
         raise
-    return _Proposal(response.decision, response.round_markdown, response.experiment_markdown, model_source)
+    return _Proposal(response.decision, response.round_markdown, model_source)
 
 
 def _execute_round(
@@ -245,10 +233,33 @@ def _execute_round(
     baseline_path = memory.configs_dir(experiment) / str(decision.parent_config) if action == "baseline" else None
     outcomes: list[dict[str, object]] = []
     for seed in decision.seeds or (None,):
+        seed_key = "default" if seed is None else str(seed)
+        saved_outcome = _pending_seed_outcome(state, seed_key)
+        if saved_outcome is not None and (
+            saved_outcome.get("status") == "completed" or bool(saved_outcome.get("terminal_recovery"))
+        ):
+            restored = dict(saved_outcome)
+            restored["_journaled"] = bool(saved_outcome.get("journaled"))
+            config_name = ar_types.optional_str(restored.get("config"))
+            if config_name is not None:
+                restored["config_path"] = memory.configs_dir(experiment) / config_name
+            outcomes.append(restored)
+            continue
         started_at = time.monotonic()
-        state["_pending_run_id"] = None
+        state["_pending_run_id"] = (
+            ar_types.optional_str(saved_outcome.get("run_id")) if saved_outcome is not None else None
+        )
         config_path: Path | None = None
-        outcome: dict[str, object] = {"seed": seed, "changes": list(changes), "learning": decision.learning}
+        outcome: dict[str, object] = {
+            "seed": seed,
+            "changes": list(changes),
+            "learning": decision.reason,
+            "_pending_seed_key": seed_key,
+        }
+        if saved_outcome is not None:
+            for key in ("run_id", "config"):
+                if saved_outcome.get(key) is not None:
+                    outcome[key] = saved_outcome[key]
         try:
             config_path = baseline_path or boundary.materialize_config(
                 experiment=experiment, round_label=round_label, decision=decision, seed=seed
@@ -256,7 +267,10 @@ def _execute_round(
             outcome.update({"config": config_path.name, "config_path": config_path})
             if seed is None:
                 outcome["seed"] = _config_seed(config_path, seed_path=seed_path)
-            run_id, metric, fnc, corr = _train_and_score(root, experiment, state, round_label, config_path)
+            _persist_pending_seed_outcome(experiment, state, seed_key, outcome, status="prepared")
+            run_id, metric, fnc, corr = _train_and_score(
+                root, experiment, state, round_label, config_path, seed_key=seed_key
+            )
             outcome.update(
                 {
                     "status": "completed",
@@ -270,6 +284,13 @@ def _execute_round(
         except (KeyboardInterrupt, SystemExit):
             raise
         except Exception as exc:
+            failed_run_id = ar_types.optional_str(state.get("_pending_run_id"))
+            terminal_recovery = False
+            if failed_run_id is not None:
+                try:
+                    _assert_pending_run_resumable(root, failed_run_id, experiment_id=experiment.experiment_id)
+                except AgenticResearchValidationError:
+                    terminal_recovery = True
             outcome.update(
                 {
                     "status": "skipped" if isinstance(exc, AgenticResearchDuplicateCandidate) else "failed",
@@ -277,41 +298,69 @@ def _execute_round(
                     "run_id": ar_types.optional_str(state.get("_pending_run_id")),
                     "learning": f"Round skipped: {exc}",
                     "error": str(exc),
+                    "terminal_recovery": terminal_recovery,
                 }
             )
         outcome.update({"llm": proposal.llm_source, "at": ar_types.utc_now_iso()})
         outcome["wall_seconds"] = max(0.0, time.monotonic() - started_at)
+        _persist_pending_seed_outcome(experiment, state, seed_key, outcome)
         outcomes.append(outcome)
     return outcomes
 
 
 def _train_and_score(
-    root: Path, experiment: ExperimentRecord, state: dict[str, object], round_label: str, config_path: Path
+    root: Path,
+    experiment: ExperimentRecord,
+    state: dict[str, object],
+    round_label: str,
+    config_path: Path,
+    *,
+    seed_key: str,
 ) -> tuple[str, float | None, float | None, float | None]:
     """Train one config, materialize deferred scoring, and read back its metrics from the report/disk."""
     reused = False
     pending = state.get("pending_round")
-    pending_run_id = None
-    if isinstance(pending, dict):
-        pending_run_id = ar_types.optional_str(pending.get("run_id"))
+    saved = _pending_seed_outcome(state, seed_key)
+    pending_run_id = ar_types.optional_str(saved.get("run_id")) if saved is not None else None
     if pending_run_id:
-        _assert_pending_run_resumable(root, pending_run_id)
-    with bind_launch_metadata(source="feature.agentic_research.train", operation_type="run", job_type="run"):
-        try:
-            trained = train_experiment(store_root=root, experiment_id=experiment.experiment_id, config_path=config_path)
-        except TrainingError as exc:
-            trained = boundary.reuse_finished_run_on_hash_collision(
-                root=root, experiment=experiment, exc=exc, index_run=index_run
-            )
-            if trained is None:
-                raise
-            reused = True
+        _assert_pending_run_resumable(root, pending_run_id, experiment_id=experiment.experiment_id)
+        run_dir = root / "runs" / pending_run_id
+        trained = ExperimentTrainResult(
+            experiment_id=experiment.experiment_id,
+            run_id=pending_run_id,
+            predictions_path=run_dir / "artifacts" / "predictions" / "predictions.parquet",
+            results_path=run_dir / "results.json",
+        )
+        reused = True
+    else:
+        intended_run_id = boundary.intended_run_id(config_path)
+        state["_pending_run_id"] = intended_run_id
+        saved = _pending_seed_outcome(state, seed_key) or {}
+        saved.update({"run_id": intended_run_id, "config": config_path.name, "status": "launching"})
+        _persist_pending_seed_outcome(experiment, state, seed_key, saved)
+        with bind_launch_metadata(source="feature.agentic_research.train", operation_type="run", job_type="run"):
+            try:
+                trained = train_experiment(
+                    store_root=root, experiment_id=experiment.experiment_id, config_path=config_path
+                )
+            except TrainingError as exc:
+                trained = boundary.reuse_finished_run_on_hash_collision(
+                    root=root, experiment=experiment, exc=exc, index_run=index_run
+                )
+                if trained is None:
+                    if not (root / "runs" / intended_run_id).exists():
+                        state["_pending_run_id"] = None
+                        saved = _pending_seed_outcome(state, seed_key) or {}
+                        saved.pop("run_id", None)
+                        saved["status"] = "launch_failed"
+                        _persist_pending_seed_outcome(experiment, state, seed_key, saved)
+                    raise
+                reused = True
     state["_pending_run_id"] = trained.run_id
     if isinstance(pending, dict):
-        pending["run_id"] = trained.run_id
-        pending["config"] = config_path.name
-        state["pending_round"] = pending
-        _save(experiment, state)
+        saved = _pending_seed_outcome(state, seed_key) or {}
+        saved.update({"run_id": trained.run_id, "config": config_path.name, "status": "trained"})
+        _persist_pending_seed_outcome(experiment, state, seed_key, saved)
     boundary.record_round_config_in_run_plan(experiment=experiment, round_label=round_label, config_path=config_path)
     # Pin the frozen holdout from the first trained run's eras BEFORE any scoring, so the
     # holdout block is excluded from every metric the LLM loop sees. No-op when no holdout
@@ -354,9 +403,11 @@ def _advance_champion(
     return True
 
 
-def _assert_pending_run_resumable(root: Path, run_id: str) -> None:
+def _assert_pending_run_resumable(root: Path, run_id: str, *, experiment_id: str) -> None:
     run_dir = root / "runs" / run_id
-    manifest_path = run_dir / "run.json"
+    from numereng.features.training.repo import resolve_run_manifest_path
+
+    manifest_path = resolve_run_manifest_path(run_dir)
     if not manifest_path.is_file():
         raise AgenticResearchValidationError(f"agentic_research_unfinished_model_unsafe_to_resume:{run_id}")
     try:
@@ -365,6 +416,10 @@ def _assert_pending_run_resumable(root: Path, run_id: str) -> None:
         raise AgenticResearchValidationError(f"agentic_research_unfinished_model_unsafe_to_resume:{run_id}") from exc
     if not isinstance(payload, dict) or payload.get("status") != "FINISHED":
         raise AgenticResearchValidationError(f"agentic_research_unfinished_model_unsafe_to_resume:{run_id}")
+    if payload.get("experiment_id") != experiment_id:
+        raise AgenticResearchValidationError(
+            f"agentic_research_pending_run_wrong_experiment:{run_id}:{payload.get('experiment_id')}"
+        )
 
 
 def _config_seed(config_path: Path, *, seed_path: str | None = None) -> int | None:
@@ -390,7 +445,6 @@ def _finalize_round(
     decision: ar_types.ResearchDecision,
     outcomes: list[dict[str, object]],
     memo: str | None,
-    experiment_markdown: str | None,
     retry_token: str | None,
 ) -> ar_types.ResearchRoundResult:
     """The one journal write site, memo write, and state update: one decision is one round.
@@ -400,8 +454,14 @@ def _finalize_round(
     the state, and the result speak for.
     """
     entries = [_entry_from_outcome(o, round_number, round_label, action, decision) for o in outcomes]
-    for entry in entries:
-        memory.append_journal(experiment, entry)
+    for outcome, entry in zip(outcomes, entries, strict=True):
+        if not outcome.get("_journaled"):
+            memory.append_journal(experiment, entry)
+            seed_key = ar_types.optional_str(outcome.get("_pending_seed_key"))
+            if seed_key is not None:
+                stored = _pending_seed_outcome(state, seed_key) or {}
+                stored["journaled"] = True
+                _persist_pending_seed_outcome(experiment, state, seed_key, stored)
     completed = [index for index, outcome in enumerate(outcomes) if outcome["status"] == "completed"]
     skipped = any(outcome["status"] == "skipped" for outcome in outcomes)
     round_status = "completed" if completed else "skipped" if skipped else "failed"
@@ -417,30 +477,40 @@ def _finalize_round(
             for o in outcomes
         )
     memory.write_round_markdown(experiment, primary_entry, memo=memo, extra_lines=extra_lines or None)
-    memory.write_experiment_markdown(experiment, experiment_markdown)
     if memo and memo.strip() and "## Machine Result" not in memo.split("\n", 1)[0]:
         state["last_valid_memo_round"] = round_label
-    _clear_pending(state)
-    state.pop("pending_round", None)
+    recovery_pending = action != "finish" and any(
+        outcome.get("status") == "failed"
+        and ar_types.optional_str(outcome.get("run_id")) is not None
+        and not outcome.get("terminal_recovery")
+        for outcome in outcomes
+    )
+    if not recovery_pending:
+        _clear_pending(state)
+        state.pop("pending_round", None)
 
     run_id = ar_types.optional_str(primary.get("run_id"))
-    if action != "finish":
+    if not recovery_pending and action != "finish":
         state.update({"status": "running", "next_round_number": round_number + 1, "last_round_label": round_label})
-    else:
+    elif not recovery_pending:
         state.update({"next_round_number": round_number + 1, "last_round_label": round_label})
     state["updated_at"] = ar_types.utc_now_iso()
     if run_id is not None:
         state["last_run_id"] = run_id
-    if round_status == "failed":
+    if recovery_pending:
         _apply_failure(state, ar_types.optional_str(primary_entry.get("error")))
+        if state.get("last_checkpoint") != "consecutive_failures_bail":
+            state["status"] = "interrupted"
+            state["stop_reason"] = ar_types.STOP_REASON_INTERRUPTED
+            state["last_checkpoint"] = "recovery_pending"
+    elif round_status == "failed":
+        if not state.get("finish_resolved"):
+            _apply_failure(state, ar_types.optional_str(primary_entry.get("error")))
+        else:
+            state["last_error"] = ar_types.optional_str(primary_entry.get("error"))
     else:
-        fallback = str(primary.get("config") or "")
-        if not boundary.is_program_workflow(experiment):
-            believed, changed_round = _resolve_believed_best(
-                experiment, state, decision.believed_best, fallback, round_number
-            )
-            state.update({"believed_best": believed, "believed_best_changed_round": changed_round})
-        state["total_rounds_completed"] = ar_types.as_int(state.get("total_rounds_completed"), default=0) + 1
+        if action != "finish":
+            state["total_rounds_completed"] = ar_types.as_int(state.get("total_rounds_completed"), default=0) + 1
         state.update({"last_checkpoint": "round_completed", "last_error": None, "failed_rounds_counter": 0})
     _save(experiment, state)
     config_path = primary.get("config_path")
@@ -481,7 +551,7 @@ def _entry_from_outcome(
         "benchmark_corr": ar_types.optional_float(outcome.get("benchmark_corr")),
         "is_champion": bool(outcome.get("is_champion")),
         "learning": str(outcome.get("learning") or ""),
-        "next_hypothesis": decision.next_hypothesis,
+        "next_hypothesis": None,
         "changes": ar_types.as_list(outcome.get("changes")),
         "wall_seconds": round(wall_seconds, 1) if wall_seconds is not None else None,
         "llm": ar_types.optional_str(outcome.get("llm")),
@@ -503,61 +573,65 @@ def _metric_sort_key(outcome: dict[str, object]) -> float:
     return metric if metric is not None else float("-inf")
 
 
-def _resolve_believed_best(
-    experiment: ExperimentRecord,
-    state: dict[str, object],
-    declared: str | None,
-    fallback_config: str,
-    round_number: int,
-) -> tuple[dict[str, object], int | None]:
-    """Persist the model-declared trusted recipe, enriched with its seed-trio stats.
-
-    Falls back to the champion config, then this round's config, so the field is always populated.
-    The change-round counter feeds the plateau signal; belief stays the model's to declare.
-    """
-    champion = state.get("champion")
-    champion_config = champion.get("config") if isinstance(champion, dict) else None
-    config_name = declared or (champion_config if isinstance(champion_config, str) else None) or fallback_config
-    configs = aggregate.load_config_cache(memory.configs_dir(experiment))
-    seed_path = boundary.seed_change_path(experiment)
-    groups = aggregate.aggregate_recipes(memory.journal_all(experiment), configs=configs, seed_path=seed_path)
-    group = aggregate.group_for_config(groups, config_name, configs, seed_path=seed_path)
-    record: dict[str, object] = {
-        "config": config_name,
-        "recipe_key": group.recipe_key if group else None,
-        "trio_mean": group.trio_mean if group else None,
-        "trio_fnc": group.trio_fnc_mean if group else None,
-        "seed_count": group.count if group else None,
-        "run_ids": list(group.run_ids) if group else [],
-        "declared_round": round_number,
-    }
-    prior = state.get("believed_best")
-    prior_config = prior.get("config") if isinstance(prior, dict) else None
-    if config_name != prior_config:
-        return record, round_number
-    return record, ar_types.as_int(state.get("believed_best_changed_round"), default=round_number)
-
-
 def _reserve_round(
     experiment: ExperimentRecord,
     state: dict[str, object],
     round_number: int,
     round_label: str,
-    proposal: _Proposal,
+    *,
+    action: ar_types.ResearchAction,
 ) -> None:
     pending = state.get("pending_round")
     if isinstance(pending, dict) and ar_types.as_int(pending.get("round_number"), default=0) == round_number:
-        pending["proposal"] = _proposal_payload(proposal)
-        state["pending_round"] = pending
-        _save(experiment, state)
         return
+    if _budget_fields(experiment, state)[2] == 0:
+        raise AgenticResearchValidationError("agentic_research_round_budget_exhausted")
     state["consumed_rounds"] = ar_types.as_int(state.get("consumed_rounds"), default=0) + 1
     state["pending_round"] = {
         "round_number": round_number,
         "round_label": round_label,
+        "action": action,
         "reserved_at": ar_types.utc_now_iso(),
-        "proposal": _proposal_payload(proposal),
+        "proposal": None,
+        "outcomes": {},
     }
+    _save(experiment, state)
+
+
+def _store_pending_proposal(experiment: ExperimentRecord, state: dict[str, object], proposal: _Proposal) -> None:
+    pending = state.get("pending_round")
+    if not isinstance(pending, dict):
+        return
+    pending["proposal"] = _proposal_payload(proposal)
+    state["pending_round"] = pending
+    _save(experiment, state)
+
+
+def _pending_seed_outcome(state: dict[str, object], seed_key: str) -> dict[str, object] | None:
+    pending = state.get("pending_round")
+    outcomes = pending.get("outcomes") if isinstance(pending, dict) else None
+    value = outcomes.get(seed_key) if isinstance(outcomes, dict) else None
+    return dict(value) if isinstance(value, dict) else None
+
+
+def _persist_pending_seed_outcome(
+    experiment: ExperimentRecord,
+    state: dict[str, object],
+    seed_key: str,
+    outcome: dict[str, object],
+    *,
+    status: str | None = None,
+) -> None:
+    pending = state.get("pending_round")
+    if not isinstance(pending, dict):
+        return
+    outcomes = dict(pending.get("outcomes")) if isinstance(pending.get("outcomes"), dict) else {}
+    stored = {key: str(value) if isinstance(value, Path) else value for key, value in outcome.items()}
+    if status is not None:
+        stored["status"] = status
+    outcomes[seed_key] = stored
+    pending["outcomes"] = outcomes
+    state["pending_round"] = pending
     _save(experiment, state)
 
 
@@ -565,14 +639,13 @@ def _proposal_payload(proposal: _Proposal) -> dict[str, object]:
     decision = proposal.decision
     return {
         "action": decision.action,
-        "reason": decision.reason or decision.learning,
+        "reason": decision.reason,
         "memo": proposal.memo,
         "parent_config": decision.parent_config,
         "changes": _changes_payload(decision),
         "seeds": list(decision.seeds),
         "candidate_config": decision.candidate_config,
         "llm_source": proposal.llm_source,
-        "experiment_markdown": proposal.experiment_markdown,
     }
 
 
@@ -584,7 +657,7 @@ def _pending_proposal(state: dict[str, object]) -> _Proposal | None:
     if not isinstance(payload, dict):
         return None
     action = payload.get("action")
-    if action not in {"run", "train", "finish"}:
+    if action not in {"train", "finish"}:
         return None
     changes = tuple(
         ar_types.ResearchChange(str(item.get("path")), item.get("value"))
@@ -594,12 +667,8 @@ def _pending_proposal(state: dict[str, object]) -> _Proposal | None:
     reason = str(payload.get("reason") or "")
     decision = ar_types.ResearchDecision(
         action=action,  # type: ignore[arg-type]
-        learning=reason,
-        belief_update=reason,
-        next_hypothesis=None,
         parent_config=ar_types.optional_str(payload.get("parent_config")),
         changes=changes,
-        stop_reason=None,
         seeds=tuple(int(seed) for seed in ar_types.as_list(payload.get("seeds")) if isinstance(seed, int)),
         reason=reason,
         memo=str(payload.get("memo") or ""),
@@ -608,7 +677,6 @@ def _pending_proposal(state: dict[str, object]) -> _Proposal | None:
     return _Proposal(
         decision,
         str(payload.get("memo") or ""),
-        ar_types.optional_str(payload.get("experiment_markdown")),
         ar_types.optional_str(payload.get("llm_source")),
     )
 
@@ -618,6 +686,8 @@ def _finish_outcomes(
     state: dict[str, object],
     decision: ar_types.ResearchDecision,
     proposal: _Proposal,
+    *,
+    finish_only: bool,
 ) -> list[dict[str, object]]:
     candidate = decision.candidate_config
     if candidate is not None:
@@ -627,22 +697,14 @@ def _finish_outcomes(
         state["recommendation"] = {"config": None, "unavailable": True}
     state["finish_resolved"] = True
     state["status"] = "stopped"
-    state["stop_reason"] = (
-        ar_types.STOP_REASON_BUDGET_EXHAUSTED
-        if _budget_fields(experiment, state)[2] == 0
-        and decision.action == "finish"
-        and ar_types.as_int(state.get("consumed_rounds"), default=0)
-        >= ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
-        > 0
-        else ar_types.STOP_REASON_AGENT_FINISHED
-    )
+    state["stop_reason"] = ar_types.STOP_REASON_BUDGET_EXHAUSTED if finish_only else ar_types.STOP_REASON_AGENT_FINISHED
     state["last_checkpoint"] = "agent_finished"
     return [
         {
             "status": "completed",
             "config": candidate,
             "changes": [],
-            "learning": decision.reason or decision.learning,
+            "learning": decision.reason,
             "llm": proposal.llm_source,
             "at": ar_types.utc_now_iso(),
         }
@@ -680,18 +742,28 @@ def _run_one_round(*, root: Path, experiment_id: str, state: dict[str, object]) 
     round_label = memory.round_label(round_number)
     memory.rounds_dir(experiment).mkdir(parents=True, exist_ok=True)
     report = _safe_report(root=root, experiment_id=experiment_id)
-    program = boundary.is_program_workflow(experiment)
-    baseline = not context.has_scored_primary_row(report)
-    finish_only = program and not baseline and _budget_fields(experiment, state)[2] == 0
+    pending = state.get("pending_round")
+    pending_action = pending.get("action") if isinstance(pending, dict) else None
+    baseline = pending_action == "baseline" or (
+        pending_action is None and ar_types.as_int(state.get("consumed_rounds"), default=0) == 0
+    )
+    finish_only = pending_action is None and _budget_fields(experiment, state)[2] == 0
     # Fixed before the try so a terminal failure is journaled under the round's real action.
     action: ar_types.ResearchAction = "baseline" if baseline else "run"
     proposal: _Proposal | None = None
     memo: str | None = None
-    experiment_markdown: str | None = None
     retry_token: str | None = None
     decision: ar_types.ResearchDecision
     try:
-        pending_proposal = _pending_proposal(state) if program else None
+        if not finish_only:
+            _reserve_round(
+                experiment,
+                state,
+                round_number,
+                round_label,
+                action="baseline" if baseline else "train",
+            )
+        pending_proposal = _pending_proposal(state)
         for attempt in (1, 2):
             try:
                 if pending_proposal is not None:
@@ -706,17 +778,29 @@ def _run_one_round(*, root: Path, experiment_id: str, state: dict[str, object]) 
                 retry_token = f"llm_response_invalid:{exc}"
                 state["last_error"] = retry_token
                 continue
-            decision, memo, experiment_markdown = proposal.decision, proposal.memo, proposal.experiment_markdown
-            if program and decision.action == "finish":
+            decision, memo = proposal.decision, proposal.memo
+            if not finish_only:
+                _store_pending_proposal(experiment, state, proposal)
+            if decision.action == "finish":
                 if finish_only or not baseline:
-                    action = "finish"
-                    outcomes = _finish_outcomes(experiment, state, decision, proposal)
-                    break
-            if program:
-                action = "baseline" if baseline else "train"
-                _reserve_round(experiment, state, round_number, round_label, proposal)
+                    try:
+                        action = "finish"
+                        outcomes = _finish_outcomes(experiment, state, decision, proposal, finish_only=finish_only)
+                        break
+                    except AgenticResearchValidationError as exc:
+                        if attempt == 2:
+                            raise
+                        retry_token = f"finish_response_invalid:{exc}"
+                        state["last_error"] = retry_token
+                        pending_proposal = None
+                        continue
+            action = "baseline" if baseline else "train"
             if finish_only and decision.action != "finish":
-                raise AgenticResearchValidationError("agentic_research_finish_only_required")
+                if attempt == 2:
+                    raise AgenticResearchValidationError("agentic_research_finish_only_required")
+                retry_token = "agentic_research_finish_only_required"
+                state["last_error"] = retry_token
+                continue
             outcomes = _execute_round(root, experiment, state, round_number, round_label, action, proposal)
             if baseline or attempt == 2 or not all(outcome.get("rejected") for outcome in outcomes):
                 break
@@ -730,10 +814,17 @@ def _run_one_round(*, root: Path, experiment_id: str, state: dict[str, object]) 
         parent = proposal.decision.parent_config if proposal is not None else None
         changes = _changes_payload(proposal.decision) if proposal is not None else []
         failed_action = proposal.decision.action if proposal is not None else "run"
-        if failed_action not in {"run", "train", "finish"}:
-            failed_action = "run"
-        decision = ar_types.ResearchDecision(failed_action, message, "", None, parent, (), None)  # type: ignore[arg-type]
-        memo, experiment_markdown = None, None
+        if failed_action not in {"train", "finish"}:
+            failed_action = "train"
+        if finish_only:
+            action = "finish"
+            failed_action = "finish"
+            state["recommendation"] = {"config": None, "unavailable": True, "reason": message}
+            state["finish_resolved"] = True
+            state["status"] = "stopped"
+            state["stop_reason"] = ar_types.STOP_REASON_BUDGET_EXHAUSTED
+        decision = ar_types.ResearchDecision(failed_action, message, parent, ())  # type: ignore[arg-type]
+        memo = None
         outcomes = [
             {
                 "status": "skipped" if isinstance(exc, AgenticResearchDuplicateCandidate) else "failed",
@@ -753,7 +844,6 @@ def _run_one_round(*, root: Path, experiment_id: str, state: dict[str, object]) 
         decision,
         outcomes,
         memo,
-        experiment_markdown,
         retry_token,
     )
 
@@ -799,29 +889,49 @@ def run_research(
     experiment = get_experiment(store_root=root, experiment_id=experiment_id)
     if experiment.status == "archived":
         raise AgenticResearchValidationError("agentic_research_experiment_archived")
+    previous_state = memory.load_state(memory.state_path(experiment))
+    if previous_state and previous_state.get("stop_reason") == ar_types.STOP_REASON_AGENT_FINISHED:
+        raise AgenticResearchValidationError("agentic_research_already_finished")
+    prior_budget = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
     experiment = _prepare_program_startup(root=root, experiment=experiment, config=config, budget_rounds=budget_rounds)
     program = boundary.is_program_workflow(experiment)
     boundary.assert_scoring_paths_frozen(experiment)
     boundary.program_allowed_paths(experiment)  # fail a misconfigured allowlist at round 0, not mid-round
     _prevalidate_seed_configs(experiment)
-    if program:
-        memory.read_program_text(experiment)
-    else:
-        _prevalidate_prompt_placeholders(experiment)
+    if not program:
+        raise AgenticResearchValidationError("agentic_research_legacy_continuation_requires_program_config_identity")
+    memory.read_program_text(experiment)
     memory.agentic_dir(experiment).mkdir(parents=True, exist_ok=True)
+    llm.assert_proposal_only_transport()
     state = memory.load_state(memory.state_path(experiment)) or memory.initial_state(experiment)
     stop_reason = ar_types.optional_str(state.get("stop_reason"))
-    if program and stop_reason == ar_types.STOP_REASON_AGENT_FINISHED:
+    if stop_reason == ar_types.STOP_REASON_AGENT_FINISHED:
         raise AgenticResearchValidationError("agentic_research_already_finished")
-    if program and stop_reason == ar_types.STOP_REASON_BUDGET_EXHAUSTED and bool(state.get("finish_resolved")):
+    if stop_reason == ar_types.STOP_REASON_BUDGET_EXHAUSTED:
         remaining = _budget_fields(experiment, state)[2]
-        if remaining == 0:
+        if remaining == 0 and bool(state.get("finish_resolved")):
             return _run_result(experiment=experiment, state=state, rounds=[], interrupted=False)
-    if not program or stop_reason not in _TERMINAL_FINISH_REASONS:
+        if remaining == 0:
+            state.update({"status": "running", "last_checkpoint": "finish_only_pending"})
+            _save(experiment, state)
+        elif budget_rounds is not None and budget_rounds > prior_budget:
+            state.update(
+                {
+                    "status": "running",
+                    "stop_reason": None,
+                    "finish_resolved": False,
+                    "recommendation": None,
+                    "last_checkpoint": "budget_extended",
+                }
+            )
+            _save(experiment, state)
+        else:
+            raise AgenticResearchValidationError("agentic_research_budget_extension_requires_larger_budget")
+    if stop_reason not in _TERMINAL_FINISH_REASONS:
         state.update({"status": "running", "stop_reason": None})
         _save(experiment, state)
 
-    invocation_limit = _invocation_limit(experiment, state, max_rounds=max_rounds, program=program)
+    invocation_limit = _invocation_limit(experiment, state, max_rounds=max_rounds)
     rounds: list[ar_types.ResearchRoundResult] = []
     try:
         for _ in range(invocation_limit):
@@ -855,7 +965,7 @@ def run_research(
 
     if state.get("status") == "running":
         remaining = _budget_fields(experiment, state)[2]
-        stop = ar_types.STOP_REASON_BUDGET_EXHAUSTED if program and remaining == 0 else "max_rounds_reached"
+        stop = ar_types.STOP_REASON_BUDGET_EXHAUSTED if remaining == 0 else "max_rounds_reached"
         state.update({"status": "stopped", "stop_reason": stop, "last_checkpoint": "stopped"})
         state["updated_at"] = ar_types.utc_now_iso()
         _save(experiment, state)
@@ -867,14 +977,11 @@ def _invocation_limit(
     state: dict[str, object],
     *,
     max_rounds: int | None,
-    program: bool,
 ) -> int:
-    if not program:
-        return 1 if max_rounds is None else max_rounds
     remaining = _budget_fields(experiment, state)[2]
     if remaining is None:
         raise AgenticResearchValidationError("agentic_research_budget_rounds_missing")
-    work = remaining + (0 if state.get("finish_resolved") else 1)
+    work = remaining + int(isinstance(state.get("pending_round"), dict)) + (0 if state.get("finish_resolved") else 1)
     if max_rounds is None:
         return max(1, work)
     return max(1, min(max_rounds, work))
@@ -891,9 +998,9 @@ def _prepare_program_startup(
     existing_workflow = boundary.is_program_workflow(experiment)
     launching = config is not None or budget_rounds is not None or (program_file.is_file() and not existing_workflow)
     if not launching and not existing_workflow:
-        return experiment
+        raise AgenticResearchValidationError("agentic_research_legacy_continuation_requires_program_config_identity")
     if existing_workflow:
-        _compare_resume_identity(experiment, config=config, budget_rounds=budget_rounds)
+        _compare_resume_identity(experiment, config=config)
         if budget_rounds is not None:
             current = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
             if budget_rounds > current:
@@ -910,33 +1017,94 @@ def _prepare_program_startup(
         raise AgenticResearchValidationError("agentic_research_config_required")
     if budget_rounds is None or budget_rounds < 1:
         raise AgenticResearchValidationError("agentic_research_budget_rounds_invalid")
+    prior_holdout = holdout.spec_from_metadata(experiment.metadata.get(holdout.METADATA_KEY))
+    if (
+        experiment.runs
+        or memory.state_path(experiment).is_file()
+        or memory.journal_all(experiment)
+        or experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY) is not None
+        or prior_holdout is not None
+        and (prior_holdout.is_frozen or prior_holdout.sealed)
+    ):
+        raise AgenticResearchValidationError("agentic_research_legacy_evidence_requires_new_experiment")
     source = Path(config)
     copied = boundary.copy_baseline_config(experiment=experiment, source=source)
     payload = load_training_config_json(copied)
     catalog = boundary.resolve_research_catalog(payload)
     seed_path = catalog["seed_path"]
     evaluation = catalog["evaluation"]
+    if not isinstance(evaluation, dict):
+        raise AgenticResearchValidationError("agentic_research_evaluation_identity_missing")
+    holdout_metadata = experiment.metadata.get(holdout.METADATA_KEY)
+    holdout_spec = holdout.spec_from_metadata(holdout_metadata)
+    if holdout_spec is not None:
+        population_eras = tuple(str(era) for era in ar_types.as_list(evaluation.get("population_eras")))
+        frozen = holdout.build_spec(
+            era_order=population_eras,
+            holdout_n_eras=holdout_spec.holdout_n_eras,
+            era_gap=holdout_spec.era_gap,
+        )
+        excluded = set(frozen.holdout_eras or ()) | set(frozen.gap_eras or ())
+        search_eras = [era for era in population_eras if era not in excluded]
+        if not search_eras:
+            raise AgenticResearchValidationError("agentic_research_search_population_empty_after_holdout")
+        evaluation["search_eras"] = search_eras
+        evaluation["evaluation_eras"] = search_eras[-200:]
+        holdout_metadata = frozen.to_metadata()
+    else:
+        population_eras = [str(era) for era in ar_types.as_list(evaluation.get("population_eras"))]
+        evaluation["search_eras"] = population_eras
+        evaluation["evaluation_eras"] = population_eras[-200:]
     updates: dict[str, object] = {
         ar_types.WORKFLOW_VERSION_METADATA_KEY: ar_types.PROGRAM_WORKFLOW_VERSION,
         ar_types.BASELINE_CONFIG_METADATA_KEY: copied.name,
-        ar_types.BASELINE_SOURCE_METADATA_KEY: str(source.resolve()),
+        ar_types.BASELINE_SOURCE_METADATA_KEY: source.name,
+        ar_types.BASELINE_SHA_METADATA_KEY: boundary.config_sha256(payload),
         ar_types.PROGRAM_SHA_METADATA_KEY: hashlib.sha256(program_text.encode("utf-8")).hexdigest(),
         ar_types.BUDGET_ROUNDS_METADATA_KEY: budget_rounds,
         ar_types.SEED_PATH_METADATA_KEY: seed_path,
         ar_types.EVALUATION_METADATA_KEY: evaluation,
     }
+    if holdout_metadata is not None:
+        updates[holdout.METADATA_KEY] = holdout_metadata
     return merge_experiment_metadata(store_root=root, experiment_id=experiment.experiment_id, updates=updates)
 
 
-def _compare_resume_identity(
-    experiment: ExperimentRecord, *, config: str | Path | None, budget_rounds: int | None
-) -> None:
+def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path | None) -> None:
+    program_sha = hashlib.sha256(memory.read_program_text(experiment).encode("utf-8")).hexdigest()
+    expected_program_sha = experiment.metadata.get(ar_types.PROGRAM_SHA_METADATA_KEY)
+    if program_sha != expected_program_sha:
+        raise AgenticResearchValidationError("agentic_research_program_mismatch")
+    pinned = boundary.pinned_baseline_path(experiment)
+    if pinned is None:
+        raise AgenticResearchValidationError("agentic_research_baseline_identity_missing")
+    pinned_payload = load_training_config_json(pinned)
+    expected_sha = experiment.metadata.get(ar_types.BASELINE_SHA_METADATA_KEY)
+    actual_sha = boundary.config_sha256(pinned_payload)
+    if not isinstance(expected_sha, str) or actual_sha != expected_sha:
+        raise AgenticResearchValidationError("agentic_research_baseline_identity_mismatch")
     if config is not None:
-        expected = experiment.metadata.get(ar_types.BASELINE_CONFIG_METADATA_KEY)
-        source_name = Path(config).name
-        pinned = boundary.pinned_baseline_path(experiment)
-        if pinned is not None and pinned.name != source_name and expected != source_name:
-            raise AgenticResearchValidationError(f"agentic_research_baseline_mismatch:{expected}:{source_name}")
-    current_budget = ar_types.as_int(experiment.metadata.get(ar_types.BUDGET_ROUNDS_METADATA_KEY), default=0)
-    if budget_rounds is not None and budget_rounds < current_budget:
-        return
+        supplied = load_training_config_json(Path(config))
+        if boundary.config_sha256(supplied) != actual_sha:
+            raise AgenticResearchValidationError("agentic_research_baseline_mismatch")
+    catalog = boundary.resolve_research_catalog(pinned_payload)
+    current_evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    resolved_evaluation = catalog.get("evaluation")
+    if not isinstance(current_evaluation, dict) or not isinstance(resolved_evaluation, dict):
+        raise AgenticResearchValidationError("agentic_research_evaluation_identity_missing")
+    identity_keys = {
+        "population_fingerprint",
+        "dataset_fingerprints",
+        "benchmark",
+        "data_version",
+        "dataset_variant",
+        "dataset_scope",
+        "split_policy",
+        "scoring_targets",
+        "admitted_targets",
+        "target_horizons",
+        "feature_sets",
+        "feature_catalog_sha256",
+    }
+    if any(current_evaluation.get(key) != resolved_evaluation.get(key) for key in identity_keys):
+        raise AgenticResearchValidationError("agentic_research_evaluation_identity_mismatch")

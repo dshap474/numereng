@@ -216,12 +216,6 @@ def experiment_markdown_path(experiment: ExperimentRecord) -> Path:
     return experiment.manifest_path.parent / "EXPERIMENT.md"
 
 
-def strategy_path(experiment: ExperimentRecord) -> Path:
-    """Legacy brief path: experiment STRATEGY.md if present, else the tracked generic brief."""
-    experiment_strategy = agentic_dir(experiment) / ar_types.STRATEGY_FILENAME
-    return experiment_strategy if experiment_strategy.is_file() else ar_types.DEFAULT_STRATEGY_PATH
-
-
 def program_path(experiment: ExperimentRecord) -> Path:
     """Experiment-local user program; the sole required authoring document for the new workflow."""
     return agentic_dir(experiment) / ar_types.PROGRAM_FILENAME
@@ -248,7 +242,17 @@ def latest_valid_working_memo(experiment: ExperimentRecord, state: dict[str, obj
         text = _agent_memo_body(ar_types.read_text(path, limit=ar_types.MAX_CONTEXT_CHARS) or "")
         if text:
             return text
-    return latest_round_markdown(experiment)
+    directory = rounds_dir(experiment)
+    candidates = sorted(
+        (path for path in directory.glob("r*.md") if parse_round_label(path.stem) is not None),
+        key=lambda path: parse_round_label(path.stem) or 0,
+        reverse=True,
+    )
+    for path in candidates:
+        text = _agent_memo_body(ar_types.read_text(path, limit=ar_types.MAX_CONTEXT_CHARS) or "")
+        if text:
+            return text
+    return None
 
 
 def _agent_memo_body(text: str) -> str | None:
@@ -258,8 +262,13 @@ def _agent_memo_body(text: str) -> str | None:
     if head == text:
         head, _, _tail = text.partition("\n## Machine Result")
     body = head.strip()
-    if not body or body == f"# {body.lstrip('#').strip()}" and "\n" not in body:
-        return body or None
+    if not body:
+        return None
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    if len(lines) == 1 and lines[0].startswith("#"):
+        return None
+    if all(line.startswith("#") or line in {"Research state", "Research State"} for line in lines):
+        return None
     return body
 
 

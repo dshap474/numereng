@@ -151,14 +151,14 @@ def test_build_context_surfaces_recipe_leaderboard_and_believed_best(tmp_path: P
         tmp_path, configs=configs, journal=entries, state_extra=state_extra
     )
     ctx = context.build_context(root=store_root, experiment=experiment, report=None, state=state)
-    assert ctx["believed_best"] == {"config": "config_015.json", "trio_mean": 0.0014}
+    assert "believed_best" not in ctx
     leaderboard = ctx["recipe_leaderboard"]
     assert leaderboard and leaderboard[0]["seed_count"] == 3
     assert leaderboard[0]["trio_mean"] == (0.001483 + 0.001372 + 0.001340) / 3
     assert ctx["observed_seed_noise"] is not None
 
 
-def test_rounds_since_new_believed_best_counts_completed_rounds_after_change(tmp_path: Path) -> None:
+def test_legacy_believed_best_counter_is_not_live_context(tmp_path: Path) -> None:
     configs = {
         f"config_{n:03d}.json": _config(random_state=42, predictions_name=f"p{n}", max_depth=n) for n in (1, 2, 3, 4)
     }
@@ -173,7 +173,8 @@ def test_rounds_since_new_believed_best_counts_completed_rounds_after_change(tmp
         tmp_path, configs=configs, journal=journal, state_extra={"believed_best_changed_round": 2}
     )
     ctx = context.build_context(root=store_root, experiment=experiment, report=None, state=state)
-    assert ctx["rounds_since_new_believed_best"] == 1
+    assert "rounds_since_new_believed_best" not in ctx
+    assert len(ctx["recent_journal"]) == 4
 
 
 def test_coverage_is_cardinality_capped(tmp_path: Path) -> None:
@@ -195,7 +196,7 @@ def test_coverage_is_cardinality_capped(tmp_path: Path) -> None:
     assert ctx["coverage"]["data.feature_set"] == [] or isinstance(ctx["coverage"].get("data.target_col"), list)
 
 
-def test_caps_binding_flags_believed_best_at_cap_edge(tmp_path: Path) -> None:
+def test_explicit_caps_remain_visible_without_dead_believed_best_signal(tmp_path: Path) -> None:
     configs = {"config_001.json": _config(random_state=42, predictions_name="p", max_depth=9)}
     journal = [_entry("config_001.json", seed=42, metric=0.001, fnc=0.01, run_id="r1", round_n=1)]
     state_extra = {"believed_best": {"config": "config_001.json"}}
@@ -204,8 +205,8 @@ def test_caps_binding_flags_believed_best_at_cap_edge(tmp_path: Path) -> None:
     )
     experiment.metadata[ar_types.VALUE_CAPS_METADATA_KEY] = {"model.params.max_depth": [3, 9]}
     ctx = context.build_context(root=store_root, experiment=experiment, report=None, state=state)
-    binding = ctx["caps_binding"]
-    assert binding == [{"path": "model.params.max_depth", "value": 9, "edge": "max", "cap": [3.0, 9.0]}]
+    assert "caps_binding" not in ctx
+    assert ctx["value_caps"] == {"model.params.max_depth": [3.0, 9.0]}
 
 
 # ---------------------------------------------------------------------------

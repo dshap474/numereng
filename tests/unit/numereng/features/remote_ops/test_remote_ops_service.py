@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from numereng.features.remote_ops import service as remote_service
+from numereng.features.remote_ops import sync as remote_sync
 from numereng.features.remote_ops.sync import SyncExecutionResult
 from numereng.platform.remotes.contracts import SshRemoteTargetProfile
 
@@ -218,7 +219,7 @@ def test_sync_remote_experiment_only_syncs_authoring_files(
         ".numereng/experiments/exp-1/agentic_research/scale_full_v1.md",
     ]
     assert authoring_sync_calls == ["exp-1"]
-    assert sync_order == ["files", "manifest"]
+    assert sync_order == ["manifest", "files"]
     assert result.remote_experiment_dir.endswith(r".numereng\experiments\exp-1")
 
 
@@ -232,7 +233,14 @@ def test_sync_remote_program_workflow_skips_generated_experiment_md(
     (experiment_root / "run_scripts").mkdir(parents=True)
     (experiment_root / "agentic_research" / "rounds").mkdir(parents=True)
     (experiment_root / "experiment.json").write_text(
-        json.dumps({"metadata": {"agentic_research_workflow_version": 3}}),
+        json.dumps(
+            {
+                "metadata": {
+                    "agentic_research_workflow_version": 3,
+                    "agentic_research_baseline_config": "nn_config.json",
+                }
+            }
+        ),
         encoding="utf-8",
     )
     (experiment_root / "EXPERIMENT.md").write_text("# generated\n", encoding="utf-8")
@@ -248,6 +256,8 @@ def test_sync_remote_program_workflow_skips_generated_experiment_md(
     def fake_sync_entries_to_remote(**kwargs: object) -> SyncExecutionResult:
         entries = kwargs["entries"]
         captured["paths"] = [entry.remote_relpath for entry in entries]
+        captured["local_marker"] = kwargs["local_marker_path"]
+        captured["remote_marker"] = kwargs["remote_marker_path"]
         return SyncExecutionResult(
             target_id="pc",
             scope="experiment:exp-1",
@@ -280,9 +290,66 @@ def test_sync_remote_program_workflow_skips_generated_experiment_md(
     assert ".numereng/experiments/exp-1/agentic_research/state.json" not in paths
     assert ".numereng/experiments/exp-1/agentic_research/journal.jsonl" not in paths
     assert ".numereng/experiments/exp-1/agentic_research/rounds/r001.md" not in paths
+    assert captured["local_marker"].name.startswith("program_")
+    assert str(captured["remote_marker"]).endswith(".program")
+
+    # Apply the actual bundle with an old broad-scope marker present: its files must survive.
+    destination = tmp_path / "remote-root"
+    old_config = destination / ".numereng/experiments/exp-1/configs/old.json"
+    old_config.parent.mkdir(parents=True)
+    old_config.write_text("historical config")
+    old_marker = tmp_path / "markers" / "experiment__exp-1.json"
+    old_marker.parent.mkdir()
+    old_marker.write_text(json.dumps({"files": [str(old_config.relative_to(destination))]}))
+    current_marker = old_marker.with_name(captured["local_marker"].name)
+    archive, _manifest = remote_sync._build_archive(
+        entries=remote_service._experiment_sync_entries(store_root, experiment_id="exp-1"),
+        scope="experiment:exp-1",
+        synced_at="fixture",
+        local_commit_sha=None,
+        dirty=False,
+    )
+    applied = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            remote_sync._remote_unpack_script(),
+            str(destination),
+            str(current_marker),
+            remote_sync._SYNC_MANIFEST_NAME,
+        ],
+        input=archive,
+        capture_output=True,
+        check=True,
+    )
+    assert json.loads(applied.stdout)["deleted_files"] == 0
+    assert old_config.read_text() == "historical config"
 
 
-def test_sync_remote_experiment_does_not_activate_metadata_when_file_sync_fails(
+@pytest.mark.parametrize(
+    "key,previous,incoming",
+    [
+        ("agentic_research_holdout", {"sealed": True, "holdout_eras": ["1"]}, {"sealed": False}),
+        ("agentic_research_evaluation", {"fingerprint": "remote"}, {"fingerprint": "local"}),
+    ],
+)
+def test_remote_merge_preserves_legacy_frozen_identity_without_workflow_marker(
+    tmp_path: Path, key: str, previous: dict[str, object], incoming: dict[str, object]
+) -> None:
+    store_root = tmp_path / ".numereng"
+    experiment_id = "legacy-frozen"
+    manifest_path = store_root / "experiments" / experiment_id / "experiment.json"
+    manifest_path.parent.mkdir(parents=True)
+    manifest_path.write_text(
+        json.dumps({"experiment_id": experiment_id, "name": "Legacy", "metadata": {key: previous}})
+    )
+    before = manifest_path.read_bytes()
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_authoring_merge(store_root, experiment_id, {"name": "Changed", "metadata": {key: incoming}})
+    assert manifest_path.read_bytes() == before
+
+
+def test_sync_remote_experiment_checks_metadata_before_file_sync(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -310,7 +377,7 @@ def test_sync_remote_experiment_does_not_activate_metadata_when_file_sync_fails(
     with pytest.raises(RuntimeError, match="file_sync_failed"):
         remote_service.sync_remote_experiment(target_id="pc", experiment_id="exp-1", store_root=store_root)
 
-    assert authoring_sync_calls == []
+    assert authoring_sync_calls == ["exp-1"]
 
 
 def test_new_remote_experiment_receives_agentic_authoring_metadata(tmp_path: Path) -> None:
@@ -407,11 +474,54 @@ def test_remote_authoring_merge_preserves_execution_state_and_is_idempotent(tmp_
     assert merged["runs"] == ["run-a", "run-b"]
     assert merged["champion_run_id"] == "run-b"
     assert merged["created_at"] == "remote-created"
-    assert merged["updated_at"] == "remote-updated"
+    assert merged["updated_at"] != "remote-updated"
     assert merged["metadata"]["remote_pull"] == {"last_target_id": "pc"}
     assert merged["metadata"]["agentic_research_program"] == "new.md"
     assert merged["metadata"]["agentic_research_budget_rounds"] == 30
     assert state_path.read_bytes() == state_bytes
+
+
+def test_program_authoring_merge_extends_budget_but_rejects_execution_identity_change(tmp_path: Path) -> None:
+    store_root = tmp_path / ".numereng"
+    experiment_id = "2026-09-06_program-remote"
+    experiment_dir = store_root / "experiments" / experiment_id
+    experiment_dir.mkdir(parents=True)
+    manifest_path = experiment_dir / "experiment.json"
+    research_metadata = {
+        "agentic_research_workflow_version": 3,
+        "agentic_research_program_sha256": "program-sha",
+        "agentic_research_baseline_config": "baseline.json",
+        "agentic_research_baseline_sha256": "baseline-sha",
+        "agentic_research_seed_path": "model.params.seed",
+        "agentic_research_budget_rounds": 10,
+        "agentic_research_evaluation": {"fingerprint": "evaluation-sha"},
+        "agentic_research_holdout": {"fingerprint": "holdout-sha", "sealed": True},
+    }
+    manifest = {
+        "experiment_id": experiment_id,
+        "name": "Program",
+        "hypothesis": None,
+        "tags": [],
+        "status": "active",
+        "runs": [],
+        "champion_run_id": None,
+        "created_at": "remote-created",
+        "updated_at": "remote-updated",
+        "metadata": research_metadata,
+    }
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    extended = {**research_metadata, "agentic_research_budget_rounds": 12}
+
+    _run_authoring_merge(store_root, experiment_id, {"name": "Program", "metadata": extended})
+    after_extension = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert after_extension["metadata"]["agentic_research_budget_rounds"] == 12
+
+    incompatible = {**extended, "agentic_research_evaluation": {"fingerprint": "changed"}}
+    before_conflict = manifest_path.read_bytes()
+    with pytest.raises(subprocess.CalledProcessError):
+        _run_authoring_merge(store_root, experiment_id, {"name": "Changed name", "metadata": incompatible})
+
+    assert manifest_path.read_bytes() == before_conflict
 
 
 def test_remote_run_train_syncs_repo_and_experiment_for_experiment_config(

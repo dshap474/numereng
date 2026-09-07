@@ -24,9 +24,10 @@ from numereng.platform.clients.openrouter import OpenRouterConfig
 
 RESPONSE_PAYLOAD = json.dumps(
     {
-        "decision_form": {"action": "run"},
-        "round_markdown": "## round",
-        "experiment_markdown": None,
+        "action": "finish",
+        "reason": "Enough evidence.",
+        "memo": "## round",
+        "candidate_config": None,
     }
 )
 
@@ -74,6 +75,7 @@ def test_active_model_source_picks_the_backend(tmp_path: Path, monkeypatch: pyte
     calls: list[str] = []
     monkeypatch.setattr(llm, "_call_droid_exec", lambda **kwargs: calls.append("droid") or "raw")
     monkeypatch.setattr(llm, "_call_codex_exec", lambda **kwargs: calls.append("codex") or "raw")
+    monkeypatch.setattr(llm, "assert_proposal_only_transport", lambda: None)
 
     monkeypatch.setattr(llm, "load_openrouter_config", _droid_config)
     assert llm.call_research_llm(prompt="p", artifact_dir=tmp_path, round_label="r1") == (
@@ -99,6 +101,7 @@ _ROTATION = (("model-a", "medium"), ("model-b", "high"), ("model-c", "xhigh"))
 
 def test_rotation_cycles_models_by_round_number(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm, "load_openrouter_config", lambda: _droid_config(active_model_rotation=_ROTATION))
+    monkeypatch.setattr(llm, "assert_proposal_only_transport", lambda: None)
     captured_configs: list[OpenRouterConfig] = []
 
     def fake_droid(**kwargs: object) -> str:
@@ -126,6 +129,7 @@ def test_rotation_cycles_models_by_round_number(tmp_path: Path, monkeypatch: pyt
 
 def test_rotation_skipped_for_non_round_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(llm, "load_openrouter_config", lambda: _droid_config(active_model_rotation=_ROTATION))
+    monkeypatch.setattr(llm, "assert_proposal_only_transport", lambda: None)
     captured_configs: list[OpenRouterConfig] = []
 
     def fake_droid(**kwargs: object) -> str:
@@ -162,7 +166,7 @@ def test_droid_exec_builds_command_and_returns_envelope_result(tmp_path: Path, m
     assert isinstance(prompt_sent, str)
     assert prompt_sent.startswith("the prompt")
     assert "JSON Schema" in prompt_sent
-    assert '"decision_form"' in prompt_sent
+    assert '"candidate_config"' in prompt_sent
 
 
 def test_droid_exec_omits_model_flags_when_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -212,6 +216,30 @@ def test_codex_exec_fails_closed_without_no_tool_flag(tmp_path: Path, monkeypatc
             round_label="r001",
             config=OpenRouterConfig(active_model_source="codex-exec", active_model=None),
         )
+
+
+def test_droid_preflight_accepts_only_fully_disabled_tool_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm, "_resolve_executable", lambda _name: "/bin/droid")
+
+    def fake_output(command: list[str]) -> str:
+        if "--help" in command:
+            return "--disabled-tools IDS\n--list-tools"
+        return "\n".join(f"  • {name} - status: allowed" for name in llm.DROID_DISABLED_TOOLS)
+
+    monkeypatch.setattr(llm, "_command_output", fake_output)
+    llm._assert_proposal_only_transport.cache_clear()
+    llm._assert_proposal_only_transport("droid-exec", "model-a")
+
+    monkeypatch.setattr(
+        llm,
+        "_command_output",
+        lambda command: (
+            "--disabled-tools IDS\n--list-tools" if "--help" in command else "  • UnknownTool - status: allowed"
+        ),
+    )
+    llm._assert_proposal_only_transport.cache_clear()
+    with pytest.raises(ar_types.AgenticResearchError, match="agentic_research_droid_proposal_only_unsupported"):
+        llm._assert_proposal_only_transport("droid-exec", "model-a")
 
 
 def test_codex_exec_schema_none_omits_output_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
