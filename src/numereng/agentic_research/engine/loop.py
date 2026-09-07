@@ -318,6 +318,7 @@ def _train_and_score(
     seed_key: str,
 ) -> tuple[str, float | None, float | None, float | None]:
     """Train one config, materialize deferred scoring, and read back its metrics from the report/disk."""
+    boundary.assert_model_baseline_identity(experiment, load_training_config_json(config_path))
     reused = False
     pending = state.get("pending_round")
     saved = _pending_seed_outcome(state, seed_key)
@@ -366,6 +367,7 @@ def _train_and_score(
     # holdout block is excluded from every metric the LLM loop sees. No-op when no holdout
     # was requested and idempotent once frozen.
     freeze_experiment_holdout(store_root=root, experiment_id=experiment.experiment_id, run_id=trained.run_id)
+    boundary.assert_model_baseline_identity(experiment, load_training_config_json(config_path))
     if not reused or context.run_primary_metric_from_disk(root=root, run_id=trained.run_id) is None:
         with bind_launch_metadata(source="feature.agentic_research.score_round", operation_type="run", job_type="run"):
             score_experiment_round(
@@ -883,6 +885,31 @@ def run_research(
     config: str | Path | None = None,
     budget_rounds: int | None = None,
 ) -> ar_types.ResearchRunResult:
+    """Run research while owning the experiment's exclusive mutation lock."""
+    if max_rounds is not None and max_rounds < 1:
+        raise AgenticResearchValidationError("agentic_research_max_rounds_invalid")
+    root = resolve_store_root(store_root)
+    experiment = get_experiment(store_root=root, experiment_id=experiment_id)
+    if experiment.status == "archived":
+        raise AgenticResearchValidationError("agentic_research_experiment_archived")
+    with memory.exclusive_research(experiment):
+        return _run_research_locked(
+            store_root=root,
+            experiment_id=experiment_id,
+            max_rounds=max_rounds,
+            config=config,
+            budget_rounds=budget_rounds,
+        )
+
+
+def _run_research_locked(
+    *,
+    store_root: str | Path = ".numereng",
+    experiment_id: str,
+    max_rounds: int | None = None,
+    config: str | Path | None = None,
+    budget_rounds: int | None = None,
+) -> ar_types.ResearchRunResult:
     if max_rounds is not None and max_rounds < 1:
         raise AgenticResearchValidationError("agentic_research_max_rounds_invalid")
     root = resolve_store_root(store_root)
@@ -1044,17 +1071,10 @@ def _prepare_program_startup(
             holdout_n_eras=holdout_spec.holdout_n_eras,
             era_gap=holdout_spec.era_gap,
         )
-        excluded = set(frozen.holdout_eras or ()) | set(frozen.gap_eras or ())
-        search_eras = [era for era in population_eras if era not in excluded]
-        if not search_eras:
-            raise AgenticResearchValidationError("agentic_research_search_population_empty_after_holdout")
-        evaluation["search_eras"] = search_eras
-        evaluation["evaluation_eras"] = search_eras[-200:]
+        boundary.refresh_evaluation_partition(evaluation, frozen)
         holdout_metadata = frozen.to_metadata()
     else:
-        population_eras = [str(era) for era in ar_types.as_list(evaluation.get("population_eras"))]
-        evaluation["search_eras"] = population_eras
-        evaluation["evaluation_eras"] = population_eras[-200:]
+        boundary.refresh_evaluation_partition(evaluation)
     updates: dict[str, object] = {
         ar_types.WORKFLOW_VERSION_METADATA_KEY: ar_types.PROGRAM_WORKFLOW_VERSION,
         ar_types.BASELINE_CONFIG_METADATA_KEY: copied.name,
@@ -1092,9 +1112,16 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
     resolved_evaluation = catalog.get("evaluation")
     if not isinstance(current_evaluation, dict) or not isinstance(resolved_evaluation, dict):
         raise AgenticResearchValidationError("agentic_research_evaluation_identity_missing")
+    spec = holdout.spec_from_metadata(experiment.metadata.get(holdout.METADATA_KEY))
+    if spec is not None:
+        holdout.verify_fingerprint(
+            spec, era_order=tuple(str(era) for era in ar_types.as_list(resolved_evaluation.get("population_eras")))
+        )
+    boundary.refresh_evaluation_partition(resolved_evaluation, spec)
     identity_keys = {
         "population_fingerprint",
         "dataset_fingerprints",
+        "model_baseline",
         "benchmark",
         "data_version",
         "dataset_variant",
@@ -1106,5 +1133,8 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
         "feature_sets",
         "feature_catalog_sha256",
     }
+    # Older records predate partition fingerprints; preserve them without rewriting history.
+    if "holdout_fingerprint" in current_evaluation:
+        identity_keys.update({"search_eras", "evaluation_eras", "last_n_eras", "holdout_fingerprint", "fingerprint"})
     if any(current_evaluation.get(key) != resolved_evaluation.get(key) for key in identity_keys):
         raise AgenticResearchValidationError("agentic_research_evaluation_identity_mismatch")

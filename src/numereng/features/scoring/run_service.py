@@ -34,7 +34,11 @@ from numereng.features.training.repo import (
     save_scoring_artifacts,
 )
 from numereng.features.training.run_log import log_error, log_info, resolve_run_log_path
-from numereng.features.training.service import build_results_benchmark_payload, resolve_benchmark_source
+from numereng.features.training.service import (
+    build_results_benchmark_payload,
+    resolve_benchmark_source,
+    resolve_model_baseline_identity,
+)
 
 _SAFE_ID = re.compile(r"^[\w\-.]+$")
 _DEFAULT_DATASET_VARIANT = "non_downsampled"
@@ -76,6 +80,7 @@ def score_run(
         missing_code="training_score_run_resolved_not_found",
         invalid_code="training_score_run_resolved_invalid",
     )
+    _assert_frozen_model_baseline_identity(store_root=root, run_manifest=run_manifest, resolved=resolved)
     results_path = run_dir / "results.json"
     results = _load_required_json_mapping(
         results_path,
@@ -228,6 +233,7 @@ def score_run_eras(
         missing_code="training_score_run_resolved_not_found",
         invalid_code="training_score_run_resolved_invalid",
     )
+    _assert_frozen_model_baseline_identity(store_root=root, run_manifest=run_manifest, resolved=resolved)
     request, _ = _build_scoring_request(
         run_dir=run_dir,
         safe_run_id=safe_run_id,
@@ -369,6 +375,24 @@ def _common_evaluation_filter(
         id_col=id_col,
         population_fingerprint=scored_population_fingerprint,
     )
+
+
+def _assert_frozen_model_baseline_identity(
+    *, store_root: Path, run_manifest: dict[str, object], resolved: dict[str, object]
+) -> None:
+    """Keep deferred scoring and closeout tied to the frozen model baseline input."""
+    experiment_id = run_manifest.get("experiment_id")
+    if not isinstance(experiment_id, str):
+        return
+    evaluation = holdout.resolve_evaluation_identity(store_root=store_root, experiment_id=experiment_id)
+    if evaluation is None:
+        return
+    try:
+        actual = resolve_model_baseline_identity(resolved)
+    except TrainingError as exc:
+        raise TrainingError(f"training_score_model_baseline_invalid:{exc}") from exc
+    if actual != evaluation.get("model_baseline"):
+        raise TrainingError("training_score_model_baseline_identity_mismatch")
 
 
 def _assert_frozen_benchmark_identity(

@@ -1,12 +1,18 @@
-"""Durable memory for the rebuilt research loop."""
+"""Durable memory and exclusive experiment ownership for the research loop.
+
+USAGE: with exclusive_research(experiment): save_state(experiment, state)
+"""
 
 from __future__ import annotations
 
 import json
 import re
 from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from pathlib import Path
+
+from filelock import FileLock, Timeout
 
 from numereng.agentic_research.engine import types as ar_types
 from numereng.features.experiments import ExperimentRecord
@@ -36,6 +42,34 @@ _STATE_DEFAULTS: dict[str, object] = {
     "last_error": None,
     "last_heartbeat": None,
 }
+
+
+# --------------------------------------------------------------------------- #
+# Experiment ownership
+# --------------------------------------------------------------------------- #
+
+
+@contextmanager
+def exclusive_research(experiment: ExperimentRecord) -> Iterator[None]:
+    """Exclude concurrent research/closeout writers; the OS releases ownership on death."""
+    directory = agentic_dir(experiment)
+    directory.mkdir(parents=True, exist_ok=True)
+    lock = FileLock(directory / ".research.lock", timeout=0)
+    try:
+        lock.acquire()
+    except Timeout as exc:
+        raise ar_types.AgenticResearchValidationError(
+            f"agentic_research_already_active:{experiment.experiment_id}"
+        ) from exc
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+# --------------------------------------------------------------------------- #
+# State and journal
+# --------------------------------------------------------------------------- #
 
 
 def apply_state_defaults(state: dict[str, object]) -> dict[str, object]:

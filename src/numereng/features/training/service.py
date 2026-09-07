@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import math
 import os
@@ -914,6 +915,33 @@ def _resolve_baseline_path(path: str, baselines_dir: Path) -> Path:
     if candidate.is_absolute():
         return candidate.resolve()
     return (baselines_dir / candidate).resolve()
+
+
+def resolve_model_baseline_identity(config: dict[str, object]) -> dict[str, object] | None:
+    """Hash the fixed baseline actually consumed by training, using its canonical path rules."""
+    model = config.get("model")
+    if not isinstance(model, dict):
+        return None
+    groups = model.get("x_groups") or model.get("data_needed") or []
+    if not isinstance(groups, (list, tuple)) or "baseline" not in groups:
+        return None
+    baseline = model.get("baseline")
+    if not isinstance(baseline, dict) or not baseline.get("name") or not baseline.get("predictions_path"):
+        raise TrainingConfigError("training_baseline_config_missing_name_or_predictions_path")
+    _, baselines_dir, _, _, _ = resolve_output_locations(config, None, "research_identity")
+    path = _resolve_baseline_path(str(baseline["predictions_path"]), baselines_dir)
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError as exc:
+        raise TrainingConfigError(f"training_model_baseline_unreadable:{path}") from exc
+    return {
+        "name": baseline["name"],
+        "pred_col": str(baseline.get("pred_col", "prediction")),
+        "predictions_sha256": digest.hexdigest(),
+    }
 
 
 def attach_baseline_predictions_frame(

@@ -54,6 +54,10 @@ Resume with only the experiment id:
 uv run numereng research run --experiment-id <id>
 ```
 
+Research and closeout share one exclusive experiment lock. A concurrent invocation fails with
+`agentic_research_already_active`; process exit or termination releases the lock so recovery can
+proceed. Archived experiments are rejected without creating runtime files.
+
 `--max-rounds` limits one invocation and cannot exceed the remaining experiment budget. The
 baseline consumes one slot. Each distinct reserved round consumes one slot whether it succeeds,
 fails, or is skipped; up to three seeds and the single correction attempt share that slot.
@@ -71,6 +75,10 @@ The prompt exposes only locally available named feature sets and supported targe
 derives target horizons, applies the longest admitted horizon's purge, and freezes a common
 evaluation population before any run. The common BMC payout target, benchmark content, split,
 evaluation rows/eras, dataset identities, and holdout partition cannot change inside the experiment.
+Auxiliary baseline predictions consumed by the model are also pinned by content and checked on
+resume, before training, and during scoring. Changing that file requires a new experiment.
+The prompt includes the fixed model structure and target-transform settings alongside mutable
+recipe parameters. These descriptive fields do not expand the agent's mutation permissions.
 
 Predictions must cover the frozen population exactly before they can rank. This prevents targets
 with different label availability from silently using different last-200-era windows. Native target

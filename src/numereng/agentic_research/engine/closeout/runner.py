@@ -4,7 +4,7 @@ Closeout turns a completed agentic experiment into the two artifacts a human rea
 deterministic evidence bundle (including the one-time sealed-holdout opening) and one LLM-written
 decision memo. Nothing else happens here — research-memory writes belong to the
 ``research-memory-update`` skill. Re-running overwrites both artifacts. Every failure raises
-``CloseoutError`` (-> ``PackageError`` -> CLI exit 1), with the raw LLM response left on disk beside
+``AgenticResearchError`` (-> ``PackageError`` -> CLI exit 1), with the raw LLM response left on disk beside
 the evidence for inspection.
 
 USAGE:
@@ -186,6 +186,21 @@ def run_closeout(
     store_root: str | Path = ".numereng",
     experiment_id: str,
     allow_incomplete: bool = False,
+) -> ct.CloseoutResult:
+    """Own the experiment throughout closeout, including evidence and LLM writes."""
+    root = resolve_store_root(store_root)
+    experiment = get_experiment(store_root=root, experiment_id=experiment_id)
+    if experiment.status == "archived":
+        raise ct.CloseoutError(ct.ERR_EXPERIMENT_ARCHIVED)
+    with memory.exclusive_research(experiment):
+        return _run_closeout(store_root=root, experiment_id=experiment_id, allow_incomplete=allow_incomplete)
+
+
+def _run_closeout(
+    *,
+    store_root: str | Path,
+    experiment_id: str,
+    allow_incomplete: bool,
 ) -> ct.CloseoutResult:
     """Gate, build the evidence bundle, write one decision memo. Re-running overwrites both."""
     root = resolve_store_root(store_root)

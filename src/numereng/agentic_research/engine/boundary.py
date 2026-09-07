@@ -31,7 +31,7 @@ from numereng.features.training.repo import (
     resolve_variant_dataset_filename,
 )
 from numereng.features.training.run_store import compute_config_hash, compute_run_hash, run_id_from_hash
-from numereng.features.training.service import resolve_benchmark_source
+from numereng.features.training.service import resolve_benchmark_source, resolve_model_baseline_identity
 from numereng.features.training.strategies.core.config import default_embargo_for_horizon, infer_target_horizon
 from numereng.features.training.strategies.core.dispatch import resolve_training_engine
 
@@ -602,17 +602,6 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
         "dataset_fingerprints": {path.name: _file_sha256(path) for path in parquet_paths},
         "benchmark": benchmark,
         "benchmark_source": data.get("benchmark_source"),
-        "fingerprint": hashlib.sha256(
-            json.dumps(
-                {
-                    "population": population_fingerprint,
-                    "ranking_eras": ranking_eras,
-                    "benchmark": benchmark,
-                    "split": common_split_policy,
-                },
-                sort_keys=True,
-            ).encode("utf-8")
-        ).hexdigest(),
         "feature_sets": named_feature_sets,
         "feature_catalog_sha256": _file_sha256(features_path),
         "feature_exclusions": feature_exclusions,
@@ -620,6 +609,13 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
         "target_horizons": horizons,
         "target_exclusions": exclusions,
     }
+    try:
+        model_baseline = resolve_model_baseline_identity(payload)
+    except TrainingError as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_model_baseline_invalid:{exc}") from exc
+    if model_baseline is not None:
+        identity["model_baseline"] = model_baseline
+    refresh_evaluation_partition(identity)
     return {
         "feature_sets": named_feature_sets,
         "targets": admitted,
@@ -627,6 +623,42 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
         "seed_path": seed_path,
         "evaluation": identity,
     }
+
+
+def assert_model_baseline_identity(experiment: ExperimentRecord, payload: dict[str, object]) -> None:
+    """Reject changed auxiliary model inputs before training or reusing scored artifacts."""
+    if not is_program_workflow(experiment):
+        return
+    try:
+        actual = resolve_model_baseline_identity(payload)
+    except TrainingError as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_model_baseline_invalid:{exc}") from exc
+    if actual != evaluation_identity(experiment).get("model_baseline"):
+        raise ar_types.AgenticResearchValidationError("agentic_research_model_baseline_identity_mismatch")
+
+
+def refresh_evaluation_partition(evaluation: dict[str, object], spec: holdout.HoldoutSpec | None = None) -> None:
+    """Pin the actual search/ranking partition and its holdout identity in one place."""
+    population = [str(era) for era in ar_types.as_list(evaluation.get("population_eras"))]
+    excluded = set(spec.holdout_eras or ()) | set(spec.gap_eras or ()) if spec is not None else set()
+    search = [era for era in population if era not in excluded]
+    if not search:
+        raise ar_types.AgenticResearchValidationError("agentic_research_search_population_empty_after_holdout")
+    evaluation["search_eras"] = search
+    evaluation["evaluation_eras"] = search[-200:]
+    evaluation["last_n_eras"] = len(search[-200:])
+    evaluation["holdout_fingerprint"] = spec.fingerprint if spec is not None else None
+    evaluation["fingerprint"] = config_sha256(
+        {
+            "population": evaluation.get("population_fingerprint"),
+            "search_eras": search,
+            "ranking_eras": evaluation["evaluation_eras"],
+            "holdout": evaluation["holdout_fingerprint"],
+            "benchmark": evaluation.get("benchmark"),
+            "model_baseline": evaluation.get("model_baseline"),
+            "split": evaluation.get("split_policy"),
+        }
+    )
 
 
 def _evaluation_parquet_paths(version_root: Path, dataset_variant: str) -> list[Path]:

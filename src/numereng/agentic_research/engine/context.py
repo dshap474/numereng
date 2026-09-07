@@ -74,6 +74,7 @@ def build_context(
             "remaining_rounds": remaining,
         },
         "catalog": _catalog_context(experiment),
+        "fixed_model": _fixed_model_context(experiment),
         "evaluation": _evaluation_context(evaluation),
         "recommendation": state.get("recommendation"),
         "champion_is_mechanical": True,
@@ -93,6 +94,18 @@ def build_context(
         "last_error": ar_types.optional_str(state.get("last_error")),
     }
     return _apply_size_guard(assembled)
+
+
+def _fixed_model_context(experiment: ExperimentRecord) -> dict[str, object]:
+    """Expose fixed model semantics once, separately from mutable recipe parameters."""
+    path = boundary.pinned_baseline_path(experiment)
+    if path is None:
+        return {}
+    model = load_training_config_json(path).get("model")
+    if not isinstance(model, dict):
+        return {}
+    fields = ("type", "module_path", "x_groups", "data_needed", "baseline", "target_transform", "feature_cols")
+    return {field: model[field] for field in fields if field in model}
 
 
 def _catalog_context(experiment: ExperimentRecord) -> dict[str, object]:
