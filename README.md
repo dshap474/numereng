@@ -67,13 +67,13 @@ just dev
 - Dashboard UI: [http://numereng.localhost:5173](http://numereng.localhost:5173)
 - Backend API: [http://127.0.0.1:8502](http://127.0.0.1:8502)
 
-`just dev` reuses a healthy stack and opens the named HTTP address with the selected
+`just dev` reuses a healthy stack and prints the named HTTP address with the selected
 web port. Modern browsers resolve `.localhost` names to your own computer; no
 proxy, certificates, or machine setup is required. Servers bind only to loopback.
 Ports fall forward when occupied, and the launcher prints the actual URL.
 `just kill` stops this checkout's processes. Run `just help` to see all commands.
 
-Use `DEV_OPEN=0 just dev` to suppress browser opening.
+The browser stays closed by default. Use `DEV_OPEN=1 just dev` to open it explicitly.
 `DEV_BOOTSTRAP_REMOTES=0 just dev` skips the existing remote bootstrap when
 starting a fresh stack for local frontend work.
 

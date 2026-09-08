@@ -10,7 +10,7 @@ set -eu
 # shellcheck source=dev-common.sh
 . "$(dirname "$0")/dev-common.sh"
 PORT_SCAN_LIMIT="${PORT_SCAN_LIMIT:-50}"
-DEV_OPEN="${DEV_OPEN:-1}"
+DEV_OPEN="${DEV_OPEN:-0}"
 
 find_free_port() {
 	port=$1
