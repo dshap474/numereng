@@ -13,7 +13,6 @@ VITE_PORT="${VITE_PORT:-5173}"
 API_PID_FILE="${API_PID_FILE:-$VIZ_DIR/api.pid}"
 VITE_PID_FILE="${VITE_PID_FILE:-$VIZ_DIR/vite.pid}"
 PORTS_FILE="${PORTS_FILE:-$VIZ_DIR/ports.env}"
-DEV_URL=https://numereng.localhost
 CURL=curl
 if [ "$(uname -s)" = Darwin ]; then
 	CURL=/usr/bin/curl
@@ -71,7 +70,3 @@ stop_tree() (
 		sleep 0.1
 	done
 )
-
-dev_proxy() {
-	"$ROOT_DIR/.venv/bin/python" "$ROOT_DIR/scripts/dev-proxy.py" "$@"
-}

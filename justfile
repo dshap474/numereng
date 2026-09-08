@@ -2,7 +2,6 @@
 #
 # USAGE:
 #   just help
-#   just dev-setup
 #   just dev
 #   just kill
 
@@ -11,10 +10,6 @@ set shell := ["sh", "-cu"]
 # List every public command; dev/kill manage the single Numereng dashboard stack.
 help:
     @just --list
-
-# Set up the shared Caddy service, local hostname, and HTTPS trust on macOS.
-dev-setup:
-    .venv/bin/python scripts/dev-proxy.py setup
 
 # --------------------------------------------------------------------------- #
 # Development quality
@@ -155,11 +150,11 @@ build:
 # Local runtime
 # --------------------------------------------------------------------------- #
 
-# Stop Numereng's owned dashboard/API processes and local HTTPS route.
+# Stop Numereng's owned dashboard/API processes.
 kill:
     ./scripts/dev-stop.sh
 
-# Start or reuse Numereng's dashboard/API and open https://numereng.localhost.
+# Start or reuse Numereng's dashboard/API at http://numereng.localhost:<web-port>.
 dev:
     ./scripts/dev-start.sh
 

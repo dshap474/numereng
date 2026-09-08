@@ -1,6 +1,5 @@
 #!/usr/bin/env sh
-# Stop only Numereng's owned dev processes and route. USAGE: just kill
-# The shared Caddy proxy and other applications remain running.
+# Stop only Numereng's owned dev processes. USAGE: just kill
 
 set -eu
 
@@ -15,7 +14,6 @@ set -eu
 # Shutdown
 # --------------------------------------------------------------------------- #
 
-dev_proxy down
 stopped=0
 if pid=$(owned_pid "$API_PID_FILE" "$ROOT_DIR" 'uvicorn viz.api:app'); then
 	stop_tree "$pid"

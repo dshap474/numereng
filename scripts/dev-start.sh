@@ -1,6 +1,5 @@
 #!/usr/bin/env sh
-# Start/reuse Numereng at https://numereng.localhost. USAGE: just dev
-# Run just dev-setup once on macOS. DEV_PROXY=0 uses the direct Vite URL.
+# Start/reuse Numereng at http://numereng.localhost:<port>. USAGE: just dev
 
 set -eu
 
@@ -11,7 +10,6 @@ set -eu
 # shellcheck source=dev-common.sh
 . "$(dirname "$0")/dev-common.sh"
 PORT_SCAN_LIMIT="${PORT_SCAN_LIMIT:-50}"
-DEV_PROXY="${DEV_PROXY:-1}"
 DEV_OPEN="${DEV_OPEN:-1}"
 
 find_free_port() {
@@ -29,12 +27,8 @@ find_free_port() {
 }
 
 show_dashboard() {
-	if [ "$DEV_PROXY" = 1 ]; then
-		dev_proxy up "$VITE_PORT"
-		"$CURL" -fsS --max-time 5 --retry 3 --retry-delay 1 --retry-all-errors "$DEV_URL" >/dev/null
-	else
-		DEV_URL="http://127.0.0.1:$VITE_PORT"
-	fi
+	DEV_URL="http://numereng.localhost:$VITE_PORT"
+	"$CURL" --noproxy '*' -fsS --max-time 5 "$DEV_URL" >/dev/null
 	echo "Dashboard: $DEV_URL"
 	echo "API: http://127.0.0.1:$API_PORT (logs: $VIZ_DIR)"
 	if [ "$DEV_OPEN" = 1 ]; then
@@ -49,10 +43,6 @@ show_dashboard() {
 # --------------------------------------------------------------------------- #
 # Reuse or start
 # --------------------------------------------------------------------------- #
-
-if [ "$DEV_PROXY" = 1 ]; then
-	dev_proxy check
-fi
 
 if [ -f "$PORTS_FILE" ] &&
 	owned_pid "$API_PID_FILE" "$ROOT_DIR" 'uvicorn viz.api:app' >/dev/null &&
