@@ -8,8 +8,8 @@
 
 ## First checks
 
-1. Start the dashboard with `numereng viz` from the workspace root. If you are debugging the source checkout itself, `just dev` remains a contributor wrapper.
-2. Confirm the API health check: `http://127.0.0.1:8502/healthz`.
+1. Start the dashboard with `numereng viz` from the workspace root. For source development, `just dev` opens `https://numereng.localhost`; on macOS, install Caddy and run `just dev-setup` once first. Use `DEV_PROXY=0 just dev` for direct HTTP ports without Caddy.
+2. Confirm the API health check: `http://127.0.0.1:8502/healthz` (or the API port printed by `just dev` and recorded in `viz/ports.env`).
 3. Inspect the backend stdout/stderr for the running `numereng viz` process. If you launched via `just dev`, inspect `viz/api.log` and `viz/vite.log`.
 4. Confirm the underlying run artifacts exist under `.numereng/runs/<run_id>/`.
 

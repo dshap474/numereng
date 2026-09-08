@@ -1,48 +1,67 @@
 # Numereng developer workflows for validation, packaging, and local operation.
 #
 # USAGE:
-#   just readiness
+#   just help
+#   just dev-setup
 #   just dev
+#   just kill
 
 set shell := ["sh", "-cu"]
+
+# List every public command; dev/kill manage the single Numereng dashboard stack.
+help:
+    @just --list
+
+# Set up the shared Caddy service, local hostname, and HTTPS trust on macOS.
+dev-setup:
+    .venv/bin/python scripts/dev-proxy.py setup
 
 # --------------------------------------------------------------------------- #
 # Development quality
 # --------------------------------------------------------------------------- #
 
+# Install the Python development environment and commit hooks.
 bootstrap:
     uv sync --extra dev
     uv run pre-commit install --install-hooks
 
+# Format Python code and apply automatic lint fixes.
 fmt:
     uv run ruff check --fix-only .
     uv run ruff format .
 
+# Check Python formatting and lint.
 lint:
     uv run ruff format --check .
     uv run ruff check .
 
+# Check Python types.
 type:
     uv run ty check
 
+# Run lint, types, and the non-slow Python tests with coverage.
 test:
     uv run ruff format --check .
     uv run ruff check .
     uv run ty check
     uv run pytest -q -m "not slow" --cov=numereng --cov=numereng_viz --cov-report=term-missing
 
+# Run lint, types, and all Python tests with coverage.
 test-all:
     uv run ruff format --check .
     uv run ruff check .
     uv run ty check
     uv run pytest -q --cov=numereng --cov=numereng_viz --cov-report=term-missing
 
+# Run the HPO smoke workflow.
 hpo-smoke:
     ./scripts/hpo_v2_smoke.sh
 
+# Check Python dependency usage.
 deps-lint:
     uv run deptry .
 
+# Check package import boundaries.
 arch-lint:
     uv run lint-imports
 
@@ -50,13 +69,16 @@ arch-lint:
 # Packaged assets and release readiness
 # --------------------------------------------------------------------------- #
 
+# Build the dashboard and update packaged static assets.
 sync-packaged-viz:
     cd viz/web && npm run build
     rsync -a --delete viz/web/build/ src/numereng/assets/viz_static/
 
+# Check the packaged dashboard layout.
 viz-packaged-smoke:
     cd viz/web && npm run test:packaged
 
+# Check dependencies, architecture, packaged UI, and release files.
 readiness:
     just deps-lint
     just arch-lint
@@ -70,6 +92,7 @@ readiness:
     test -f src/numereng/platform/remotes/profiles/README.md
     find docs/project/runbooks -maxdepth 1 -type f | grep -q .
 
+# Check tracked content for local artifacts, private paths, and secrets.
 oss-preflight:
     echo "Running OSS preflight checks..."
     forbidden=$(git ls-files --others --exclude-standard | grep -E '^(docs/numerai/forum/|viz/.*\.pid$|.*__pycache__/|.*\.py[co]$)' || true); \
@@ -119,10 +142,12 @@ oss-preflight:
     fi
     echo "PASS: OSS preflight checks passed."
 
+# Run OSS preflight and the dependency vulnerability audit.
 security:
     just oss-preflight
     uv run pip-audit --ignore-vuln CVE-2026-4539
 
+# Build the numereng wheel.
 build:
     uv build --package numereng --wheel --no-build-logs
 
@@ -130,12 +155,15 @@ build:
 # Local runtime
 # --------------------------------------------------------------------------- #
 
+# Stop Numereng's owned dashboard/API processes and local HTTPS route.
 kill:
     ./scripts/dev-stop.sh
 
+# Start or reuse Numereng's dashboard/API and open https://numereng.localhost.
 dev:
     ./scripts/dev-start.sh
 
+# Run security, readiness, and the default test suite.
 ci:
     just security
     just readiness

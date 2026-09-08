@@ -64,8 +64,21 @@ uv run numereng store init
 just dev
 ```
 
-- Dashboard UI: [http://127.0.0.1:5173](http://127.0.0.1:5173)
+- Dashboard UI: [https://numereng.localhost](https://numereng.localhost)
 - Backend API: [http://127.0.0.1:8502](http://127.0.0.1:8502)
+
+For the named HTTPS URL on macOS, install Caddy (`brew install caddy`) and run
+`just dev-setup` once before `just dev`. Setup requests administrator access to
+install a shared loopback-only Caddy service, add the local hostname, and trust
+its local certificate authority. The proxy starts at boot and can serve other
+projects; `just kill` removes only this checkout's route and stops its processes.
+`just dev` reuses a healthy stack and opens the browser. Internal ports fall
+forward when occupied. Run `just help` to see all commands.
+
+Use `DEV_OPEN=0 just dev` to suppress browser opening, or
+`DEV_PROXY=0 just dev` for direct HTTP ports without machine setup (including
+Linux). `DEV_BOOTSTRAP_REMOTES=0 just dev` skips the existing remote bootstrap
+when starting a fresh stack for local frontend work.
 
 Contributors should use `uv sync --extra dev`, which adds test and lint tooling plus additional model backends. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
