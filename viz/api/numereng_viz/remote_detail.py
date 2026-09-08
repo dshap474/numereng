@@ -18,6 +18,8 @@ _REMOTE_DETAIL_METHODS: tuple[str, ...] = (
     "list_experiment_configs",
     "list_experiment_runs",
     "list_experiment_round_results",
+    "get_experiment_research",
+    "get_experiment_research_document",
     "list_run_jobs",
     "get_run_job",
     "list_run_job_events",

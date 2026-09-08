@@ -243,6 +243,44 @@ def create_router(service: VizService) -> APIRouter:
             _raise_service_http_error(exc)
         return _nocache_response(payload)
 
+    @router.get("/experiments/{experiment_id}/research")
+    def get_experiment_research(
+        experiment_id: str,
+        source: str = "current",
+        source_kind: str | None = None,
+        source_id: str | None = None,
+    ) -> JSONResponse:
+        try:
+            payload = service.get_experiment_research(
+                experiment_id,
+                source=source,
+                source_kind=source_kind,
+                source_id=source_id,
+            )
+        except (ValueError, LookupError, FileNotFoundError) as exc:
+            _raise_service_http_error(exc)
+        return _nocache_response(payload)
+
+    @router.get("/experiments/{experiment_id}/research/document")
+    def get_experiment_research_document(
+        experiment_id: str,
+        document: str,
+        source: str = "current",
+        source_kind: str | None = None,
+        source_id: str | None = None,
+    ) -> JSONResponse:
+        try:
+            payload = service.get_experiment_research_document(
+                experiment_id,
+                document,
+                source=source,
+                source_kind=source_kind,
+                source_id=source_id,
+            )
+        except (ValueError, LookupError, FileNotFoundError) as exc:
+            _raise_service_http_error(exc)
+        return _nocache_response(payload)
+
     @router.get("/run-jobs")
     def list_run_jobs(
         experiment_id: str | None = None,

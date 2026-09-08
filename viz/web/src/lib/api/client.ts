@@ -360,6 +360,71 @@ export interface ExperimentRoundResult {
 	source_file?: string | null;
 }
 
+export interface ResearchEntry {
+	sequence: number;
+	round: number;
+	round_label: string;
+	action: string;
+	status: string;
+	config: string | null;
+	parent_config: string | null;
+	run_id: string | null;
+	seed: number | null;
+	metric: number | null;
+	llm: string | null;
+	learning: string | null;
+	error: string | null;
+	changes: Array<Record<string, unknown>>;
+	created_at: string | null;
+	completed_at: string | null;
+	wall_seconds: number | null;
+}
+
+interface ResearchCandidate {
+	config: string | null;
+	run_id: string | null;
+	metric: number | null;
+	unavailable: boolean;
+}
+
+export interface ExperimentResearch {
+	experiment_id: string;
+	source: string;
+	sources: Array<{ id: string; label: string; kind: 'current' | 'snapshot' }>;
+	artifact_root: string;
+	available: boolean;
+	budget_rounds: number | null;
+	primary_metric: string | null;
+	payout_target: string | null;
+	state: {
+		status: string;
+		consumed_rounds: number | null;
+		total_rounds_completed: number | null;
+		stop_reason: string | null;
+		last_checkpoint: string | null;
+		last_heartbeat: string | null;
+		updated_at: string | null;
+		last_error: string | null;
+		finish_resolved: boolean;
+		champion: ResearchCandidate | null;
+		recommendation: ResearchCandidate | null;
+		pending_round: { round_number: number; round_label: string; action: string; reserved_at: string | null } | null;
+	} | null;
+	entries: ResearchEntry[];
+	holdout: {
+		enabled: boolean;
+		sealed: boolean;
+		primary_metric: string | null;
+		holdout_primary_mean: number | null;
+		holdout_n_eras: number | null;
+		holdout_eras: string[];
+		run_ids: string[];
+		recipe_key: string | null;
+	} | null;
+	documents: string[];
+	warnings: string[];
+}
+
 export interface RunManifest {
 	run_id?: string;
 	status?: string;
@@ -928,6 +993,10 @@ export function createApi(fetchImpl: FetchFn = globalThis.fetch, signal?: AbortS
 			),
 		getExperimentRuns: (id: string, source?: SourceContext) =>
 			get<ExperimentRun[]>(`/experiments/${id}/runs${query(sourceQueryParams(source))}`, fetchFn),
+		getExperimentResearch: (id: string, researchSource = 'current', source?: SourceContext) =>
+			get<ExperimentResearch>(`/experiments/${id}/research${query({ ...sourceQueryParams(source), source: researchSource })}`, fetchFn),
+		getExperimentResearchDocument: (id: string, document: string, researchSource = 'current', source?: SourceContext) =>
+			get<{ content: string; exists: boolean }>(`/experiments/${id}/research/document${query({ ...sourceQueryParams(source), source: researchSource, document })}`, fetchFn),
 		getExperimentRoundResults: (id: string, source?: SourceContext) =>
 			get<ExperimentRoundResult[]>(
 				`/experiments/${id}/round-results${query(sourceQueryParams(source))}`,

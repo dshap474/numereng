@@ -24,6 +24,31 @@ const submissions = ['Model A', 'Model B'].map(model_name => ({ model_name, path
 const scoring = { meta: { available_metric_keys: ['corr_native', 'bmc'] }, summary: {}, folds: [], series: ['corr_native', 'bmc'].flatMap(metric_key => ['per_era', 'cumulative'].flatMap(series_type => Array.from({ length: 200 }, (_, i) => ({ metric_key, series_type, era: i + 1, value: series_type === 'cumulative' ? i * 0.01 : 0.01 + Math.sin(i) * 0.02 })))) };
 function fixture(url) {
     const path = url.pathname;
+    if (path.endsWith('/research/document')) {
+        const document = url.searchParams.get('document');
+        return { exists: true, content: document.endsWith('.md')
+            ? `# ${document.includes('PROGRAM') ? 'Research program' : 'Round memo'}\n\nCompare target horizons.\n\n<img src="https://invalid.test/tracker" onerror="window.researchUnsafe=true">\n\n[unsafe](javascript:alert(1))`
+            : JSON.stringify({ value: '```\n<img src=x onerror="window.researchUnsafe=true">' }) };
+    }
+    if (path.endsWith('/research')) {
+        const snapshot = url.searchParams.get('source') !== 'current';
+        return {
+            experiment_id: 'a', source: snapshot ? 'analysis/saved/experiment' : 'current',
+            sources: [{ id: 'current', label: 'Current research', kind: 'current' }, { id: 'analysis/saved/experiment', label: 'saved', kind: 'snapshot' }],
+            artifact_root: snapshot ? 'analysis/saved/experiment/agentic_research' : 'agentic_research',
+            available: true, budget_rounds: 3, primary_metric: 'bmc_last_200_eras.mean', payout_target: 'target_ender_20',
+            state: snapshot ? { status: 'stopped', consumed_rounds: 3, finish_resolved: true, stop_reason: 'budget_exhausted', champion: { config: 'best.json', metric: 0.0034 }, recommendation: { config: 'best.json' } } : null,
+            entries: snapshot ? [
+                { sequence: 1, round: 1, action: 'baseline', status: 'completed', metric: 0.001 },
+                { sequence: 2, round: 2, action: 'train', status: 'failed', error: 'Scoring failed before recovery', run_id: 'same-run' },
+                { sequence: 3, round: 2, action: 'train', status: 'completed', metric: 0.002, run_id: 'same-run' },
+                { sequence: 4, round: 3, action: 'train', status: 'completed', metric: 0.0034 },
+                { sequence: 5, round: 4, action: 'finish', status: 'completed', config: 'best.json' }
+            ].map(entry => ({ changes: [], llm: 'Example agent', ...entry })) : [],
+            holdout: snapshot ? { enabled: true, sealed: true, holdout_primary_mean: -0.003, holdout_n_eras: 20, holdout_eras: ['1199', '1218'] } : null,
+            documents: ['agentic_research/PROGRAM.md', 'agentic_research/rounds/r002.md', 'configs/best.json'], warnings: []
+        };
+    }
     if (path === '/api/experiments')
         return experiments;
     if (path === '/api/experiments/overview')
@@ -327,6 +352,46 @@ async function checkSubmissions(page, origin) {
     console.log('PASS: submitted-model detail and calibration navigation.');
 }
 // --------------------------------------------------------------------------- //
+// Research artifact view
+// --------------------------------------------------------------------------- //
+async function checkResearch(page, origin, requests) {
+    await page.goto(`${origin}/__viz_tests`);
+    await page.waitForFunction(() => window.harness);
+    await show(page, 'ui/ResearchPanel', { experimentId: 'a', source: {} });
+    await page.getByText('State not available', { exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Research program', exact: true }).waitFor();
+    await page.getByRole('combobox', { name: 'Research artifact source' }).selectOption('analysis/saved/experiment');
+    await page.getByText('Saved evidence snapshot. This is not the current controller state.').waitFor();
+    assert.match(await page.getByLabel('Agentic research').innerText(), /3 \/ 3/);
+    assert.equal(await page.getByRole('button', { name: /^Round \d/ }).count(), 4);
+    await page.getByRole('button', { name: /^Round 2 / }).click();
+    await page.getByRole('heading', { name: 'Round memo', exact: true }).waitFor();
+    assert(await page.getByText('Scoring failed before recovery', { exact: true }).isVisible());
+    assert.equal(await page.getByText('Run same-run', { exact: true }).count(), 2, 'Both failure and recovery must remain visible');
+    assert(await page.getByText('-0.003000', { exact: true }).isVisible(), 'Negative holdout must stay separate and visible');
+    assert.equal(await page.locator('img[src*="tracker"], a[href^="javascript:"]').count(), 0);
+    assert.equal(await page.evaluate(() => window.researchUnsafe), undefined);
+    await page.getByRole('button', { name: 'configs/best.json', exact: true }).click();
+    await page.locator('.md-code-block').waitFor();
+    assert.equal(await page.locator('img[src="x"]').count(), 0, 'Raw JSON must remain code, even with embedded fences');
+    await page.getByRole('combobox', { name: 'Research artifact source' }).selectOption('current');
+    await page.getByText('State not available', { exact: true }).waitFor();
+    const before = requests.filter(url => url.includes('/research')).length;
+    await show(page, 'ui/Select', { value: 'a', options: [{ value: 'a', label: 'A' }] });
+    await pause(5200);
+    assert.equal(requests.filter(url => url.includes('/research')).length, before, 'Unmount must stop research polling');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${origin}/experiments/a`);
+    await page.getByRole('button', { name: 'Research', exact: true }).click();
+    await page.getByRole('combobox', { name: 'Research artifact source' }).selectOption('analysis/saved/experiment');
+    await page.getByRole('button', { name: /^Round 2 / }).click();
+    await page.getByRole('heading', { name: 'Round memo', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    console.log('PASS: research source isolation, failure/recovery history, slot accounting, sealed holdout and safe artifact rendering.');
+}
+
+// --------------------------------------------------------------------------- //
 // Entry point
 // --------------------------------------------------------------------------- //
 async function main() {
@@ -376,6 +441,7 @@ async function main() {
         console.log(`PASS: large plain-text markdown (${markdown.ms.toFixed(1)}ms) and date-only formatting.`);
         await checkReaders(page, origin);
         await checkExperiment(page, origin, requests);
+        await checkResearch(page, origin, requests);
         await checkSubmissions(page, origin);
         await checkHomeAndMobile(page, origin);
         assert.deepEqual(errors, [], 'Browser routes must not raise uncaught exceptions');

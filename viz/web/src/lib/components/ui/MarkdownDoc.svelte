@@ -20,6 +20,7 @@
 		variant = 'default',
 		experimentContext = null,
 		readOnly = false,
+		untrusted = false,
 		readOnlyMessage = 'Read-only mode: editing is disabled.'
 	}: {
 		label: string;
@@ -34,6 +35,7 @@
 		variant?: 'default' | 'experiment';
 		experimentContext?: ExperimentDocContext | null;
 		readOnly?: boolean;
+		untrusted?: boolean;
 		readOnlyMessage?: string;
 	} = $props();
 
@@ -55,7 +57,8 @@
 			const markdownBody = experimentDoc?.body ?? content;
 			return renderMarkdown(markdownBody, {
 				surface: linkSurface,
-				currentPath: linkCurrentPath ?? label
+				currentPath: linkCurrentPath ?? label,
+				untrusted
 			});
 		} catch {
 			return '<p>Failed to parse markdown.</p>';

@@ -207,6 +207,43 @@ class VizService:
             return local_payload
         return self._merge_local_and_remote_runs(local_payload, remote_payload, remote_source=remote_source)
 
+    def get_experiment_research(
+        self,
+        experiment_id: str,
+        *,
+        source: str = "current",
+        source_kind: str | None = None,
+        source_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self._is_remote_source(source_kind=source_kind, source_id=source_id):
+            return self._remote_call(
+                "get_experiment_research",
+                args=(experiment_id,),
+                kwargs={"source": source},
+                source_kind=source_kind,
+                source_id=source_id,
+            )
+        return self.adapter.get_experiment_research(experiment_id, source=source)
+
+    def get_experiment_research_document(
+        self,
+        experiment_id: str,
+        document: str,
+        *,
+        source: str = "current",
+        source_kind: str | None = None,
+        source_id: str | None = None,
+    ) -> dict[str, Any]:
+        if self._is_remote_source(source_kind=source_kind, source_id=source_id):
+            return self._remote_call(
+                "get_experiment_research_document",
+                args=(experiment_id, document),
+                kwargs={"source": source},
+                source_kind=source_kind,
+                source_id=source_id,
+            )
+        return self.adapter.get_experiment_research_document(experiment_id, document, source=source)
+
     def list_experiment_round_results(
         self,
         experiment_id: str,

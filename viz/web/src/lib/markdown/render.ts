@@ -6,6 +6,7 @@ export type MarkdownSurface = 'notes' | 'docs' | 'docs_numerai';
 export interface MarkdownRenderOptions {
 	surface?: MarkdownSurface | null;
 	currentPath?: string | null;
+	untrusted?: boolean;
 }
 
 function dirnamePosix(path: string): string {
@@ -280,6 +281,15 @@ function createRenderer(opts: MarkdownRenderOptions) {
 	const currentPath = opts.currentPath ?? '';
 
 	renderer.link = (token: Tokens.Link): string => {
+		if (opts.untrusted) {
+			try {
+				const url = new URL(token.href);
+				if (url.protocol === 'https:' || url.protocol === 'http:') {
+					return baseLink({ ...token, href: url.href });
+				}
+			} catch { /* Relative artifact links are opened through the artifact selector. */ }
+			return renderer.parser.parseInline(token.tokens);
+		}
 		if (!opts.surface) return baseLink(token);
 		const nextHref = rewriteHref(token.href, opts.surface, currentPath);
 		if (!nextHref) return baseLink(token);
@@ -296,6 +306,7 @@ function createRenderer(opts: MarkdownRenderOptions) {
 	};
 
 	renderer.html = (token: Tokens.HTML | Tokens.Tag): string => {
+		if (opts.untrusted) return escapeHtml(token.text);
 		const rawCodeBlock = extractRawHtmlCodeBlock(token.text);
 		if (!rawCodeBlock) return baseHtml(token);
 		return renderHighlightedCodeBlock(rawCodeBlock.code, rawCodeBlock.language);
@@ -304,19 +315,20 @@ function createRenderer(opts: MarkdownRenderOptions) {
 	renderer.table = (token: Tokens.Table): string => {
 		return `<div class="md-table-wrap">${baseTable(token).replace('<table>', '<table class="md-table">')}</div>`;
 	};
+	if (opts.untrusted) renderer.image = (token: Tokens.Image): string => escapeHtml(token.text);
 
 	return renderer;
 }
 
 export function renderMarkdown(content: string, opts: MarkdownRenderOptions = {}): string {
-	const resolved = { surface: opts.surface ?? null, currentPath: opts.currentPath ?? '' };
+	const resolved = { surface: opts.surface ?? null, currentPath: opts.currentPath ?? '', untrusted: opts.untrusted ?? false };
 	const rendered = marked.parse(content, { renderer: createRenderer(resolved) }) as string;
 	if (!resolved.surface) return rendered;
 	return rewriteHtmlAttributes(rendered, { surface: resolved.surface, currentPath: resolved.currentPath });
 }
 
 export function renderMarkdownInline(content: string, opts: MarkdownRenderOptions = {}): string {
-	const resolved = { surface: opts.surface ?? null, currentPath: opts.currentPath ?? '' };
+	const resolved = { surface: opts.surface ?? null, currentPath: opts.currentPath ?? '', untrusted: opts.untrusted ?? false };
 	const rendered = marked.parseInline(content, { renderer: createRenderer(resolved) }) as string;
 	if (!resolved.surface) return rendered;
 	return rewriteHtmlAttributes(rendered, { surface: resolved.surface, currentPath: resolved.currentPath });

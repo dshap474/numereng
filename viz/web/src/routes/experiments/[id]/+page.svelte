@@ -48,6 +48,7 @@
 	import RunDetailPanel from '$lib/components/ui/RunDetailPanel.svelte';
 	import HpoDetailPanel from '$lib/components/ui/HpoDetailPanel.svelte';
 	import EnsembleDetailPanel from '$lib/components/ui/EnsembleDetailPanel.svelte';
+	import ResearchPanel from '$lib/components/ui/ResearchPanel.svelte';
 	import { isLocalSource, withSourceHref, type SourceContext } from '$lib/source';
 
 	let {
@@ -73,7 +74,7 @@
 	let sortDirection = $state<'asc' | 'desc'>('desc');
 	let chartTab = $state<'charts' | 'composite' | 'target-analysis'>('charts');
 	let benchmarkSimilarityBmcMode = $state<'last200' | 'full'>('last200');
-	let pageTab = $state<'analysis' | 'progress' | 'runops'>('analysis');
+	let pageTab = $state<'analysis' | 'research' | 'progress' | 'runops'>('analysis');
 	let runOpsView = $state<'table' | 'chart'>('table');
 	let runOpsColumnPickerOpen = $state(false);
 	let runOpsHiddenColumns = $state<Set<string>>(new Set());
@@ -1427,20 +1428,20 @@
 {/snippet}
 
 	<div class="experiment-detail-theme -mx-8 -mt-14 md:-mt-8 -mb-8 flex flex-col h-screen">
-		<div class="analysis-top-toolbar flex items-center justify-between gap-4 border-b border-border flex-shrink-0 px-8">
-		<div class="min-w-0 py-2">
+		<div class="analysis-top-toolbar flex flex-col items-stretch gap-1 border-b border-border flex-shrink-0 px-4 py-2 md:flex-row md:items-center md:justify-between md:gap-4 md:px-8 md:py-0">
+		<div class="min-w-0 py-2 md:flex-1">
 			<div class="truncate text-sm font-semibold text-foreground">{data.experiment.name}</div>
 			<div class="mt-1 flex items-center gap-2 text-[10px] uppercase tracking-[0.24em] text-muted-foreground">
-				<span>{data.experiment.experiment_id}</span>
-				<span class="rounded border border-border/70 px-1.5 py-0.5 tracking-[0.18em]">{sourceLabel}</span>
+				<span class="truncate">{data.experiment.experiment_id}</span>
+				<span class="shrink-0 rounded border border-border/70 px-1.5 py-0.5 tracking-[0.18em]">{sourceLabel}</span>
 			</div>
 		</div>
-		<div class="pill-tabs" aria-label="Experiment section">
-		{#each [['analysis', 'Analysis'], ['progress', 'Progress'], ['runops', 'Run Ops']] as [key, label] (key)}
+		<div class="pill-tabs w-full justify-between md:w-auto" aria-label="Experiment section">
+		{#each [['analysis', 'Analysis'], ['research', 'Research'], ['progress', 'Progress'], ['runops', 'Run Ops']] as [key, label] (key)}
 			<button
 				type="button"
 				class={`pill-tab ${pageTab === key ? 'pill-tab-active' : ''}`}
-				onclick={() => (pageTab = key as 'analysis' | 'progress' | 'runops')}
+				onclick={() => (pageTab = key as 'analysis' | 'research' | 'progress' | 'runops')}
 			>{label}</button>
 		{/each}
 		</div>
@@ -1590,6 +1591,10 @@
 			</div>
 		</div>
 
+	{:else if pageTab === 'research'}
+		{#key `${data.experiment.experiment_id}:${data.source.source_kind}:${data.source.source_id}`}
+			<ResearchPanel experimentId={data.experiment.experiment_id} source={data.source} />
+		{/key}
 	{:else if pageTab === 'progress'}
 		{@const inFlightCount = progressCounts.queued + progressCounts.training}
 		{@const completionPercent =

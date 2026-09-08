@@ -33,6 +33,7 @@ from numereng.features.scoring.summary_metrics import (
     normalize_shared_run_metrics,
 )
 from numereng.features.store import resolve_workspace_layout, resolve_workspace_layout_from_store_root
+from numereng_viz.research import read_research, read_research_document
 
 logger = logging.getLogger(__name__)
 
@@ -2214,6 +2215,14 @@ class VizStoreAdapter:
             )
         payload.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
         return payload
+
+    def get_experiment_research(self, experiment_id: str, *, source: str = "current") -> dict[str, Any]:
+        return read_research(self._resolve_experiment_dir(experiment_id), source=source)
+
+    def get_experiment_research_document(
+        self, experiment_id: str, document: str, *, source: str = "current"
+    ) -> dict[str, Any]:
+        return read_research_document(self._resolve_experiment_dir(experiment_id), document, source=source)
 
     def list_experiment_round_results(self, experiment_id: str) -> list[dict[str, Any]]:
         _ensure_safe_id(experiment_id, label="experiment_id")
