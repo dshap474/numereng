@@ -14,9 +14,11 @@ import os
 import plistlib
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+from contextlib import chdir
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
@@ -26,6 +28,8 @@ from urllib.request import ProxyHandler, Request, build_opener
 # --------------------------------------------------------------------------- #
 
 ROOT = Path(__file__).resolve().parent.parent
+with chdir(ROOT):
+    ROOT = Path.cwd()  # Canonical filesystem spelling, including on macOS.
 HOST = "numereng.localhost"
 ADMIN = os.environ.get("DEV_PROXY_ADMIN", "http://127.0.0.1:2019")
 SERVER_ID = "local-dev-server"
@@ -55,6 +59,19 @@ def check():
     if server.get("@id") != SERVER_ID:
         raise RuntimeError("The Caddy endpoint does not belong to the shared local dev proxy.")
     return server, etag
+
+
+def check_https() -> None:
+    result = subprocess.run(
+        ["/usr/bin/curl", "--noproxy", "*", "-fsS", "--max-time", "5", "https://localhost"],
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode:
+        raise RuntimeError(
+            "Local proxy HTTPS is not ready or its certificate is not trusted. "
+            "Run `just dev-setup` and approve the macOS certificate prompt.\n" + result.stderr.strip()
+        )
 
 
 def route(port: int | None) -> None:
@@ -118,19 +135,7 @@ http://:80 {
     return config
 
 
-def setup() -> None:
-    if sys.platform != "darwin":
-        raise RuntimeError("Automatic proxy setup supports macOS. Use DEV_PROXY=0 for direct local ports elsewhere.")
-    caddy = shutil.which("caddy")
-    if not caddy:
-        raise RuntimeError("Install Caddy first: brew install caddy")
-    # Never replace another Caddy service on the admin endpoint.
-    try:
-        request("/config/")
-    except URLError:
-        pass
-    else:
-        check()
+def install_service(caddy: str) -> None:
     config = initial_config(caddy)
     certificate = SUPPORT / "data/caddy/pki/authorities/local/root.crt"
     with tempfile.TemporaryDirectory(prefix="numereng-dev-setup-") as directory:
@@ -154,7 +159,7 @@ def setup() -> None:
             return shlex.quote(str(path))
 
         script = f"""#!/bin/sh
-# Install the shared loopback-only Caddy service and Numereng's local name/trust.
+# Install the shared loopback-only Caddy service and Numereng's local name.
 # USAGE: invoked by just dev-setup through the macOS administrator dialog.
 set -eu
 
@@ -171,7 +176,7 @@ if ! launchctl print system/{SERVICE} >/dev/null 2>&1; then
 fi
 
 # --------------------------------------------------------------------------- #
-# System hostname and local certificate trust
+# System hostname and certificate generation
 # --------------------------------------------------------------------------- #
 if ! awk '$1 == "127.0.0.1" {{ for (i=2; i<=NF; i++) if ($i == "{HOST}") found=1 }}
     END {{ exit !found }}' /etc/hosts; then
@@ -187,17 +192,63 @@ until [ -f {q(certificate)} ]; do
     fi
     sleep 0.2
 done
-security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain {q(certificate)}
 """
         installer = stage / "install.sh"
         installer.write_text(script)
-        print("Installing the local Caddy service, hostname, and HTTPS trust; macOS will request administrator access.")
+        print("Installing the local Caddy service and hostname; macOS will request administrator access.", flush=True)
         command = f"/bin/sh {q(installer)}"
         subprocess.run(
             ["osascript", "-e", f"do shell script {json.dumps(command)} with administrator privileges"],
             check=True,
         )
+
+
+def setup() -> None:
+    if sys.platform != "darwin":
+        raise RuntimeError("Automatic proxy setup supports macOS. Use DEV_PROXY=0 for direct local ports elsewhere.")
+    caddy = shutil.which("caddy")
+    if not caddy:
+        raise RuntimeError("Install Caddy first: brew install caddy")
+    # Never replace another Caddy service on the admin endpoint.
+    installed = False
+    try:
+        request("/config/")
+    except URLError:
+        pass
+    else:
+        check()
+        try:
+            installed = DAEMON.exists() and socket.gethostbyname(HOST) == "127.0.0.1"
+        except socket.gaierror:
+            pass
+    if not installed:
+        install_service(caddy)
     check()
+    try:
+        check_https()
+    except RuntimeError:
+        # Only the public certificate crosses out of the root-owned service.
+        authority, _ = request("/pki/ca/local")
+        with tempfile.TemporaryDirectory(prefix="numereng-dev-trust-") as directory:
+            certificate = Path(directory) / "root.crt"
+            certificate.write_text(authority["root_certificate"])
+            print("Trusting local HTTPS for your macOS account; approve the certificate prompt.", flush=True)
+            # Run in the user's interactive session, never inside privileged osascript.
+            subprocess.run(
+                [
+                    "/usr/bin/security",
+                    "add-trusted-cert",
+                    "-r",
+                    "trustRoot",
+                    "-p",
+                    "ssl",
+                    "-k",
+                    str(Path.home() / "Library/Keychains/login.keychain-db"),
+                    str(certificate),
+                ],
+                check=True,
+            )
+        check_https()
     print("Local HTTPS ready. Run `just dev` to open https://numereng.localhost.")
 
 
@@ -215,6 +266,7 @@ def main() -> None:
         setup()
     elif args.command == "check":
         check()
+        check_https()
     elif args.command == "down":
         route(None)
     elif args.port is None or not 1 <= args.port <= 65535:

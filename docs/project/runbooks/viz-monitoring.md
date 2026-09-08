@@ -21,6 +21,7 @@
 
 ## Common recovery paths
 
+- If `just dev` reports missing HTTPS trust, run `just dev-setup` in your logged-in macOS session and approve the certificate prompt. Setup reuses the installed proxy. Certificate approval runs as your user, separately from the administrator service installer.
 - If charts are missing for older runs, backfill canonical scoring artifacts through store tooling.
 - If monitor state is stale, inspect lifecycle reconciliation before changing frontend code.
 - If the API is healthy but the UI is stale, inspect the read-only backend routes before touching Svelte code.

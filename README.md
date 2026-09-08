@@ -69,8 +69,10 @@ just dev
 
 For the named HTTPS URL on macOS, install Caddy (`brew install caddy`) and run
 `just dev-setup` once before `just dev`. Setup requests administrator access to
-install a shared loopback-only Caddy service, add the local hostname, and trust
-its local certificate authority. The proxy starts at boot and can serve other
+install a shared loopback-only Caddy service and add the local hostname. A separate
+macOS certificate prompt trusts its local certificate authority for your account.
+Rerunning setup reuses the installed service and checks HTTPS trust before reporting
+success. The proxy starts at boot and can serve other
 projects; `just kill` removes only this checkout's route and stops its processes.
 `just dev` reuses a healthy stack and opens the browser. Internal ports fall
 forward when occupied. Run `just help` to see all commands.

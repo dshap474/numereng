@@ -45,7 +45,8 @@ owned_pid() {
 	managed_pid=$(cat "$1")
 	case "$managed_pid" in ''|*[!0-9]*) return 1 ;; esac
 	managed_cwd=$(lsof -a -p "$managed_pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
-	[ "$managed_cwd" = "$2" ] || return 1
+	# Filesystem identity also handles symlinks and macOS path-case aliases.
+	[ "$managed_cwd" -ef "$2" ] || return 1
 	managed_command=$(ps -p "$managed_pid" -o command=) || return 1
 	case "$managed_command" in *"$3"*) printf '%s\n' "$managed_pid" ;; *) return 1 ;; esac
 }
