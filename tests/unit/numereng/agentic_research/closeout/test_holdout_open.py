@@ -207,3 +207,29 @@ def test_program_closeout_verifies_frozen_common_population_not_run_era_order(
 
     assert record is not None and record["sealed"] is True
     assert len(calls) == 1
+
+
+def test_holdout_uses_frozen_ender60_metric(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / ".numereng"
+    _frozen_experiment(root, ("run_a",))
+    experiment = merge_experiment_metadata(
+        store_root=root,
+        experiment_id=EXP_ID,
+        updates={
+            ar_types.EVALUATION_METADATA_KEY: {
+                "payout_target": "target_ender_60",
+                "primary_metric": "bmc_last_200_eras_ender60.mean",
+            }
+        },
+    )
+    monkeypatch.setattr(
+        evidence,
+        "score_run_eras",
+        lambda **kwargs: {
+            "bmc_last_200_eras": {"mean": 0.9},
+            "bmc_last_200_eras_ender60": {"mean": -0.02},
+        },
+    )
+    result = evidence._open_holdout(experiment=experiment, believed_best=_recipe_group(("run_a",)), store_root=root)
+    assert result["primary_metric"] == "bmc_last_200_eras_ender60.mean"
+    assert result["holdout_primary_mean"] == -0.02

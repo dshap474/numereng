@@ -22,6 +22,7 @@ from numereng.features.experiments import (
     ExperimentScoreRoundResult,
     ExperimentTrainResult,
     create_experiment,
+    merge_experiment_metadata,
 )
 from numereng.features.scoring import metrics as scoring_metrics
 from numereng.features.scoring import run_service as scoring_run_service
@@ -97,6 +98,7 @@ def _write_catalog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "id": [f"id{index}" for index in range(n)],
             "target": targets,
             "target_ender_20": targets,
+            "target_ender_60": [1.0 - value for value in targets],
             "target_cyrusd_20": targets,
             "target_cyrusd_60": targets[:-20] + [None] * 20,
             "feature_f1": [float(index % 7) for index in range(n)],
@@ -850,10 +852,16 @@ def test_catalog_rejects_non_comparable_training_profiles_before_dataset_access(
         boundary.resolve_research_catalog(payload, data_root=tmp_path / "missing")
 
 
+@pytest.mark.parametrize("evaluation_target", ["target_ender_20", "target_ender_60"])
 def test_common_population_filters_partial_horizon_labels_and_scores_real_fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evaluation_target: str
 ) -> None:
     store_root, experiment_dir, source = _setup(tmp_path, monkeypatch)
+    merge_experiment_metadata(
+        store_root=store_root,
+        experiment_id=EXPERIMENT_ID,
+        updates={ar_types.EVALUATION_TARGET_METADATA_KEY: evaluation_target},
+    )
     seams = _install_seams(monkeypatch, store_root)
     seams.train_queue = [("run-base", 0.11)]
     research_module.run_research(
@@ -888,7 +896,7 @@ def test_common_population_filters_partial_horizon_labels_and_scores_real_fixtur
         predictions_path,
         ["prediction"],
         "target_cyrusd_20",
-        ["target_ender_20"],
+        [evaluation_target],
         "v5.2",
         True,
         client=_Client(),  # type: ignore[arg-type]
@@ -904,9 +912,17 @@ def test_common_population_filters_partial_horizon_labels_and_scores_real_fixtur
         era_filter=era_filter,
         data_root=store_root / "datasets",
     )
-    assert summaries["bmc_last_200_eras"].loc["prediction", "mean"] == pytest.approx(
-        summaries["bmc"].loc["prediction", "mean"]
+    suffix = "_ender60" if evaluation_target == "target_ender_60" else ""
+    assert evaluation["payout_target"] == evaluation_target
+    assert evaluation["primary_metric"] == f"bmc_last_200_eras{suffix}.mean"
+    assert evaluation["scoring_targets"] == [evaluation_target]
+    assert summaries[f"bmc_last_200_eras{suffix}"].loc["prediction", "mean"] == pytest.approx(
+        summaries[f"bmc{suffix}"].loc["prediction", "mean"]
     )
+    if suffix:
+        assert summaries["bmc_last_200_eras_ender60"].loc["prediction", "mean"] == pytest.approx(
+            -summaries["bmc_last_200_eras"].loc["prediction", "mean"]
+        )
     assert provenance["joins"]["predictions_rows"] == len(expected)
 
 
@@ -1097,3 +1113,79 @@ def test_search_population_cannot_fall_back_to_holdout(
         scoring_run_service._resolve_loop_visible_era_filter(
             store_root=store_root, run_manifest={"experiment_id": EXPERIMENT_ID}
         )
+
+
+# --------------------------------------------------------------------------- #
+# Explicit evaluation target: selection, diagnostic identity, and resume
+# --------------------------------------------------------------------------- #
+
+
+def test_explicit_target_drives_report_and_reuse_without_native_fallback(tmp_path: Path) -> None:
+    from numereng.agentic_research.engine import context
+    from numereng.features.experiments.service import link_run_to_experiment
+
+    root = tmp_path / ".numereng"
+    experiment = create_experiment(store_root=root, experiment_id=EXPERIMENT_ID)
+    experiment = merge_experiment_metadata(
+        store_root=root,
+        experiment_id=EXPERIMENT_ID,
+        updates={
+            ar_types.EVALUATION_METADATA_KEY: {
+                "payout_target": "target_ender_60",
+                "primary_metric": "bmc_last_200_eras_ender60.mean",
+            }
+        },
+    )
+    for run_id, native, ender20, ender60 in (
+        ("a", "target_ender_60", 0.9, -0.1),
+        ("b", "target_cyrusd_20", 0.1, 0.2),
+    ):
+        _write_json(root / "runs" / run_id / "run.json", {"data": {"target_col": native}, "status": "FINISHED"})
+        _write_json(
+            root / "runs" / run_id / "metrics.json",
+            {
+                "bmc_last_200_eras": {"mean": ender20},
+                "bmc_last_200_eras_ender60": {"mean": ender60},
+                "bmc_ender60": {"mean": ender60},
+                "fnc": {"mean": 0.8},
+                "fnc_ender60": {"mean": -0.2},
+            },
+        )
+        link_run_to_experiment(root=root, manifest_path=experiment.manifest_path, run_id=run_id)
+    report = context.safe_report(root=root, experiment_id=EXPERIMENT_ID)
+    assert report is not None
+    assert [row.run_id for row in report.rows] == ["b", "a"]
+    assert [row.bmc_last_200_eras_mean for row in report.rows] == [0.2, -0.1]
+    assert [row.fnc_mean for row in report.rows] == [-0.2, 0.8]
+    assert all(row.cwmm_mean is None for row in report.rows)
+    _write_json(root / "runs" / "b" / "metrics.json", {"bmc_last_200_eras": {"mean": 0.9}, "fnc": {"mean": 0.8}})
+    assert context.run_primary_metric_from_disk(root=root, run_id="b", experiment=experiment) is None
+    assert (
+        context.common_target_metric(
+            root=root, run_id="b", experiment=experiment, metric="fnc", metrics={"fnc": {"mean": 0.8}}
+        )
+        is None
+    )
+
+
+def test_explicit_evaluation_target_is_pinned_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, experiment_dir, source = _setup(tmp_path, monkeypatch)
+    experiment = merge_experiment_metadata(
+        store_root=root,
+        experiment_id=EXPERIMENT_ID,
+        updates={ar_types.EVALUATION_TARGET_METADATA_KEY: "target_ender_60"},
+    )
+    experiment = research_module._prepare_program_startup(
+        root=root, experiment=experiment, config=source, budget_rounds=2
+    )
+    research_module._compare_resume_identity(experiment, config=source)
+    original = experiment.metadata[ar_types.EVALUATION_METADATA_KEY]
+    alternate = boundary.resolve_research_catalog(boundary.load_training_config_json(source))["evaluation"]
+    assert original["fingerprint"] != alternate["fingerprint"]
+    experiment = merge_experiment_metadata(
+        store_root=root,
+        experiment_id=EXPERIMENT_ID,
+        updates={ar_types.EVALUATION_TARGET_METADATA_KEY: "target_ender_20"},
+    )
+    with pytest.raises(ar_types.AgenticResearchValidationError, match="evaluation_identity_mismatch"):
+        research_module._compare_resume_identity(experiment, config=source)

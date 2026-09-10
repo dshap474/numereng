@@ -368,7 +368,10 @@ def _train_and_score(
     # was requested and idempotent once frozen.
     freeze_experiment_holdout(store_root=root, experiment_id=experiment.experiment_id, run_id=trained.run_id)
     boundary.assert_model_baseline_identity(experiment, load_training_config_json(config_path))
-    if not reused or context.run_primary_metric_from_disk(root=root, run_id=trained.run_id) is None:
+    if (
+        not reused
+        or context.run_primary_metric_from_disk(root=root, run_id=trained.run_id, experiment=experiment) is None
+    ):
         with bind_launch_metadata(source="feature.agentic_research.score_round", operation_type="run", job_type="run"):
             score_experiment_round(
                 store_root=root, experiment_id=experiment.experiment_id, round=round_label, stage=ar_types.SCORING_STAGE
@@ -378,18 +381,22 @@ def _train_and_score(
     metrics = context.load_run_metrics(root=root, run_id=trained.run_id)
     metric_value = getattr(row, ar_types.PRIMARY_METRIC_FIELD) if row is not None else None
     if metric_value is None:
-        metric_value = context.metric_from_metrics(metrics, ar_types.PRIMARY_METRIC)
+        metric_value = context.metric_from_metrics(metrics, context.primary_metric(experiment))
     metric_value = ar_types.optional_float(metric_value)
     if metric_value is None:
         raise AgenticResearchValidationError(f"agentic_research_primary_score_missing:{trained.run_id}")
     fnc_value = row.fnc_mean if row is not None else None
     if fnc_value is None:
-        fnc_value = context.metric_from_metrics(metrics, "fnc.mean")
+        fnc_value = context.common_target_metric(
+            root=root, run_id=trained.run_id, experiment=experiment, metric="fnc", metrics=metrics
+        )
     return (
         trained.run_id,
         metric_value,
         fnc_value,
-        context.metric_from_metrics(metrics, context.BENCHMARK_CORR_METRIC),
+        context.metric_from_metrics(
+            metrics, context.primary_metric(experiment).removesuffix(".mean") + ".avg_corr_with_benchmark"
+        ),
     )
 
 
@@ -1062,7 +1069,7 @@ def _prepare_program_startup(
     source = Path(config)
     copied = boundary.copy_baseline_config(experiment=experiment, source=source)
     payload = load_training_config_json(copied)
-    catalog = boundary.resolve_research_catalog(payload)
+    catalog = _resolve_catalog(experiment, payload)
     seed_path = catalog["seed_path"]
     evaluation = catalog["evaluation"]
     if not isinstance(evaluation, dict):
@@ -1093,6 +1100,16 @@ def _prepare_program_startup(
     if holdout_metadata is not None:
         updates[holdout.METADATA_KEY] = holdout_metadata
     return merge_experiment_metadata(store_root=root, experiment_id=experiment.experiment_id, updates=updates)
+
+
+def _resolve_catalog(experiment: ExperimentRecord, payload: dict[str, object]) -> dict[str, object]:
+    """Use an explicitly authored target while preserving historical default evaluations."""
+    target = experiment.metadata.get(ar_types.EVALUATION_TARGET_METADATA_KEY)
+    if target is None:
+        return boundary.resolve_research_catalog(payload)
+    if not isinstance(target, str) or not target.strip():
+        raise AgenticResearchValidationError("agentic_research_evaluation_target_invalid")
+    return boundary.resolve_research_catalog(payload, evaluation_target=target)
 
 
 def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path | None) -> None:
@@ -1127,7 +1144,7 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
         raise AgenticResearchValidationError("agentic_research_evaluation_identity_mismatch") from exc
     if actual_benchmark != current_evaluation["benchmark"]:
         raise AgenticResearchValidationError("agentic_research_evaluation_identity_mismatch")
-    catalog = boundary.resolve_research_catalog(pinned_payload)
+    catalog = _resolve_catalog(experiment, pinned_payload)
     resolved_evaluation = catalog.get("evaluation")
     if not isinstance(current_evaluation, dict) or not isinstance(resolved_evaluation, dict):
         raise AgenticResearchValidationError("agentic_research_evaluation_identity_missing")
@@ -1147,6 +1164,8 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
         "dataset_scope",
         "split_policy",
         "scoring_targets",
+        "payout_target",
+        "primary_metric",
         "admitted_targets",
         "target_horizons",
         "feature_sets",

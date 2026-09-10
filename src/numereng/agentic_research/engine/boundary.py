@@ -1,4 +1,8 @@
-"""Decision-to-config boundary: allowlist, caps, dedup, and reuse guard."""
+"""Decision-to-config boundary: allowlist, caps, dedup and frozen evaluation.
+
+USAGE:
+    catalog = resolve_research_catalog(config, evaluation_target="target_ender_60")
+"""
 
 from __future__ import annotations
 
@@ -20,7 +24,11 @@ from numereng.features.experiments import (
     ExperimentTrainResult,
     link_run_to_experiment,
 )
-from numereng.features.scoring.metrics import DEFAULT_PAYOUT_TARGET_COL, filter_common_benchmark_rows
+from numereng.features.scoring.metrics import (
+    DEFAULT_PAYOUT_TARGET_COL,
+    _target_metric_alias,
+    filter_common_benchmark_rows,
+)
 from numereng.features.training.cv import era_cv_splits
 from numereng.features.training.errors import TrainingError, TrainingModelError
 from numereng.features.training.model_factory import resolve_research_seed_param, validate_research_model_params
@@ -454,7 +462,15 @@ def evaluation_identity(experiment: ExperimentRecord) -> dict[str, object]:
     return raw
 
 
-def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | None = None) -> dict[str, object]:
+def contribution_metric_path(metric: str, target: str) -> str:
+    """Resolve an existing scorer metric without changing the global payout target."""
+    suffix = "" if target == DEFAULT_PAYOUT_TARGET_COL else f"_{_target_metric_alias(target)}"
+    return f"{metric}{suffix}.mean"
+
+
+def resolve_research_catalog(
+    payload: dict[str, object], *, data_root: Path | None = None, evaluation_target: str | None = None
+) -> dict[str, object]:
     """Resolve the finite catalog and one common, content-addressed ranking population."""
     seed_path = resolve_seed_path_from_config(payload)
     _validate_wrapper_params(payload)
@@ -520,7 +536,7 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
     targets = [name for name in columns if name == "target" or name.startswith("target_")]
     if not targets:
         raise ar_types.AgenticResearchValidationError("agentic_research_targets_empty")
-    payout = DEFAULT_PAYOUT_TARGET_COL
+    payout = evaluation_target if evaluation_target is not None else DEFAULT_PAYOUT_TARGET_COL
     if payout not in columns and payout != "target":
         raise ar_types.AgenticResearchValidationError(f"agentic_research_payout_target_missing:{payout}")
     source_frame = _common_label_frame(
@@ -542,6 +558,8 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
         admitted.append({"target": target, "horizon": horizon})
     if not admitted:
         raise ar_types.AgenticResearchValidationError("agentic_research_no_admitted_targets")
+    if payout not in horizons:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_evaluation_target_not_admitted:{payout}")
     if data.get("target_col") not in horizons:
         raise ar_types.AgenticResearchValidationError(f"agentic_research_target_not_admitted:{data.get('target_col')}")
     required_embargo = max(default_embargo_for_horizon(item["horizon"]) for item in admitted)  # type: ignore[arg-type]
@@ -597,7 +615,7 @@ def resolve_research_catalog(payload: dict[str, object], *, data_root: Path | No
     common_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
     population_fingerprint = holdout.population_fingerprint(common_keys)
     identity = {
-        "primary_metric": ar_types.PRIMARY_METRIC,
+        "primary_metric": contribution_metric_path("bmc_last_200_eras", payout),
         "payout_target": payout if payout in columns else targets[0],
         "scoring_targets": [payout if payout in columns else targets[0]],
         "required_embargo_eras": required_embargo,
@@ -673,6 +691,14 @@ def refresh_evaluation_partition(evaluation: dict[str, object], spec: holdout.Ho
             "benchmark": evaluation.get("benchmark"),
             "model_baseline": evaluation.get("model_baseline"),
             "split": evaluation.get("split_policy"),
+            **(
+                {
+                    "evaluation_target": evaluation.get("payout_target"),
+                    "primary_metric": evaluation.get("primary_metric"),
+                }
+                if evaluation.get("payout_target") not in (None, DEFAULT_PAYOUT_TARGET_COL)
+                else {}
+            ),
         }
     )
 

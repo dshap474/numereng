@@ -111,3 +111,13 @@ proposal-only transport before evidence or holdout side effects.
 Remote authoring pushes send the literal program, pinned baseline, and initial authoring settings.
 They exclude state, journal, round memos, generated configs, run plans, and reports, and compare
 established execution/evaluation/holdout identity before overwriting any authored file.
+
+### Explicit evaluation target
+
+Before starting a new experiment, use `merge_experiment_metadata` to set
+`agentic_research_evaluation_target` to a locally available target such as `target_ender_60`.
+The default remains `target_ender_20`. Startup freezes that target and requests its existing
+labeled scorer outputs. Ender60 research ranks on `bmc_last_200_eras_ender60.mean` and reports
+common-target diagnostics; missing diagnostics remain null. Resume rejects a changed target.
+Closeout reads the same frozen metric. This setting does not change the global payout target or
+the native metrics shown in general run reports.

@@ -1,4 +1,8 @@
-"""Shared types, exceptions, constants, and small utilities."""
+"""Shared research types, constants and small utilities.
+
+USAGE:
+    from numereng.agentic_research.engine.types import AgenticResearchValidationError
+"""
 
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ BASELINE_SOURCE_METADATA_KEY = "agentic_research_baseline_source"
 BASELINE_SHA_METADATA_KEY = "agentic_research_baseline_sha256"
 PROGRAM_SHA_METADATA_KEY = "agentic_research_program_sha256"
 EVALUATION_METADATA_KEY = "agentic_research_evaluation"
+EVALUATION_TARGET_METADATA_KEY = "agentic_research_evaluation_target"
 MAX_SEEDS_PER_ROUND = 3
 
 AGENTIC_DIRNAME, STATE_FILENAME, JOURNAL_FILENAME = "agentic_research", "state.json", "journal.jsonl"

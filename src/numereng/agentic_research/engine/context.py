@@ -1,10 +1,14 @@
-"""Bounded context assembly."""
+"""Assemble bounded research context under the frozen evaluation target.
+
+USAGE:
+    report = safe_report(root=Path(".numereng"), experiment_id="my-experiment")
+"""
 
 from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,17 +21,32 @@ from numereng.features.experiments import (
     ExperimentRecord,
     ExperimentReport,
     ExperimentReportRow,
+    get_experiment,
     report_experiment,
 )
-from numereng.features.scoring.metrics import DEFAULT_PAYOUT_TARGET_COL
+from numereng.features.scoring.metrics import DEFAULT_PAYOUT_TARGET_COL, _target_metric_alias
 from numereng.features.training.repo import resolve_metrics_path
 
 
 def safe_report(*, root: Path, experiment_id: str) -> ExperimentReport | None:
     try:
-        return report_experiment(
-            store_root=root, experiment_id=experiment_id, metric=ar_types.PRIMARY_METRIC, limit=ar_types.REPORT_LIMIT
+        experiment = get_experiment(store_root=root, experiment_id=experiment_id)
+        report = report_experiment(
+            store_root=root, experiment_id=experiment_id, metric=primary_metric(experiment), limit=ar_types.REPORT_LIMIT
         )
+        if primary_metric(experiment) == ar_types.PRIMARY_METRIC:
+            return report
+        rows = []
+        for row in report.rows:
+            metrics = load_run_metrics(root=root, run_id=row.run_id)
+            values = {
+                f"{name}_mean": common_target_metric(
+                    root=root, run_id=row.run_id, experiment=experiment, metric=name, metrics=metrics
+                )
+                for name in ("corr", "fnc", "bmc", "bmc_last_200_eras", "mmc", "cwmm")
+            }
+            rows.append(replace(row, **values))
+        return replace(report, rows=tuple(rows))
     except ExperimentError:
         return None
 
@@ -52,12 +71,12 @@ def build_context(
         payout_target = str(evaluation["payout_target"])
     assembled = {
         "objective": {
-            "primary_metric": ar_types.PRIMARY_METRIC_FIELD,
-            "tie_break": "bmc_mean",
+            "primary_metric": primary_metric(experiment),
+            "tie_break": boundary.contribution_metric_path("bmc", payout_target),
             "sanity_checks": ["corr_mean", "mmc_mean", "cwmm_mean", "fnc_mean"],
             "scoring_stage": ar_types.SCORING_STAGE,
-            # The scoring layer owns the payout frame; mirror it rather than keeping a shadow constant.
             "payout_target": payout_target,
+            "report_fields": "BMC/CORR/FNC/MMC fields use the frozen evaluation target; missing metrics stay null.",
         },
         "experiment": {
             "experiment_id": experiment.experiment_id,
@@ -298,8 +317,44 @@ def metric_from_metrics(metrics: dict[str, object] | None, dotted: str) -> float
     return float(value) if isinstance(value, (int, float)) else None
 
 
-def run_primary_metric_from_disk(*, root: Path, run_id: str) -> float | None:
-    return metric_from_metrics(load_run_metrics(root=root, run_id=run_id), ar_types.PRIMARY_METRIC)
+def primary_metric(experiment: ExperimentRecord) -> str:
+    """Read the frozen objective; retain the default for historical research."""
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    metric = evaluation.get("primary_metric") if isinstance(evaluation, dict) else None
+    return metric if isinstance(metric, str) else ar_types.PRIMARY_METRIC
+
+
+def common_target_metric(
+    *, root: Path, run_id: str, experiment: ExperimentRecord, metric: str, metrics: dict[str, object] | None
+) -> float | None:
+    """Read target-specific diagnostics without falling back to another training target."""
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    if not isinstance(evaluation, dict) or primary_metric(experiment) == ar_types.PRIMARY_METRIC:
+        return metric_from_metrics(metrics, f"{metric}.mean")
+    target = str(evaluation["payout_target"])
+    if metric in ("bmc", "bmc_last_200_eras", "mmc"):
+        path = boundary.contribution_metric_path(metric, target)
+    elif metric in ("corr", "fnc"):
+        try:
+            manifest = json.loads((root / "runs" / run_id / "run.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        native = ar_types.get_dotted(manifest, "data.target_col")
+        if not isinstance(native, str):
+            return None
+        suffix = "" if native == target else f"_{_target_metric_alias(target)}"
+        path = f"{metric}{suffix}.mean"
+    else:
+        # CWMM is not computed for non-payout targets by the scorer.
+        return None
+    return metric_from_metrics(metrics, path)
+
+
+def run_primary_metric_from_disk(
+    *, root: Path, run_id: str, experiment: ExperimentRecord | None = None
+) -> float | None:
+    metric = primary_metric(experiment) if experiment is not None else ar_types.PRIMARY_METRIC
+    return metric_from_metrics(load_run_metrics(root=root, run_id=run_id), metric)
 
 
 def run_fnc_mean_from_disk(*, root: Path, run_id: str) -> float | None:

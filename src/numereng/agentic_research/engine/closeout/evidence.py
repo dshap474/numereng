@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from numereng.agentic_research.engine import aggregate, boundary, memory
+from numereng.agentic_research.engine import aggregate, boundary, context, memory
 from numereng.agentic_research.engine import types as ar_types
 from numereng.agentic_research.engine.closeout import types as ct
 from numereng.config.training import load_training_config_json
@@ -239,7 +239,7 @@ def _open_holdout(
         payload = score_run_eras(
             run_id=run_id, era_filter=era_filter, store_root=store_root, stage=ar_types.SCORING_STAGE
         )
-        per_run[run_id] = ar_types.get_dotted(payload, ar_types.PRIMARY_METRIC)
+        per_run[run_id] = ar_types.get_dotted(payload, context.primary_metric(experiment))
     values = [value for value in per_run.values() if isinstance(value, (int, float)) and not isinstance(value, bool)]
     record: dict[str, object] = {
         "enabled": True,
@@ -250,7 +250,7 @@ def _open_holdout(
         "fingerprint": spec.fingerprint,
         "recipe_key": believed_best.recipe_key,
         "run_ids": run_ids,
-        "primary_metric": ar_types.PRIMARY_METRIC,
+        "primary_metric": context.primary_metric(experiment),
         "per_run_primary": per_run,
         "holdout_primary_mean": (sum(values) / len(values)) if values else None,
         "search_trio_mean": believed_best.trio_mean,
