@@ -1,4 +1,8 @@
-"""Score persisted run predictions using canonical run scoring."""
+"""Score persisted predictions against canonical and frozen research populations.
+
+USAGE:
+    score_run(run_id="example-run", store_root=".numereng")
+"""
 
 from __future__ import annotations
 
@@ -26,6 +30,7 @@ from numereng.features.training.repo import (
     DEFAULT_DATASETS_DIR,
     resolve_data_version_root,
     resolve_metrics_path,
+    resolve_output_locations,
     resolve_run_manifest_path,
     resolve_score_provenance_path,
     save_metrics,
@@ -36,6 +41,7 @@ from numereng.features.training.repo import (
 )
 from numereng.features.training.run_log import log_error, log_info, resolve_run_log_path
 from numereng.features.training.service import (
+    attach_baseline_predictions_frame,
     build_results_benchmark_payload,
     resolve_benchmark_source,
     resolve_model_baseline_identity,
@@ -358,6 +364,20 @@ def _common_evaluation_filter(
         columns = [era_col, id_col, *[str(target) for target in targets]]
         frames.append(pq.read_table(path, columns=columns).to_pandas(ignore_metadata=True))
     common = pd.concat(frames, ignore_index=True).dropna(subset=[str(target) for target in targets])
+    model_source = evaluation.get("model_baseline_source")
+    if isinstance(model_source, dict):
+        if resolve_model_baseline_identity(model_source) != evaluation.get("model_baseline"):
+            raise TrainingError("training_score_model_baseline_identity_mismatch")
+        _, baselines_dir, _, _, _ = resolve_output_locations(model_source, None, "research_identity")
+        model_config = _as_mapping(model_source.get("model"))
+        attachment = attach_baseline_predictions_frame(
+            common,
+            baseline_spec=_as_mapping(model_config.get("baseline")),
+            era_col=era_col,
+            id_col=id_col,
+            baselines_dir=baselines_dir,
+        )
+        common = attachment.frame
     population_eras = evaluation.get("population_eras")
     if not isinstance(population_eras, list):
         raise TrainingError("training_score_evaluation_identity_invalid")

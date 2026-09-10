@@ -121,3 +121,8 @@ labeled scorer outputs. Ender60 research ranks on `bmc_last_200_eras_ender60.mea
 common-target diagnostics; missing diagnostics remain null. Resume rejects a changed target.
 Closeout reads the same frozen metric. This setting does not change the global payout target or
 the native metrics shown in general run reports.
+
+When training consumes a fixed baseline column, startup also intersects the common row population
+with that model input and excludes validation folds whose training eras have no teacher-backed
+rows. Scoring rebuilds the same input intersection and checks its content identity. These exclusions
+are established before fitting; they cannot be silently applied to an already frozen experiment.

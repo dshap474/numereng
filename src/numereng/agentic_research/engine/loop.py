@@ -1158,6 +1158,8 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
         "population_fingerprint",
         "dataset_fingerprints",
         "model_baseline",
+        "model_baseline_source",
+        "excluded_model_validation_eras",
         "benchmark",
         "data_version",
         "dataset_variant",

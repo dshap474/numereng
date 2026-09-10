@@ -34,7 +34,15 @@ def _initialize(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     baseline_dir = tmp_path / "model-inputs"
     baseline_dir.mkdir()
     baseline = baseline_dir / "predictions.parquet"
-    pd.DataFrame({"id": ["id0"], "era": ["0001"], "prediction": [0.25]}).to_parquet(baseline, index=False)
+    frame = pd.concat(
+        [
+            pd.read_parquet(store / "datasets/v5.2" / name, columns=["id", "era"])
+            for name in ("train.parquet", "validation.parquet")
+        ],
+        ignore_index=True,
+    )
+    frame["prediction"] = 0.25
+    frame.to_parquet(baseline, index=False)
     payload = json.loads(source.read_text())
     payload["output"] = {"baselines_dir": str(baseline_dir)}
     payload["model"].update(

@@ -35,11 +35,16 @@ from numereng.features.training.model_factory import resolve_research_seed_param
 from numereng.features.training.repo import (
     DEFAULT_DATASETS_DIR,
     resolve_data_version_root,
+    resolve_output_locations,
     resolve_run_manifest_path,
     resolve_variant_dataset_filename,
 )
 from numereng.features.training.run_store import compute_config_hash, compute_run_hash, run_id_from_hash
-from numereng.features.training.service import resolve_benchmark_source, resolve_model_baseline_identity
+from numereng.features.training.service import (
+    attach_baseline_predictions_frame,
+    resolve_benchmark_source,
+    resolve_model_baseline_identity,
+)
 from numereng.features.training.strategies.core.config import default_embargo_for_horizon, infer_target_horizon
 from numereng.features.training.strategies.core.dispatch import resolve_training_engine
 
@@ -586,6 +591,37 @@ def resolve_research_catalog(
         )
     except Exception as exc:
         raise ar_types.AgenticResearchValidationError(f"agentic_research_common_split_unavailable:{exc}") from exc
+    try:
+        model_baseline = resolve_model_baseline_identity(payload)
+    except TrainingError as exc:
+        raise ar_types.AgenticResearchValidationError(f"agentic_research_model_baseline_invalid:{exc}") from exc
+    model_baseline_source = None
+    excluded_model_validation_eras: list[str] = []
+    if model_baseline is not None:
+        model = payload["model"]
+        assert isinstance(model, dict)
+        _, baselines_dir, _, _, _ = resolve_output_locations(payload, None, "research_identity")
+        baseline_spec = dict(model["baseline"])
+        model_baseline_source = {
+            "model": {"x_groups": ["baseline"], "baseline": baseline_spec},
+            "output": {"baselines_dir": str(baselines_dir)},
+        }
+        attachment = attach_baseline_predictions_frame(
+            common,
+            baseline_spec=baseline_spec,
+            era_col=era_col,
+            id_col=str(data.get("id_col") or "id"),
+            baselines_dir=baselines_dir,
+        )
+        common = attachment.frame
+        available_model_eras = set(common[era_col].astype(str))
+        usable_splits = []
+        for train_eras, validation_eras in splits:
+            if available_model_eras.intersection(str(era) for era in train_eras):
+                usable_splits.append((train_eras, validation_eras))
+            else:
+                excluded_model_validation_eras.extend(str(era) for era in validation_eras)
+        splits = usable_splits
     evaluation_eras = sorted(
         {str(era) for _train_eras, validation_eras in splits for era in validation_eras}, key=_era_sort_key
     )
@@ -643,12 +679,10 @@ def resolve_research_catalog(
         "target_horizons": horizons,
         "target_exclusions": exclusions,
     }
-    try:
-        model_baseline = resolve_model_baseline_identity(payload)
-    except TrainingError as exc:
-        raise ar_types.AgenticResearchValidationError(f"agentic_research_model_baseline_invalid:{exc}") from exc
     if model_baseline is not None:
         identity["model_baseline"] = model_baseline
+        identity["model_baseline_source"] = model_baseline_source
+        identity["excluded_model_validation_eras"] = excluded_model_validation_eras
     refresh_evaluation_partition(identity)
     return {
         "feature_sets": named_feature_sets,

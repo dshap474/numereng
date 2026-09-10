@@ -1189,3 +1189,33 @@ def test_explicit_evaluation_target_is_pinned_on_resume(tmp_path: Path, monkeypa
     )
     with pytest.raises(ar_types.AgenticResearchValidationError, match="evaluation_identity_mismatch"):
         research_module._compare_resume_identity(experiment, config=source)
+
+
+def test_catalog_excludes_untrainable_teacher_folds_and_rebuilds_exact_rows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _experiment_dir, source = _setup(tmp_path, monkeypatch)
+    version = root / "datasets/v5.2"
+    labels = pd.concat([pd.read_parquet(version / name) for name in ("train.parquet", "validation.parquet")])
+    teacher = labels.loc[(labels["era"] >= "0160") & (labels.index % 4 != 0), ["id", "era"]].copy()
+    teacher["prediction"] = [index % 7 / 7 for index in range(len(teacher))]
+    teacher_path = tmp_path / "teacher.parquet"
+    teacher.to_parquet(teacher_path, index=False)
+    payload = boundary.load_training_config_json(source)
+    payload["model"]["x_groups"] = ["features", "baseline"]
+    payload["model"]["baseline"] = {"name": "teacher", "pred_col": "prediction", "predictions_path": str(teacher_path)}
+    catalog = boundary.resolve_research_catalog(payload, evaluation_target="target_ender_60")
+    evaluation = catalog["evaluation"]
+    assert evaluation["population_eras"][0] == "0313"
+    assert evaluation["excluded_model_validation_eras"] == [f"{i:04d}" for i in range(157, 313)]
+    expected = labels.dropna(subset=evaluation["admitted_targets"])
+    expected = expected.loc[expected["id"].isin(teacher["id"]) & expected["era"].isin(evaluation["population_eras"])]
+    assert evaluation["population_rows"] == len(expected)
+    monkeypatch.setattr(scoring_run_service, "DEFAULT_DATASETS_DIR", root / "datasets")
+    era_filter = scoring_run_service._common_evaluation_filter(evaluation)
+    assert era_filter.row_keys == frozenset(f"{era}\0{row_id}" for era, row_id in zip(expected["era"], expected["id"]))
+    assert era_filter.population_fingerprint == evaluation["population_fingerprint"]
+    teacher["prediction"] += 0.01
+    teacher.to_parquet(teacher_path, index=False)
+    with pytest.raises(TrainingError, match="model_baseline_identity_mismatch"):
+        scoring_run_service._common_evaluation_filter(evaluation)
