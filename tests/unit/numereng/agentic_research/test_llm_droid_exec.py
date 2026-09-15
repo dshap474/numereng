@@ -158,7 +158,7 @@ def test_droid_exec_builds_command_and_returns_envelope_result(tmp_path: Path, m
     assert "json" in cmd
     assert ["--model", "claude-fable-5"] == cmd[cmd.index("--model") : cmd.index("--model") + 2]
     assert ["--reasoning-effort", "high"] == cmd[cmd.index("--reasoning-effort") : cmd.index("--reasoning-effort") + 2]
-    disabled = cmd[cmd.index("--disabled-tools") + 1].split(",")
+    disabled = cmd[cmd.index("--remove-tools") + 1].split(",")
     assert disabled == list(llm.DROID_DISABLED_TOOLS)
     assert {"WebSearch", "FetchUrl", "Read", "Execute"} <= set(disabled)
     assert "--auto" not in cmd and "--enabled-tools" not in cmd
@@ -223,7 +223,7 @@ def test_droid_preflight_accepts_only_fully_disabled_tool_catalog(monkeypatch: p
 
     def fake_output(command: list[str]) -> str:
         if "--help" in command:
-            return "--disabled-tools IDS\n--list-tools"
+            return "--remove-tools IDS\n--list-tools"
         return "\n".join(f"  • {name} - status: allowed" for name in llm.DROID_DISABLED_TOOLS)
 
     monkeypatch.setattr(llm, "_command_output", fake_output)
@@ -234,7 +234,7 @@ def test_droid_preflight_accepts_only_fully_disabled_tool_catalog(monkeypatch: p
         llm,
         "_command_output",
         lambda command: (
-            "--disabled-tools IDS\n--list-tools" if "--help" in command else "  • UnknownTool - status: allowed"
+            "--remove-tools IDS\n--list-tools" if "--help" in command else "  • UnknownTool - status: allowed"
         ),
     )
     llm._assert_proposal_only_transport.cache_clear()

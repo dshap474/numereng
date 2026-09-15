@@ -67,6 +67,7 @@ def install_fake_llm(
         return (raw if raw is not None else fixture.memo()), "codex-exec"
 
     monkeypatch.setattr(llm, "call_research_llm", fake)
+    monkeypatch.setattr(llm, "assert_proposal_only_transport", lambda: None)
     return calls
 
 

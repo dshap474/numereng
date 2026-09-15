@@ -129,7 +129,7 @@ def _assert_proposal_only_transport(active_model_source: str, active_model: str 
     if active_model_source == "droid-exec":
         executable = _resolve_executable("droid")
         help_text = _command_output([executable, "exec", "--help"])
-        if "--disabled-tools" not in help_text or "--list-tools" not in help_text:
+        if "--remove-tools" not in help_text or "--list-tools" not in help_text:
             raise ar_types.AgenticResearchError(_DROID_PROPOSAL_ONLY_UNSUPPORTED)
         command = [executable, "exec", "--list-tools"]
         if active_model is not None:
@@ -294,7 +294,7 @@ def _call_droid_exec(
         "--output-format",
         "json",
         "--disable-builtin-skills",
-        "--disabled-tools",
+        "--remove-tools",
         ",".join(DROID_DISABLED_TOOLS),
     ]
     if config.active_model is not None:
