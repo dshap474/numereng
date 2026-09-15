@@ -23,6 +23,7 @@ Built for Numerai participants who want an end-to-end local workflow for iterati
 - [I Want To…](#i-want-to)
 - [Your First Model](#your-first-model)
 - [Workspace Layout](#workspace-layout)
+- [Agentic Research](#agentic-research)
 - [Python API](#python-api)
 - [Agent Skills](#agent-skills)
 - [Docs](#docs)
@@ -163,6 +164,20 @@ Extension and authoring roots:
 - `src/numereng/features/models/custom_models/` — drop in a custom model wrapper (auto-discovered)
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md` — user-authored research intent for `numereng research run`
 - `.agents/skills/` — tracked agent skills; the subset packaged into the wheel is listed in `.agents/skills/SHIPPED.txt`
+
+## Agentic Research
+
+`numereng` includes an agentic research workflow for autonomously proposing,
+training, scoring, and comparing model configurations within a tracked
+experiment. The workflow is driven by a research program in
+`.numereng/experiments/<id>/agentic_research/PROGRAM.md` and can be started with
+`uv run numereng research run`.
+
+By default, we recommend using Factory AI's [Droid](https://docs.factory.ai/)
+as the LLM provider for agentic research. Droid provides easy API key access
+and a powerful harness for multi-model research. Other supported coding agents,
+including Claude Code and Codex, can also work with numereng through its CLI,
+typed Python API, and agent skills.
 
 ## Python API
 
