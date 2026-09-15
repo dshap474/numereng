@@ -12,7 +12,7 @@ Built for Numerai participants who want an end-to-end local workflow for iterati
 
 `numereng` builds on the official Numerai Python packages [`numerapi`](https://github.com/numerai/numerapi) and [`numerai-tools`](https://github.com/numerai/numerai-tools).
 
-`numereng` is designed for agentic development. The CLI, typed Python API, and a library of [agent skills](#agent-skills) give Claude Code, Codex, and similar agents a stable surface to drive the full experiment lifecycle end-to-end.
+`numereng` is designed for agentic development. It uses [Factory Droid](https://docs.factory.ai/) by default, which provides easy API key access and a powerful harness for multi-model agentic research. The CLI, typed Python API, and a library of [agent skills](#agent-skills) give Factory Droid (and similar agents like Claude Code and Codex) a stable surface to train, score, compare, and submit models end-to-end.
 
 ## Contents
 
@@ -41,7 +41,7 @@ Built for Numerai participants who want an end-to-end local workflow for iterati
 - **Remote and cloud training.** SSH-driven remote workstations, EC2, and Modal for when local compute runs out.
 - **Read-only dashboard.** `just dev` gives you a mission-control UI over the current checkout.
 - **Custom models.** Drop model wrappers into `src/numereng/features/models/custom_models/` and they are auto-discovered by the training pipeline.
-- **Agent-extensible.** Drop your own skills into `.agents/skills/` so Claude Code, Codex, or similar agents can be pointed at workflows you author.
+- **Agent-extensible.** Drop your own skills into `.agents/skills/` so Factory Droid (or similar agents like Claude Code and Codex) can be pointed at workflows you author.
 
 ## Prerequisites
 
@@ -181,7 +181,7 @@ See the [Python API reference](docs/numereng/reference/python-api.md). For full 
 
 ## Agent Skills
 
-`numereng` ships a library of user-invocable agent skills under [`.agents/skills/`](.agents/skills/). Each is a self-contained `SKILL.md` you can point Claude Code, Codex, or a similar agent at to drive a specific workflow.
+`numereng` ships a library of user-invocable agent skills under [`.agents/skills/`](.agents/skills/). Each is a self-contained `SKILL.md` you can point Factory Droid (or a similar agent like Claude Code or Codex) at to drive a specific workflow.
 
 - **`experiment-design`** — Plan and run numereng experiments: round design, scout-to-scale decisions, plateau logic, reporting, and champion handoff.
 - **`experiment-ops`** — Source of truth for the numereng experiment contract: layout, config schema, templates, run artifacts, and valid CLI entrypoints.

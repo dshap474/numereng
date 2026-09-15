@@ -8,7 +8,7 @@ These are the repo-local extension directories you are expected to read and edit
 
 - `src/numereng/features/models/custom_models/`: built-in and default-discovered custom model wrappers
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md`: user-authored research intent
-- `.agents/skills/`: tracked agent skills; `.claude/skills` symlinks here for Claude Code
+- `.agents/skills/`: tracked agent skills; symlinked into `.claude/skills` for Claude Code and discovered natively by Factory Droid
 
 ## Runtime Store
 

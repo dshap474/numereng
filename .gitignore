@@ -89,7 +89,10 @@ deterministic-evaluation/
 dev/
 !dev/hygiene/
 !dev/hygiene/*.json
-.claude/settings.local.json
+.claude/
+
+# Generated wiki artifacts
+/droid-wiki/
 /__RESEARCH_MEMORY__
 
 # Tracked README screenshots

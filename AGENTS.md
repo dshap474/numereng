@@ -4,6 +4,8 @@
 
 This file is for agents operating `numereng` after a user clones the repo to do Numerai model development.
 
+**Factory Droid is the default agent.** The agentic research loop dispatches to `droid exec` by default, which provides easy API key access and a powerful harness for multi-model agentic research. Claude Code and Codex are also supported.
+
 Default assumption:
 - the user wants to use numereng to train, score, compare, bundle, and submit models
 - the user does not want routine edits to `src/` unless they explicitly ask for core numereng development work
