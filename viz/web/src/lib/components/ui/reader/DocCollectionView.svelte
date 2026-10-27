@@ -9,7 +9,7 @@
 
 	type DocVariant = 'numereng' | 'numerai';
 
-	let { variant } = $props<{ variant: DocVariant }>();
+	let { variant }: { variant: DocVariant } = $props();
 
 	let tree = $state<NumeraiDocTree | null>(null);
 	let content = $state('');

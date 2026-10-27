@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from importlib.metadata import version
+from pathlib import Path
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.features import holdout
 from numereng.features.scoring.metrics import (
     build_scoring_artifact_bundle,
@@ -28,6 +31,13 @@ def run_scoring(
     client: TrainingDataClient,
 ) -> RunScoringResult:
     """Compute canonical run-scoring outputs from persisted predictions."""
+
+    if is_unity(request.data_version):
+        if request.stage == "fnc":
+            raise TrainingError("unity_uses_ncorr_not_classic_fnc")
+        from numereng.features.scoring.unity_artifacts import run_unity_scoring
+
+        return run_unity_scoring(request=request)
 
     policy = default_scoring_policy()
     population = _validate_requested_population(request)
@@ -53,7 +63,8 @@ def run_scoring(
         era_col=request.era_col,
         id_col=request.id_col,
         data_root=request.data_root,
-        include_feature_neutral_metrics=request.stage in {"all", "post_training_full"},
+        include_feature_neutral_metrics=request.stage in {"all", "post_training_full", "fnc"},
+        fnc_only=request.stage == "fnc",
         scoring_policy=policy,
         era_filter=request.era_filter,
     )
@@ -138,6 +149,37 @@ def run_scoring(
         "refreshed_canonical_stages": refreshed_stages,
     }
     score_provenance["stages"] = artifacts.manifest.get("stages", {})
+    if any(key == "fnc" or key.startswith("fnc_") for key in summaries):
+        sources_raw = score_provenance.get("sources", {})
+        sources = dict(sources_raw) if isinstance(sources_raw, dict) else {}
+        feature_sources = sources.get("fnc_feature_sources", [])
+        fingerprinted_sources = []
+        for source in feature_sources if isinstance(feature_sources, list) else []:
+            if isinstance(source, str):
+                path = Path(source)
+                source = {"path": str(path), "size_bytes": path.stat().st_size, "mtime_ns": path.stat().st_mtime_ns}
+            fingerprinted_sources.append(source)
+        sources["fnc_feature_sources"] = fingerprinted_sources
+        native_fnc = summaries.get("fnc")
+        fnc_available = native_fnc is not None and native_fnc["mean"].notna().any()
+        fnc_provenance = {
+            "status": "succeeded" if fnc_available else "unavailable",
+            "reason": None if fnc_available else "insufficient_rows_or_constant_predictions",
+            "definition": "numerai_tools.scoring.feature_neutral_corr",
+            "eligibility_policy": "rows_gt_features_plus_intercept_nonconstant_v1",
+            "numerai_tools_version": version("numerai-tools"),
+            "feature_set": policy.fnc_feature_set,
+            "feature_count": columns_payload.get("fnc_feature_count") if isinstance(columns_payload, dict) else None,
+            "data_version": request.data_version,
+            "dataset_variant": request.dataset_variant,
+            "target_col": request.target_col,
+            "targets": columns_payload.get("fnc_target_cols", []) if isinstance(columns_payload, dict) else [],
+            "sources": sources,
+            "joins": dict(joins_payload) if isinstance(joins_payload, dict) else {},
+            "era_filter": score_provenance.get("era_filter"),
+        }
+        score_provenance["fnc"] = fnc_provenance
+        artifacts.manifest["fnc"] = fnc_provenance
 
     return RunScoringResult(
         summaries=summaries,
@@ -179,6 +221,8 @@ def run_post_training_scoring(
 
 
 def _refreshed_canonical_stages(stage: str, stage_frames: Mapping[str, object]) -> list[str]:
+    if stage == "fnc":
+        return ["fnc"] if "fnc_summary" in stage_frames else []
     if stage == "all":
         refreshed: list[str] = []
         if "run_metric_series" in stage_frames:

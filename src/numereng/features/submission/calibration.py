@@ -1,4 +1,7 @@
-"""Materialize local-vs-live calibration artifacts for submitted models."""
+"""Materialize local-vs-live calibration artifacts for submitted models.
+
+Usage: uv run numereng submissions calibration materialize --format json
+"""
 
 from __future__ import annotations
 
@@ -14,7 +17,12 @@ from typing import Any
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.features.store.layout import WorkspaceLayout, resolve_workspace_layout
+
+# --------------------------------------------------------------------------- #
+# Artifact contract
+# --------------------------------------------------------------------------- #
 
 CALIBRATION_RELATIVE_DIR = Path("analysis") / "live_calibration"
 CALIBRATION_ROWS_FILENAME = "calibration_rows.parquet"
@@ -128,6 +136,11 @@ CALIBRATION_OBSERVATION_COLUMNS: tuple[str, ...] = (
     "live_rank",
     "rank_delta",
 )
+
+
+# --------------------------------------------------------------------------- #
+# Materialization and reports
+# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -363,8 +376,18 @@ def _build_calibration_rows(layout: WorkspaceLayout) -> tuple[list[dict[str, Any
         uploads = _submission_uploads(metadata)
         for upload_index, upload in enumerate(uploads):
             upload_metadata = _metadata_for_upload(metadata, upload)
+            hosted = _dict_field(upload_metadata, "hosted_pickle")
+            source = _dict_field(upload_metadata, "source")
+            data_version = str(
+                hosted.get("data_version") or source.get("data_version") or upload_metadata.get("data_version") or ""
+            )
+            if is_unity(data_version):
+                warnings.append(f"unity_live_calibration_unavailable:{model_name}:{upload_index}")
+                continue
             local_metrics, local_sources = _submission_offline_metrics(layout, upload_metadata)
             source_files.update(local_sources)
+            if local_metrics.get("local_bmc200_mean") is None:
+                warnings.append(f"local_bmc200_missing:{model_name}:{upload_index}")
             tags = _submission_model_tags(model_name=model_name, metadata=upload_metadata)
             source = _dict_field(upload_metadata, "source")
             live_started_at = _to_non_empty_str(upload.get("live_started_at")) or _submission_live_started_at(
@@ -717,6 +740,15 @@ def _metadata_for_upload(metadata: dict[str, Any], upload: dict[str, Any]) -> di
     upload_metadata = dict(metadata)
     upload_metadata["source"] = _dict_field(upload, "source")
     upload_metadata["hosted_pickle"] = _dict_field(upload, "hosted_pickle")
+    parent_source = _dict_field(metadata, "source")
+    same_package = upload_metadata["source"] == parent_source
+    parent_upload_id = _dict_field(metadata, "hosted_pickle").get("upload_id")
+    upload_id = upload_metadata["hosted_pickle"].get("upload_id")
+    for key in ("offline_metrics", "offline_snapshot"):
+        if isinstance(upload.get(key), dict):
+            upload_metadata[key] = upload[key]
+        elif not same_package or upload_id != parent_upload_id:
+            upload_metadata.pop(key, None)
     return upload_metadata
 
 
@@ -775,8 +807,8 @@ def _submission_offline_metrics(layout: WorkspaceLayout, metadata: dict[str, Any
         "local_fnc_mean": _first_float(offline, "fnc_mean", "local_fnc_mean", "fnc.mean"),
         "local_metric_source": "submission.json",
     }
-    if any(value is not None for key, value in metrics.items() if key != "local_metric_source"):
-        return metrics, set()
+    snapshot_metrics = metrics
+    has_snapshot = any(value is not None for key, value in metrics.items() if key != "local_metric_source")
 
     summaries, source_files = _submission_package_summaries(layout, metadata)
     if summaries:
@@ -807,8 +839,15 @@ def _submission_offline_metrics(layout: WorkspaceLayout, metadata: dict[str, Any
             "local_fnc_mean": _summary_stat(summaries, "mean", *_metric_groups("fnc", target_suffix)),
             "local_metric_source": "package_validation_summary",
         }
+        if has_snapshot:
+            for key, value in snapshot_metrics.items():
+                if value is not None and key != "local_metric_source":
+                    metrics[key] = value
+            metrics["local_metric_source"] = "submission.json+package_validation_summary"
         return metrics, source_files
 
+    if has_snapshot:
+        return snapshot_metrics, source_files
     return {
         "local_bmc200_mean": None,
         "local_bmc200_sharpe": None,
@@ -821,41 +860,103 @@ def _submission_offline_metrics(layout: WorkspaceLayout, metadata: dict[str, Any
     }, source_files
 
 
+# --------------------------------------------------------------------------- #
+# Portable package provenance
+# --------------------------------------------------------------------------- #
+
+
+def _recorded_path(layout: WorkspaceLayout, raw: str | None, *, relative_to: Path) -> Path | None:
+    """Resolve recorded Mac/Windows paths against the current workspace first."""
+    if not raw:
+        return None
+    parts = Path(raw.replace("\\", "/")).parts
+    if ".numereng" in parts:
+        local = layout.store_root.joinpath(*parts[parts.index(".numereng") + 1 :])
+        if local.exists():
+            return local
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = relative_to / path
+    return path if path.exists() else None
+
+
+def _submission_package(layout: WorkspaceLayout, metadata: dict[str, Any]) -> tuple[Path | None, dict[str, Any]]:
+    source = _dict_field(metadata, "source")
+    package_id = _to_non_empty_str(source.get("package_id"))
+    experiment_id = _to_non_empty_str(source.get("experiment_id"))
+    path = _recorded_path(layout, _to_non_empty_str(source.get("package_path")), relative_to=layout.workspace_root)
+    if path is None and experiment_id and package_id:
+        candidate = layout.experiments_root / experiment_id / "submission_packages" / package_id
+        if candidate.is_dir():
+            path = candidate
+    if path is None and package_id and experiment_id:
+        # Archived or relocated experiments must still match both stored identities.
+        matches = []
+        for candidate in layout.experiments_root.rglob("package.json"):
+            if candidate.parent.name != package_id:
+                continue
+            package = _read_json_dict(candidate)
+            if package.get("package_id") == package_id and package.get("experiment_id") == experiment_id:
+                matches.append(candidate.parent)
+        if len(matches) == 1:
+            path = matches[0]
+    if path is None:
+        return None, {}
+    package = _read_json_dict(path / "package.json")
+    artifacts = _dict_field(package, "artifacts")
+    hosted = _dict_field(metadata, "hosted_pickle")
+    for expected, actual in (
+        (package_id, package.get("package_id")),
+        (experiment_id, package.get("experiment_id")),
+        (metadata.get("model_id"), artifacts.get("last_pickle_model_id")),
+        (hosted.get("upload_id"), artifacts.get("last_pickle_upload_id")),
+    ):
+        if expected and actual and expected != actual:
+            return None, {}
+    return path, package
+
+
 def _submission_package_summaries(
     layout: WorkspaceLayout,
     metadata: dict[str, Any],
 ) -> tuple[dict[str, Any], set[str]]:
     source_files: set[str] = set()
-    source = _dict_field(metadata, "source")
-    package_path_raw = _to_non_empty_str(source.get("package_path"))
-    package_path = Path(package_path_raw) if package_path_raw else None
-    if package_path is not None and not package_path.is_absolute():
-        package_path = layout.workspace_root / package_path
-    if package_path is None:
-        experiment_id = _to_non_empty_str(source.get("experiment_id"))
-        package_id = _to_non_empty_str(source.get("package_id"))
-        if experiment_id and package_id:
-            package_path = layout.experiments_root / experiment_id / "submission_packages" / package_id
+    package_path, package = _submission_package(layout, metadata)
     if package_path is None:
         return {}, source_files
-
-    package_path = package_path.expanduser()
     package_json_path = package_path / "package.json"
-    package = _read_json_dict(package_json_path)
     if package_json_path.is_file():
         source_files.add(str(package_json_path))
     artifacts = _dict_field(package, "artifacts")
-    summaries_path_raw = _to_non_empty_str(artifacts.get("last_validation_eval_summaries_path"))
-    summaries_path = Path(summaries_path_raw) if summaries_path_raw else None
-    if summaries_path is not None and not summaries_path.is_absolute():
-        summaries_path = package_path / summaries_path
-    if summaries_path is None:
-        candidate = package_path / "artifacts" / "eval" / "validation" / "pickle" / "summaries.json"
-        summaries_path = candidate if candidate.is_file() else None
-    summaries = _read_json_dict(summaries_path) if summaries_path is not None else {}
-    if summaries_path is not None and summaries_path.is_file():
-        source_files.add(str(summaries_path))
-    return summaries, source_files
+    raw = _to_non_empty_str(artifacts.get("last_validation_eval_summaries_path"))
+    summaries_path = _recorded_path(layout, raw, relative_to=package_path)
+    if summaries_path is None and raw:
+        # The package may have moved into an archive while its receipt stayed frozen.
+        parts = Path(raw.replace("\\", "/")).parts
+        if package_path.name in parts:
+            candidate = package_path.joinpath(*parts[parts.index(package_path.name) + 1 :])
+            if candidate.is_file():
+                summaries_path = candidate
+    if summaries_path is None and raw is None:
+        for runtime in ("pickle", "local"):
+            candidate = package_path / "artifacts" / "eval" / "validation" / runtime / "summaries.json"
+            if candidate.is_file():
+                summaries_path = candidate
+                break
+    if summaries_path is None or not summaries_path.is_file():
+        return {}, source_files
+    manifest_path = summaries_path.parent / "manifest.json"
+    manifest = _read_json_dict(manifest_path)
+    if manifest_path.is_file():
+        source_files.add(str(manifest_path))
+    for key in ("package_id", "experiment_id"):
+        expected = _dict_field(metadata, "source").get(key)
+        if expected and manifest.get(key) and expected != manifest[key]:
+            return {}, source_files
+    if manifest.get("dataset") not in (None, "validation"):
+        return {}, source_files
+    source_files.add(str(summaries_path))
+    return _read_json_dict(summaries_path), source_files
 
 
 def _metric_groups(metric: str, target_suffix: str | None) -> tuple[str, ...]:
@@ -906,7 +1007,11 @@ def _submission_model_tags(*, model_name: str, metadata: dict[str, Any]) -> dict
     source = _dict_field(metadata, "source")
     recipe = _to_non_empty_str(source.get("recipe"))
     package_id = _to_non_empty_str(source.get("package_id"))
-    name = model_name.lower()
+    # Slot names can change; package/deployment identities retain the recipe tags.
+    deployment_id = _to_non_empty_str(source.get("deployment_id"))
+    names = [value.lower() for value in (deployment_id, package_id, model_name) if value]
+    tag_tokens = ("cross_scope", "lgbm_", "ender20", "ender60", "cyrusd20", "cyrusd60")
+    name = next((value for value in names if any(token in value for token in tag_tokens)), names[0] if names else "")
 
     if "cross_scope" in name:
         feature_scope = "blend"
@@ -915,11 +1020,11 @@ def _submission_model_tags(*, model_name: str, metadata: dict[str, Any]) -> dict
         recipe = recipe or "cross_scope"
     else:
         feature_scope = None
-        if name.startswith("lgbm_s_"):
+        if "lgbm_s_" in name:
             feature_scope = "small"
-        elif name.startswith("lgbm_m_"):
+        elif "lgbm_m_" in name:
             feature_scope = "medium"
-        elif name.startswith("lgbm_deep_"):
+        elif "lgbm_deep_" in name:
             feature_scope = "deep"
 
         target = None

@@ -25,7 +25,6 @@ from numereng_viz.store_adapter import (
     resolve_store_root,
 )
 
-from numereng.features.remote_ops import service as remote_service
 from numereng.features.store import StoreCloudJobUpsert, init_store_db, upsert_cloud_job, upsert_experiment
 from numereng.platform.remotes.contracts import SshRemoteTargetProfile
 
@@ -1764,71 +1763,6 @@ def test_remote_snapshot_coordinator_builds_powershell_ssh_command() -> None:
         r"uv run numereng monitor snapshot --json"
         '"'
     )
-
-
-def test_remote_snapshot_coordinator_emits_unavailable_source_with_bootstrap_metadata(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    target = SshRemoteTargetProfile.model_validate(
-        {
-            "id": "remote-pc",
-            "label": "Remote PC",
-            "kind": "ssh",
-            "ssh_config_host": "pc",
-            "shell": "powershell",
-            "repo_root": r"C:\Users\<you>\remote-access\numereng",
-            "store_root": r"C:\Users\<you>\remote-access\numereng\.numereng",
-        }
-    )
-
-    class _FailureResult:
-        returncode = 1
-        stdout = ""
-        stderr = "ssh failed"
-
-    monkeypatch.setattr("numereng_viz.monitor_snapshot.load_remote_targets", lambda: [target])
-    monkeypatch.setattr("numereng_viz.monitor_snapshot.subprocess.run", lambda *args, **kwargs: _FailureResult())
-    monkeypatch.setattr(
-        "numereng_viz.monitor_snapshot.load_viz_bootstrap_state",
-        lambda **_: remote_service.RemoteVizBootstrapResult(
-            store_root=tmp_path / ".numereng",
-            state_path=tmp_path / ".numereng" / "remote_ops" / "bootstrap" / "viz.json",
-            bootstrapped_at="2026-03-28T00:00:00+00:00",
-            ready_count=0,
-            degraded_count=1,
-            targets=(
-                remote_service.RemoteVizBootstrapTargetResult(
-                    target=remote_service.RemoteTargetRecord(
-                        id="remote-pc",
-                        label="Remote PC",
-                        kind="ssh",
-                        shell="powershell",
-                        repo_root=r"C:\Users\<you>\remote-access\numereng",
-                        store_root=r"C:\Users\<you>\remote-access\numereng\.numereng",
-                        runner_cmd="uv run numereng",
-                        python_cmd="uv run python",
-                        tags=("pc",),
-                    ),
-                    bootstrap_status="degraded",
-                    last_bootstrap_at="2026-03-28T00:00:00+00:00",
-                    last_bootstrap_error="monitor_snapshot_failed",
-                    repo_synced=False,
-                    repo_sync_skipped=True,
-                    doctor_ok=False,
-                    issues=("monitor_snapshot_failed",),
-                ),
-            ),
-        ),
-    )
-
-    coordinator = RemoteSnapshotCoordinator(store_root=tmp_path / ".numereng")
-    snapshots = coordinator.fetch_snapshots()
-
-    assert snapshots[0]["source"]["state"] == "unavailable"
-    assert snapshots[0]["source"]["bootstrap_status"] == "degraded"
-    assert snapshots[0]["source"]["last_bootstrap_error"] == "monitor_snapshot_failed"
-    assert snapshots[0]["live_experiments"] == []
 
 
 def test_build_monitor_snapshot_repairs_cloud_experiment_context_from_state_file(

@@ -188,7 +188,7 @@ def test_build_oof_predictions_fold_descriptors_are_deterministic(monkeypatch) -
     assert meta_first["folds"] == meta_second["folds"]
 
 
-def test_build_full_history_predictions(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_fit_full_history_model(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setattr(cv_module, "build_model", lambda *args, **kwargs: _FakeModel())
 
     full = pd.DataFrame(
@@ -207,7 +207,7 @@ def test_build_full_history_predictions(monkeypatch) -> None:  # type: ignore[no
         id_col="id",
     )
 
-    predictions, meta = cv_module.build_full_history_predictions(
+    fitted = cv_module.fit_full_history_model(
         eras=full["era"],
         data_loader=loader,
         model_type="LGBMRegressor",
@@ -219,6 +219,7 @@ def test_build_full_history_predictions(monkeypatch) -> None:  # type: ignore[no
         feature_cols=["feature_1"],
     )
 
+    predictions, meta = fitted.predictions, fitted.meta
     assert list(predictions.columns) == ["id", "era", "target", "prediction"]
     assert len(predictions) == len(full)
     assert cast(str, meta["mode"]) == "full_history_refit"
@@ -357,7 +358,7 @@ def test_build_oof_predictions_raises_when_validation_fold_has_no_labeled_rows(m
         )
 
 
-def test_build_full_history_predictions_filters_unlabeled_rows(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_fit_full_history_model_filters_unlabeled_rows(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     model = _RecordingModel()
     monkeypatch.setattr(cv_module, "build_model", lambda *args, **kwargs: model)
 
@@ -377,7 +378,7 @@ def test_build_full_history_predictions_filters_unlabeled_rows(monkeypatch) -> N
         id_col="id",
     )
 
-    predictions, meta = cv_module.build_full_history_predictions(
+    fitted = cv_module.fit_full_history_model(
         eras=full["era"],
         data_loader=loader,
         model_type="LGBMRegressor",
@@ -389,6 +390,7 @@ def test_build_full_history_predictions_filters_unlabeled_rows(monkeypatch) -> N
         feature_cols=["feature_1"],
     )
 
+    predictions, meta = fitted.predictions, fitted.meta
     assert model.fit_rows == [3]
     assert model.predict_rows == [3]
     assert predictions["id"].tolist() == ["a", "c", "d"]
@@ -497,7 +499,7 @@ def test_build_oof_predictions_invokes_fold_callback_serial(monkeypatch) -> None
 
     def _on_fold_complete(predictions: pd.DataFrame, metadata: dict[str, object]) -> None:
         assert "cv_fold" in predictions.columns
-        completed.append(int(metadata["fold"]))
+        completed.append(cast(int, metadata["fold"]))
 
     cv_module.build_oof_predictions(
         eras=full["era"],
@@ -538,7 +540,7 @@ def test_build_oof_predictions_invokes_fold_start_callback_serial(monkeypatch) -
     started: list[tuple[int, object]] = []
 
     def _on_fold_start(metadata: dict[str, object]) -> None:
-        started.append((int(metadata["fold"]), metadata["val_interval"]))
+        started.append((cast(int, metadata["fold"]), metadata["val_interval"]))
 
     cv_module.build_oof_predictions(
         eras=full["era"],
@@ -560,7 +562,7 @@ def test_build_oof_predictions_invokes_fold_start_callback_serial(monkeypatch) -
     ]
 
 
-def test_build_oof_predictions_invokes_fold_callback_parallel_in_order(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+def test_build_oof_predictions_invokes_fold_callback_parallel(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     monkeypatch.setattr(cv_module, "build_model", lambda *args, **kwargs: _FakeModel())
 
     full = pd.DataFrame(
@@ -580,12 +582,13 @@ def test_build_oof_predictions_invokes_fold_callback_parallel_in_order(monkeypat
     )
 
     completed: list[int] = []
+    started: list[int] = []
 
     def _on_fold_complete(predictions: pd.DataFrame, metadata: dict[str, object]) -> None:
         assert "cv_fold" in predictions.columns
-        completed.append(int(metadata["fold"]))
+        completed.append(cast(int, metadata["fold"]))
 
-    cv_module.build_oof_predictions(
+    predictions, meta = cv_module.build_oof_predictions(
         eras=full["era"],
         data_loader=loader,
         model_type="LGBMRegressor",
@@ -599,7 +602,11 @@ def test_build_oof_predictions_invokes_fold_callback_parallel_in_order(monkeypat
         parallel_folds=2,
         parallel_backend="joblib",
         memmap_enabled=False,
+        on_fold_start=lambda metadata: started.append(cast(int, metadata["fold"])),
         on_fold_complete=_on_fold_complete,
     )
 
-    assert completed == [0, 1]
+    assert started == [0, 1]
+    assert sorted(completed) == [0, 1]
+    assert predictions["cv_fold"].tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
+    assert [fold["fold"] for fold in cast(list[dict[str, object]], meta["folds"])] == [0, 1]

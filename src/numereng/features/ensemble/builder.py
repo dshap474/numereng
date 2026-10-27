@@ -1,4 +1,7 @@
-"""Run-prediction loading and blend construction for ensembles."""
+"""Run-prediction loading and blend construction for legacy ensembles.
+
+USAGE: load_ranked_components(store_root=root, run_ids=("run-id",), target_col="target")
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,12 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from numereng.config.datasets import is_unity
+
+# --------------------------------------------------------------------------- #
+# Component loading and blending
+# --------------------------------------------------------------------------- #
 
 
 class EnsembleBuildError(ValueError):
@@ -79,6 +88,10 @@ def _load_run_prediction_frame(*, store_root: Path, run_id: str, target_col: str
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise EnsembleBuildError(f"ensemble_run_manifest_invalid:{run_id}") from exc
+
+    data = manifest.get("data", {})
+    if isinstance(data, dict) and is_unity(str(data.get("version", ""))):
+        raise EnsembleBuildError(f"ensemble_unity_not_supported:{run_id}:requires_dated_neutral_scoring")
 
     predictions_path = _resolve_predictions_path(run_dir=run_dir, manifest=manifest)
     if predictions_path is None:

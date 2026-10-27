@@ -1,13 +1,24 @@
+"""Exercise training service orchestration and persisted run results.
+
+USAGE: uv run pytest tests/unit/numereng/features/training/test_service.py
+"""
+
+# --------------------------------------------------------------------------- #
+# Imports
+# --------------------------------------------------------------------------- #
+
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pandas as pd
 import pytest
 
+import numereng.features.training._pipeline as pipeline_module
 import numereng.features.training.service as service_module
 from numereng.features.scoring.models import (
     BenchmarkSource,
@@ -18,9 +29,12 @@ from numereng.features.scoring.models import (
 )
 from numereng.features.store import StoreError
 from numereng.features.telemetry import bind_launch_metadata
-from numereng.features.training import _pipeline as pipeline_module
 from numereng.features.training.errors import TrainingConfigError, TrainingError
 from numereng.features.training.strategies.core.protocol import TrainingEnginePlan
+
+# --------------------------------------------------------------------------- #
+# Test support
+# --------------------------------------------------------------------------- #
 
 
 class _FakeClient:
@@ -39,6 +53,11 @@ class _FakeClient:
 def _bind_training_launch_metadata() -> object:
     with bind_launch_metadata(source="tests.training.service", operation_type="run", job_type="run"):
         yield
+
+
+# --------------------------------------------------------------------------- #
+# Training service tests
+# --------------------------------------------------------------------------- #
 
 
 def test_resolve_model_config_requires_params() -> None:
@@ -272,9 +291,9 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 
     predictions_path = predictions_dir / "run.parquet"
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="purged_walk_forward",
@@ -284,7 +303,7 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             store_root / "runs" / run_id,
@@ -295,16 +314,16 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "load_features",
         lambda *args, **kwargs: ["feature_1"],
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "load_full_data",
         lambda *args, **kwargs: full,
     )
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
 
     def _fake_build_oof_predictions(*args: object, **kwargs: object) -> tuple[pd.DataFrame, dict[str, object]]:
         on_fold_start = cast(Any, kwargs.get("on_fold_start"))
@@ -352,10 +371,10 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
             },
         )
 
-    monkeypatch.setattr(service_module, "build_oof_predictions", _fake_build_oof_predictions)
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "build_oof_predictions", _fake_build_oof_predictions)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             predictions_path,
@@ -363,7 +382,7 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "run_scoring",
         lambda **kwargs: PostTrainingScoringResult(
             summaries={
@@ -434,14 +453,14 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
     manifest_statuses: list[str] = []
     save_run_manifest_original = cast(
         Any,
-        getattr(service_module, "save_run_manifest"),
+        getattr(pipeline_module, "save_run_manifest"),
     )
 
     def _record_save_run_manifest(manifest: dict[str, object], manifest_path: Path) -> None:
@@ -450,7 +469,7 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
             manifest_statuses.append(status)
         save_run_manifest_original(manifest, manifest_path)
 
-    monkeypatch.setattr(service_module, "save_run_manifest", _record_save_run_manifest)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", _record_save_run_manifest)
 
     saved_payload: dict[str, object] = {}
 
@@ -458,14 +477,14 @@ def test_run_training_happy_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         saved_payload["results"] = results
         saved_payload["path"] = path
 
-    monkeypatch.setattr(service_module, "save_results", _fake_save_results)
+    monkeypatch.setattr(pipeline_module, "save_results", _fake_save_results)
     indexed: dict[str, object] = {}
 
     def _fake_index_run(*, store_root: str | Path, run_id: str) -> None:
         indexed["store_root"] = Path(store_root)
         indexed["run_id"] = run_id
 
-    monkeypatch.setattr(service_module, "index_run", _fake_index_run)
+    monkeypatch.setattr(pipeline_module, "index_run", _fake_index_run)
 
     result = service_module.run_training(
         config_path=tmp_path / "config.json",
@@ -562,9 +581,9 @@ def test_run_training_requires_launch_metadata(monkeypatch: pytest.MonkeyPatch, 
         "training": {"engine": {"profile": "simple"}},
     }
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="simple",
@@ -574,7 +593,7 @@ def test_run_training_requires_launch_metadata(monkeypatch: pytest.MonkeyPatch, 
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             tmp_path / "store" / "runs" / run_id,
@@ -643,9 +662,9 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
         index=["prediction"],
     )
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -662,7 +681,7 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             store_root / "runs" / run_id,
@@ -673,27 +692,27 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "load_features",
         lambda *args, **kwargs: ["feature_1"],
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "load_full_data",
         lambda *args, **kwargs: full,
     )
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "build_oof_predictions",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("OOF path should not run")),
     )
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -702,11 +721,12 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             predictions_path,
@@ -724,6 +744,27 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
                 "stage": request.stage,
             }
         )
+        if request.stage == "fnc":
+            return PostTrainingScoringResult(
+                summaries={"fnc": pd.DataFrame([{"mean": 0.03}], index=["prediction"])},
+                score_provenance={"fnc": {"status": "succeeded"}},
+                policy=ResolvedScoringPolicy(
+                    fnc_feature_set="fncv3_features",
+                    fnc_target_policy="scoring_target",
+                    benchmark_min_overlap_ratio=0.0,
+                ),
+                artifacts=ScoringArtifactBundle(
+                    series_frames={},
+                    stage_frames={
+                        "fnc_summary": pd.DataFrame(
+                            [{"run_id": request.run_id, "target_col": request.target_col, "fnc_native_mean": 0.03}]
+                        )
+                    },
+                    manifest={"fnc": {"status": "succeeded"}},
+                ),
+                requested_stage="fnc",
+                refreshed_stages=("fnc",),
+            )
         return PostTrainingScoringResult(
             summaries={"corr": corr_df},
             score_provenance={"schema_version": "1"},
@@ -758,9 +799,9 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
             refreshed_stages=("run_metric_series", "post_training_core"),
         )
 
-    monkeypatch.setattr(service_module, "run_scoring", _fake_score)
+    monkeypatch.setattr(pipeline_module, "run_scoring", _fake_score)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
@@ -771,8 +812,8 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
         saved_payload["results"] = results
         saved_payload["path"] = path
 
-    monkeypatch.setattr(service_module, "save_results", _fake_save_results)
-    monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
+    monkeypatch.setattr(pipeline_module, "save_results", _fake_save_results)
+    monkeypatch.setattr(pipeline_module, "index_run", lambda **kwargs: None)
 
     result = service_module.run_training(
         config_path=tmp_path / "config.json",
@@ -786,7 +827,13 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
     saved_results = cast(dict[str, object], saved_payload["results"])
     metrics_block = cast(dict[str, object], saved_results["metrics"])
     assert metrics_block["corr"] == {"mean": 0.1, "std": 0.2, "sharpe": 0.5, "max_drawdown": 0.1}
+    assert metrics_block["fnc"] == {"mean": 0.03}
     training_block = cast(dict[str, object], saved_results["training"])
+    scoring_block = cast(dict[str, object], training_block["scoring"])
+    assert scoring_block["status"] == "succeeded"
+    assert scoring_block["fnc"] == {"status": "succeeded"}
+    provenance = json.loads((result.results_path.parent / "score_provenance.json").read_text())
+    assert provenance["fnc"]["evaluation_kind"] == "in_sample"
     assert "data_sampling" not in training_block
     engine_block = cast(dict[str, object], training_block["engine"])
     assert engine_block["mode"] == "full_history_refit"
@@ -801,7 +848,12 @@ def test_run_training_submission_full_history_runs_post_training_scoring(
             "run_id": result.run_id,
             "predictions_path": predictions_path,
             "stage": "post_training_core",
-        }
+        },
+        {
+            "run_id": result.run_id,
+            "predictions_path": predictions_path,
+            "stage": "fnc",
+        },
     ]
 
 
@@ -825,9 +877,9 @@ def test_run_training_index_failure_raises_training_error(
     output_dir = tmp_path / "training"
     predictions_path = output_dir / "predictions" / "run.parquet"
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -844,7 +896,7 @@ def test_run_training_index_failure_raises_training_error(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             output_dir / "runs" / run_id,
@@ -854,15 +906,15 @@ def test_run_training_index_failure_raises_training_error(
             output_dir / "runs" / run_id / "artifacts" / "scoring",
         ),
     )
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -871,11 +923,12 @@ def test_run_training_index_failure_raises_training_error(
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             predictions_path,
@@ -883,12 +936,12 @@ def test_run_training_index_failure_raises_training_error(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "run_scoring",
         lambda **kwargs: PostTrainingScoringResult(
             summaries={
@@ -929,12 +982,12 @@ def test_run_training_index_failure_raises_training_error(
             refreshed_stages=("run_metric_series", "post_training_core"),
         ),
     )
-    monkeypatch.setattr(service_module, "save_results", lambda results, path: None)
-    monkeypatch.setattr(service_module, "save_metrics", lambda metrics, path: None)
-    monkeypatch.setattr(service_module, "save_run_manifest", lambda manifest, manifest_path: None)
-    monkeypatch.setattr(service_module, "save_resolved_config", lambda config, resolved_config_path: None)
+    monkeypatch.setattr(pipeline_module, "save_results", lambda results, path: None)
+    monkeypatch.setattr(pipeline_module, "save_metrics", lambda metrics, path: None)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", lambda manifest, manifest_path: None)
+    monkeypatch.setattr(pipeline_module, "save_resolved_config", lambda config, resolved_config_path: None)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "index_run",
         lambda **kwargs: (_ for _ in ()).throw(StoreError("store_failed")),
     )
@@ -962,9 +1015,9 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
     full = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "feature_1": [1.0]})
     predictions = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "prediction": [0.2]})
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -981,7 +1034,7 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             tmp_path / "store" / "runs" / run_id,
@@ -991,15 +1044,15 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
             tmp_path / "store" / "runs" / run_id / "artifacts" / "scoring",
         ),
     )
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -1008,11 +1061,12 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             tmp_path / "store" / "runs" / "run-temp" / "predictions.parquet",
@@ -1020,12 +1074,12 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "run_scoring",
         lambda **kwargs: PostTrainingScoringResult(
             summaries={
@@ -1066,11 +1120,11 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
             refreshed_stages=("run_metric_series", "post_training_core"),
         ),
     )
-    monkeypatch.setattr(service_module, "save_results", lambda results, path: None)
-    monkeypatch.setattr(service_module, "save_metrics", lambda metrics, path: None)
-    monkeypatch.setattr(service_module, "save_resolved_config", lambda config, resolved_config_path: None)
+    monkeypatch.setattr(pipeline_module, "save_results", lambda results, path: None)
+    monkeypatch.setattr(pipeline_module, "save_metrics", lambda metrics, path: None)
+    monkeypatch.setattr(pipeline_module, "save_resolved_config", lambda config, resolved_config_path: None)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "index_run",
         lambda **kwargs: (_ for _ in ()).throw(StoreError("store_failed")),
     )
@@ -1083,7 +1137,7 @@ def test_run_training_index_failure_writes_failed_manifest(monkeypatch: pytest.M
         if isinstance(status, str):
             written_statuses.append(status)
 
-    monkeypatch.setattr(service_module, "save_run_manifest", _record_manifest)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", _record_manifest)
 
     with pytest.raises(TrainingError, match="training_store_index_failed"):
         service_module.run_training(
@@ -1113,9 +1167,9 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
     full = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "feature_1": [1.0]})
     predictions = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "prediction": [0.2]})
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -1132,7 +1186,7 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             tmp_path / "store" / "runs" / run_id,
@@ -1142,15 +1196,15 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
             tmp_path / "store" / "runs" / run_id / "artifacts" / "scoring",
         ),
     )
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -1159,11 +1213,12 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             tmp_path / "store" / "runs" / "run-temp" / "predictions.parquet",
@@ -1171,12 +1226,12 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "run_scoring",
         lambda **kwargs: PostTrainingScoringResult(
             summaries={
@@ -1217,9 +1272,9 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
             refreshed_stages=("run_metric_series", "post_training_core"),
         ),
     )
-    monkeypatch.setattr(service_module, "save_results", lambda results, path: None)
-    monkeypatch.setattr(service_module, "save_metrics", lambda metrics, path: None)
-    monkeypatch.setattr(service_module, "save_resolved_config", lambda config, resolved_config_path: None)
+    monkeypatch.setattr(pipeline_module, "save_results", lambda results, path: None)
+    monkeypatch.setattr(pipeline_module, "save_metrics", lambda metrics, path: None)
+    monkeypatch.setattr(pipeline_module, "save_resolved_config", lambda config, resolved_config_path: None)
 
     index_calls: list[int] = []
 
@@ -1229,7 +1284,7 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
         if len(index_calls) == 2:
             raise StoreError("store_failed")
 
-    monkeypatch.setattr(service_module, "index_run", _index_run)
+    monkeypatch.setattr(pipeline_module, "index_run", _index_run)
 
     written_statuses: list[str] = []
 
@@ -1239,7 +1294,7 @@ def test_run_training_second_index_failure_keeps_finished_manifest(
         if isinstance(status, str):
             written_statuses.append(status)
 
-    monkeypatch.setattr(service_module, "save_run_manifest", _record_manifest)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", _record_manifest)
 
     result = service_module.run_training(
         config_path=tmp_path / "config.json",
@@ -1268,9 +1323,9 @@ def test_run_training_startup_write_failure_writes_failed_manifest(
         "model": {"type": "LGBMRegressor", "params": {"n_estimators": 10}, "x_groups": ["features"]},
     }
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -1287,7 +1342,7 @@ def test_run_training_startup_write_failure_writes_failed_manifest(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             tmp_path / "store" / "runs" / run_id,
@@ -1298,11 +1353,11 @@ def test_run_training_startup_write_failure_writes_failed_manifest(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_resolved_config",
         lambda config, resolved_config_path: (_ for _ in ()).throw(OSError("disk full")),
     )
-    monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
+    monkeypatch.setattr(pipeline_module, "index_run", lambda **kwargs: None)
 
     written_statuses: list[str] = []
 
@@ -1312,7 +1367,7 @@ def test_run_training_startup_write_failure_writes_failed_manifest(
         if isinstance(status, str):
             written_statuses.append(status)
 
-    monkeypatch.setattr(service_module, "save_run_manifest", _record_manifest)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", _record_manifest)
 
     with pytest.raises(OSError, match="disk full"):
         service_module.run_training(
@@ -1342,9 +1397,9 @@ def test_run_training_unexpected_exception_writes_failed_manifest(
     full = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "feature_1": [1.0]})
     predictions = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "prediction": [0.2]})
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -1361,7 +1416,7 @@ def test_run_training_unexpected_exception_writes_failed_manifest(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             tmp_path / "store" / "runs" / run_id,
@@ -1371,15 +1426,15 @@ def test_run_training_unexpected_exception_writes_failed_manifest(
             tmp_path / "store" / "runs" / run_id / "artifacts" / "scoring",
         ),
     )
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -1388,23 +1443,24 @@ def test_run_training_unexpected_exception_writes_failed_manifest(
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             tmp_path / "store" / "runs" / "run-temp" / "predictions.parquet",
             Path("artifacts/predictions/predictions.parquet"),
         ),
     )
-    monkeypatch.setattr(service_module, "save_resolved_config", lambda config, resolved_config_path: None)
-    monkeypatch.setattr(service_module, "save_results", lambda results, path: None)
-    monkeypatch.setattr(service_module, "save_metrics", lambda metrics, path: None)
-    monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
+    monkeypatch.setattr(pipeline_module, "save_resolved_config", lambda config, resolved_config_path: None)
+    monkeypatch.setattr(pipeline_module, "save_results", lambda results, path: None)
+    monkeypatch.setattr(pipeline_module, "save_metrics", lambda metrics, path: None)
+    monkeypatch.setattr(pipeline_module, "index_run", lambda **kwargs: None)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: (_ for _ in ()).throw(RuntimeError("boom")),
     )
@@ -1417,7 +1473,7 @@ def test_run_training_unexpected_exception_writes_failed_manifest(
         if isinstance(status, str):
             written_statuses.append(status)
 
-    monkeypatch.setattr(service_module, "save_run_manifest", _record_manifest)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", _record_manifest)
 
     with pytest.raises(RuntimeError, match="boom"):
         service_module.run_training(
@@ -1448,9 +1504,9 @@ def test_run_training_failed_run_writes_run_local_failure_log(
     predictions = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "prediction": [0.2]})
     captured_run_id: dict[str, str] = {}
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -1478,16 +1534,16 @@ def test_run_training_failed_run_writes_run_local_failure_log(
             tmp_path / "store" / "runs" / run_id / "artifacts" / "scoring",
         )
 
-    monkeypatch.setattr(service_module, "resolve_output_locations", _resolve_output_locations)
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "resolve_output_locations", _resolve_output_locations)
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -1496,11 +1552,12 @@ def test_run_training_failed_run_writes_run_local_failure_log(
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             tmp_path / "store" / "runs" / "run-temp" / "predictions.parquet",
@@ -1508,17 +1565,17 @@ def test_run_training_failed_run_writes_run_local_failure_log(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "results.json",
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_results",
         lambda results, path: (_ for _ in ()).throw(RuntimeError("boom")),
     )
-    monkeypatch.setattr(service_module, "save_resolved_config", lambda config, resolved_config_path: None)
-    monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
+    monkeypatch.setattr(pipeline_module, "save_resolved_config", lambda config, resolved_config_path: None)
+    monkeypatch.setattr(pipeline_module, "index_run", lambda **kwargs: None)
 
     with pytest.raises(RuntimeError, match="boom"):
         service_module.run_training(
@@ -1554,9 +1611,9 @@ def test_run_training_rejects_non_fresh_run_directory(
     }
     captured_run_dir: dict[str, Path] = {}
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -1587,7 +1644,7 @@ def test_run_training_rejects_non_fresh_run_directory(
             run_dir / "artifacts" / "scoring",
         )
 
-    monkeypatch.setattr(service_module, "resolve_output_locations", _resolve_output_locations)
+    monkeypatch.setattr(pipeline_module, "resolve_output_locations", _resolve_output_locations)
 
     with pytest.raises(TrainingError, match="training_run_dir_not_fresh"):
         service_module.run_training(
@@ -1646,9 +1703,9 @@ def test_run_training_scoring_failure_keeps_finished_run_and_records_failed_scor
     store_root = tmp_path / "store"
     captured_run_dir: dict[str, Path] = {}
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="purged_walk_forward",
@@ -1670,12 +1727,12 @@ def test_run_training_scoring_failure_keeps_finished_run_and_records_failed_scor
             run_dir / "artifacts" / "scoring",
         )
 
-    monkeypatch.setattr(service_module, "resolve_output_locations", _resolve_output_locations)
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "resolve_output_locations", _resolve_output_locations)
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "build_oof_predictions",
         lambda *args, **kwargs: (
             predictions,
@@ -1690,9 +1747,9 @@ def test_run_training_scoring_failure_keeps_finished_run_and_records_failed_scor
             },
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             output_dir / "artifacts" / "predictions" / "run.parquet",
@@ -1706,16 +1763,16 @@ def test_run_training_scoring_failure_keeps_finished_run_and_records_failed_scor
         scoring_called["value"] = True
         raise RuntimeError("score boom")
 
-    monkeypatch.setattr(service_module, "run_scoring", _raise_scoring_failure)
+    monkeypatch.setattr(pipeline_module, "run_scoring", _raise_scoring_failure)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
-    monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
+    monkeypatch.setattr(pipeline_module, "index_run", lambda **kwargs: None)
 
     written_statuses: list[str] = []
-    save_run_manifest_original = cast(Any, getattr(service_module, "save_run_manifest"))
+    save_run_manifest_original = cast(Any, getattr(pipeline_module, "save_run_manifest"))
 
     def _record_manifest(manifest: dict[str, object], manifest_path: Path) -> None:
         status = manifest.get("status")
@@ -1723,7 +1780,7 @@ def test_run_training_scoring_failure_keeps_finished_run_and_records_failed_scor
             written_statuses.append(status)
         save_run_manifest_original(manifest, manifest_path)
 
-    monkeypatch.setattr(service_module, "save_run_manifest", _record_manifest)
+    monkeypatch.setattr(pipeline_module, "save_run_manifest", _record_manifest)
 
     result = service_module.run_training(
         config_path=tmp_path / "config.json",
@@ -1752,7 +1809,7 @@ def test_run_training_scoring_failure_keeps_finished_run_and_records_failed_scor
     assert "run_completed" in run_log
 
 
-def test_run_training_defaults_post_training_scoring_to_none(
+def test_run_training_defaults_to_none_but_still_collects_fnc(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -1775,11 +1832,11 @@ def test_run_training_defaults_post_training_scoring_to_none(
     full = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "feature_1": [1.0]})
     predictions = pd.DataFrame({"id": ["a"], "era": ["era1"], "target": [0.1], "prediction": [0.2]})
     store_root = tmp_path / "store"
-    run_scoring_called = {"value": False}
+    scoring_calls: list[PostTrainingScoringRequest] = []
 
-    monkeypatch.setattr(service_module, "load_config", lambda path: config)
+    monkeypatch.setattr(pipeline_module, "load_config", lambda path: config)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_training_engine",
         lambda **kwargs: TrainingEnginePlan(
             mode="full_history_refit",
@@ -1796,7 +1853,7 @@ def test_run_training_defaults_post_training_scoring_to_none(
         ),
     )
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_output_locations",
         lambda cfg, override, run_id: (
             store_root / "runs" / run_id,
@@ -1806,15 +1863,15 @@ def test_run_training_defaults_post_training_scoring_to_none(
             store_root / "runs" / run_id / "artifacts" / "scoring",
         ),
     )
-    monkeypatch.setattr(service_module, "load_features", lambda *args, **kwargs: ["feature_1"])
-    monkeypatch.setattr(service_module, "load_full_data", lambda *args, **kwargs: full)
-    monkeypatch.setattr(service_module, "build_model_data_loader", lambda **kwargs: object())
+    monkeypatch.setattr(pipeline_module, "load_features", lambda *args, **kwargs: ["feature_1"])
+    monkeypatch.setattr(pipeline_module, "load_full_data", lambda *args, **kwargs: full)
+    monkeypatch.setattr(pipeline_module, "build_model_data_loader", lambda **kwargs: object())
     monkeypatch.setattr(
-        service_module,
-        "build_full_history_predictions",
-        lambda *args, **kwargs: (
-            predictions,
-            {
+        pipeline_module,
+        "fit_full_history_model",
+        lambda *args, **kwargs: SimpleNamespace(
+            predictions=predictions,
+            meta={
                 "n_splits": 0,
                 "embargo": 0,
                 "mode": "full_history_refit",
@@ -1823,28 +1880,50 @@ def test_run_training_defaults_post_training_scoring_to_none(
                 "folds_used": 1,
                 "folds": [],
             },
+            model=None,
         ),
     )
-    monkeypatch.setattr(service_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
+    monkeypatch.setattr(pipeline_module, "select_prediction_columns", lambda df, id_col, era_col, target_col: df)
     monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "save_predictions",
         lambda predictions, config, config_path, predictions_dir, output_dir: (
             output_dir / "artifacts" / "predictions" / "run.parquet",
             Path("predictions/run.parquet"),
         ),
     )
+
+    def _fake_score(**kwargs: object) -> PostTrainingScoringResult:
+        request = cast(PostTrainingScoringRequest, kwargs["request"])
+        scoring_calls.append(request)
+        return PostTrainingScoringResult(
+            summaries={"fnc": pd.DataFrame([{"mean": 0.03}], index=["prediction"])},
+            score_provenance={"fnc": {"status": "succeeded"}},
+            policy=ResolvedScoringPolicy(
+                fnc_feature_set="fncv3_features",
+                fnc_target_policy="scoring_target",
+                benchmark_min_overlap_ratio=0.0,
+            ),
+            artifacts=ScoringArtifactBundle(
+                series_frames={},
+                stage_frames={
+                    "fnc_summary": pd.DataFrame(
+                        [{"run_id": request.run_id, "target_col": request.target_col, "fnc_native_mean": 0.03}]
+                    )
+                },
+                manifest={"fnc": {"status": "succeeded"}},
+            ),
+            requested_stage="fnc",
+            refreshed_stages=("fnc",),
+        )
+
+    monkeypatch.setattr(pipeline_module, "run_scoring", _fake_score)
     monkeypatch.setattr(
-        service_module,
-        "run_scoring",
-        lambda **kwargs: run_scoring_called.__setitem__("value", True),  # pragma: no cover - should not run
-    )
-    monkeypatch.setattr(
-        service_module,
+        pipeline_module,
         "resolve_results_path",
         lambda cfg, path, results_dir: results_dir / "run.json",
     )
-    monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
+    monkeypatch.setattr(pipeline_module, "index_run", lambda **kwargs: None)
 
     result = service_module.run_training(
         config_path=tmp_path / "config.json",
@@ -1855,7 +1934,13 @@ def test_run_training_defaults_post_training_scoring_to_none(
     run_dir = store_root / "runs" / result.run_id
     run_manifest = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
     scoring_block = cast(dict[str, object], cast(dict[str, object], run_manifest["training"])["scoring"])
-    assert run_scoring_called["value"] is False
+    assert [request.stage for request in scoring_calls] == ["fnc"]
+    assert scoring_calls[0].run_id == result.run_id
+    assert scoring_calls[0].predictions_path == result.predictions_path
+    assert scoring_block["fnc"] == {"status": "succeeded"}
+    metrics_payload = json.loads((run_dir / "metrics.json").read_text())
+    assert metrics_payload == {"fnc": {"mean": 0.03}}
+    assert (run_dir / "artifacts" / "scoring" / "fnc_summary.parquet").is_file()
     assert scoring_block["policy"] == "none"
     assert scoring_block["status"] == "deferred"
     assert scoring_block["reason"] == "post_training_scoring_disabled"

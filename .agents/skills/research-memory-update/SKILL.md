@@ -1,5 +1,5 @@
 ---
-name: research-memory-update
+name: numereng::research-memory-update
 description: "Fold one closed-out numereng experiment into research memory: write its branch under experiments/<id>/, append to the topic ledgers, and rewrite CURRENT.md."
 user-invocable: true
 argument-hint: "<experiment-id>"

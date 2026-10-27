@@ -1,4 +1,7 @@
-"""Reusable Numerai scoring helpers for training pipelines."""
+"""Reusable Numerai scoring helpers for training pipelines.
+
+USAGE: per_era_fnc_targets(frame, ["prediction"], features, ["target", "target_ender_20"])
+"""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ from typing import Any, cast
 import numpy as np
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.features.holdout import EraFilter
 from numereng.features.scoring._fastops import (
     correlation_contribution_matrix,
@@ -22,6 +26,7 @@ from numereng.features.scoring._fastops import (
     numerai_corr_matrix_vs_target,
 )
 from numereng.features.scoring.artifacts import SCORING_STAGE_FILENAMES
+from numereng.features.scoring.dated import attach_dated_columns, dated_index
 from numereng.features.scoring.models import (
     BenchmarkSource,
     CanonicalScoringStage,
@@ -260,19 +265,6 @@ def _sort_era_index(scores: pd.DataFrame | pd.Series) -> pd.DataFrame | pd.Serie
         except (TypeError, ValueError):
             return scores.sort_index()
     return scores.sort_index()
-
-
-def _normalize_per_era(per_era: object, pred_cols: Sequence[object]) -> pd.DataFrame:
-    if isinstance(per_era, pd.DataFrame):
-        return cast(pd.DataFrame, _sort_era_index(per_era))
-
-    if isinstance(per_era, pd.Series):
-        if per_era.index.nlevels > 1:
-            unstacked = per_era.unstack()
-            return cast(pd.DataFrame, _sort_era_index(unstacked))
-        return cast(pd.DataFrame, _sort_era_index(per_era.to_frame(str(pred_cols[0]))))
-
-    raise TrainingMetricsError("training_metrics_unexpected_per_era_type")
 
 
 def _last_n_eras(per_era_scores: pd.DataFrame | pd.Series, n: int) -> pd.DataFrame | pd.Series:
@@ -650,26 +642,66 @@ def per_era_fnc(
     return cast(pd.DataFrame, _sort_era_index(pd.concat(per_col, axis=1)))
 
 
-def _rank_normalize_series(series: pd.Series) -> pd.Series:
-    values = series.astype("float64", copy=False)
-    if values.empty:
-        return values
-    return values.rank(method="average", pct=True)
+# --------------------------------------------------------------------------- #
+# Feature-neutral correlation with per-population reuse
+# --------------------------------------------------------------------------- #
 
 
-def _feature_exposure_stats_for_frame(
-    frame: pd.DataFrame,
-    *,
-    pred_col: str,
+def per_era_fnc_targets(
+    df: pd.DataFrame,
+    pred_cols: Sequence[object],
     feature_cols: Sequence[str],
-) -> tuple[float, float]:
-    filtered = frame.dropna(subset=[pred_col, *feature_cols])
-    if filtered.empty:
-        return float(np.nan), float(np.nan)
-    pred = filtered[pred_col].to_numpy(dtype=np.float64, copy=False)
-    features = filtered[list(feature_cols)].to_numpy(dtype=np.float64, copy=False)
-    rms, max_abs = feature_exposure_matrices(pred.reshape(-1, 1), features)
-    return float(rms[0]), float(max_abs[0])
+    target_cols: Sequence[str],
+    era_col: str = "era",
+) -> dict[str, pd.DataFrame]:
+    """Reuse official neutralization only across targets with identical eligible rows.
+
+    The cache lasts one era and prediction column. Target-dependent missing rows
+    change ranking and the least-squares projection, so they must never share it.
+    """
+    from numerai_tools.scoring import (
+        numerai_corr,
+        tie_kept_rank__gaussianize__neutralize__variance_normalize,
+    )
+
+    resolved_pred_cols = [str(col) for col in _as_list(pred_cols)]
+    resolved_feature_cols = [str(col) for col in feature_cols]
+    if not resolved_feature_cols:
+        raise TrainingDataError("training_fnc_feature_cols_empty")
+    scores: dict[str, dict[str, dict[object, float]]] = {
+        target: {pred: {} for pred in resolved_pred_cols} for target in target_cols
+    }
+    # Iterating grouped frames sorts/copies the entire wide input in pandas.
+    # Index only the current era to keep the extra allocation bounded.
+    for era, positions in df.groupby(era_col, sort=False).indices.items():
+        group = df.iloc[positions]
+        feature_valid = group[resolved_feature_cols].notna().all(axis=1).to_numpy()
+        for pred in resolved_pred_cols:
+            valid = feature_valid & group[pred].notna().to_numpy()
+            neutralized: dict[bytes, pd.DataFrame] = {}
+            for target in target_cols:
+                eligible = valid & group[target].notna().to_numpy()
+                if eligible.sum() <= len(resolved_feature_cols) + 1:
+                    scores[target][pred][era] = float("nan")
+                    continue
+                if group.loc[eligible, pred].nunique() < 2:
+                    scores[target][pred][era] = float("nan")
+                    continue
+                key = eligible.tobytes()
+                if key not in neutralized:
+                    subset = group.loc[eligible, [pred, *resolved_feature_cols]].sort_index()
+                    neutralized[key] = tie_kept_rank__gaussianize__neutralize__variance_normalize(
+                        subset[[pred]], subset[resolved_feature_cols]
+                    )
+                    del subset
+                target_values = group.loc[eligible, target].sort_index()
+                scores[target][pred][era] = float(numerai_corr(neutralized[key], target_values)[pred])
+    frames: dict[str, pd.DataFrame] = {}
+    for target, values in scores.items():
+        frame = pd.DataFrame({pred: pd.Series(eras, dtype="float64") for pred, eras in values.items()})
+        frame.index.name = era_col
+        frames[target] = cast(pd.DataFrame, _sort_era_index(frame))
+    return frames
 
 
 def per_era_feature_exposure(
@@ -846,6 +878,44 @@ def build_scoring_artifact_bundle(
     if len(resolved_pred_cols) != 1:
         raise TrainingMetricsError("training_scoring_artifacts_single_prediction_required")
     prediction_col = resolved_pred_cols[0]
+    if requested_stage == "fnc":
+        public_frames = _public_run_metric_frames(metric_frames)
+        feature_summary = _build_post_training_features_summary_frame(
+            run_id=run_id,
+            config_hash=config_hash,
+            seed=seed,
+            target_col=target_col,
+            payout_target_col=DEFAULT_PAYOUT_TARGET_COL,
+            prediction_col=prediction_col,
+            summaries=summaries,
+        )
+        if feature_summary is None or feature_summary.empty:
+            raise TrainingMetricsError("training_fnc_no_eligible_scores:insufficient_rows_or_constant_predictions")
+        series = _build_run_metric_series_frame(
+            metric_frames=public_frames,
+            run_id=run_id,
+            config_hash=config_hash,
+            seed=seed,
+            target_col=target_col,
+            payout_target_col=DEFAULT_PAYOUT_TARGET_COL,
+            prediction_col=prediction_col,
+        )
+        return ScoringArtifactBundle(
+            series_frames={},
+            stage_frames={"run_metric_series": series, "fnc_summary": feature_summary},
+            manifest={
+                "schema_version": "3",
+                "metric_keys": sorted(public_frames),
+                "cumulative_derivation": "cumsum_over_sorted_era",
+                "target_families": {"native_target": target_col},
+                "stages": {
+                    "emitted": ["run_metric_series", "fnc_summary"],
+                    "fnc_available": True,
+                    "omissions": {},
+                },
+                "fnc_available": True,
+            },
+        ), {}
     requested_scoring_targets = _normalize_requested_scoring_targets(scoring_target_cols)
     resolved_scoring_targets, optional_scoring_targets = _resolve_scoring_targets(
         target_col=target_col,
@@ -1063,6 +1133,10 @@ def append_post_fold_artifacts(
     scoring_dir: Path,
 ) -> None:
     """Naively append fold-time scoring artifacts for one newly completed fold."""
+    if is_unity(data_version):
+        # Neutral scoring needs complete dated neutralizer universes. Its fold
+        # artifacts are produced by the canonical deferred scoring pass.
+        return
     if "cv_fold" not in predictions.columns or predictions.empty:
         return
 
@@ -1566,35 +1640,6 @@ def resolve_benchmark_predictions_path(
     return local_path
 
 
-def load_benchmark_predictions(
-    client: TrainingDataClient,
-    data_version: str,
-    split: str = "full",
-    benchmark_model: str = DEFAULT_BENCHMARK_MODEL,
-    era_col: str = "era",
-    *,
-    dataset_variant: str = DEFAULT_DATASET_VARIANT,
-    data_root: Path = DEFAULT_DATASETS_DIR,
-) -> tuple[pd.DataFrame, str]:
-    """Load benchmark predictions for one split."""
-    if benchmark_model == DEFAULT_BENCHMARK_MODEL:
-        benchmark_model = default_benchmark_model(data_version)
-    dataset_path = resolve_benchmark_predictions_path(
-        client,
-        data_version,
-        split=split,
-        dataset_variant=dataset_variant,
-        data_root=data_root,
-    )
-
-    columns = _table_columns(dataset_path)
-    benchmark_col = _resolve_benchmark_column(columns, benchmark_model)
-    benchmark = _read_parquet(dataset_path, columns=[era_col, benchmark_col])
-    if benchmark.index.name is None:
-        benchmark.index.name = "id"
-    return benchmark, benchmark_col
-
-
 def load_benchmark_predictions_from_path(
     benchmark_path: str | Path,
     benchmark_model: str,
@@ -1660,7 +1705,10 @@ def filter_common_benchmark_rows(
         id_col=id_col,
         data_root=data_root,
     )
-    if benchmark.index.has_duplicates:
+    if id_col == "numerai_ticker":
+        dated_index(benchmark)
+        dated_index(frame)
+    elif benchmark.index.has_duplicates:
         # The scoring join is keyed by id, so even cross-era duplicate ids are ambiguous.
         raise TrainingDataError("training_benchmark_duplicate_ids")
     if benchmark.index.isna().any() or benchmark[era_col].isna().any():
@@ -1780,6 +1828,8 @@ def attach_benchmark_predictions(
     min_overlap_ratio: float = 0.0,
 ) -> pd.DataFrame:
     """Align and attach benchmark predictions to model predictions."""
+    if id_col == "numerai_ticker":
+        return attach_dated_columns(predictions, benchmark, [benchmark_col], min_overlap_ratio=min_overlap_ratio)
     if id_col in predictions.columns:
         preds = predictions.set_index(id_col)
         bench = benchmark
@@ -1835,6 +1885,15 @@ def attach_meta_model_predictions(
     min_overlap_ratio: float = 1.0,
 ) -> tuple[pd.DataFrame, dict[str, int | float]]:
     """Align and attach meta model predictions to model predictions."""
+    if id_col == "numerai_ticker":
+        attached = attach_dated_columns(predictions, meta_model, [meta_model_col], min_overlap_ratio=min_overlap_ratio)
+        return attached, {
+            "predictions_rows": len(predictions),
+            "meta_source_rows": len(meta_model),
+            "meta_overlap_rows": len(attached),
+            "meta_overlap_eras": int(attached[era_col].nunique()),
+            "meta_overlap_ratio": len(attached) / len(predictions),
+        }
     if id_col not in predictions.columns:
         raise TrainingDataError(f"training_predictions_missing_columns:{id_col}")
 
@@ -1933,6 +1992,8 @@ def _normalize_join_keys_frame(
     source_name: str | None,
 ) -> pd.DataFrame:
     normalized = frame
+    if id_col == "numerai_ticker":
+        return dated_index(frame).reset_index()
     if id_col not in normalized.columns:
         if normalized.index.name == id_col:
             normalized = normalized.reset_index()
@@ -1945,23 +2006,6 @@ def _normalize_join_keys_frame(
             raise TrainingDataError(f"training_predictions_missing_columns:{era_col}")
         raise TrainingDataError(f"training_{source_name}_missing_era_col:{era_col}")
     return normalized
-
-
-def read_join_source_keys(
-    path: Path,
-    *,
-    id_col: str,
-    era_col: str,
-    extra_cols: Sequence[str] | None = None,
-    source_name: str,
-) -> pd.DataFrame:
-    """Read the minimal join-key frame from one predictions/benchmark/meta file."""
-    available_columns = set(_table_columns(path))
-    requested = [col for col in [id_col, era_col, *(extra_cols or ())] if col in available_columns]
-    frame = _read_table(path, columns=requested or None)
-    normalized = _normalize_join_keys_frame(frame, id_col=id_col, era_col=era_col, source_name=source_name)
-    keep_cols = [col for col in [id_col, era_col, *(extra_cols or ())] if col in normalized.columns]
-    return normalized[keep_cols]
 
 
 def resolve_fnc_feature_columns(
@@ -2002,8 +2046,9 @@ def resolve_fnc_source_paths(
             dataset_scope=dataset_scope,
             data_root=data_root,
         )
-    include_validation_only = dataset_scope == "train_plus_validation"
-    return source_paths, include_validation_only
+    # Predictions define the evaluation population. Filtering source rows to the
+    # validation split would drop training-era OOF or full-history refit IDs.
+    return source_paths, False
 
 
 def attach_fnc_features(
@@ -2015,6 +2060,8 @@ def attach_fnc_features(
     id_col: str,
 ) -> pd.DataFrame:
     """Attach feature neutralizer columns to prediction rows by id and validate era alignment."""
+    if id_col == "numerai_ticker":
+        return attach_dated_columns(predictions, feature_frame, feature_cols)
     if id_col not in predictions.columns:
         raise TrainingDataError(f"training_predictions_missing_columns:{id_col}")
 
@@ -2067,6 +2114,8 @@ def attach_scoring_targets(
     id_col: str,
 ) -> pd.DataFrame:
     """Attach target columns to prediction rows by id and validate full coverage."""
+    if id_col == "numerai_ticker":
+        return attach_dated_columns(predictions, target_frame, target_cols)
     if id_col not in predictions.columns:
         raise TrainingDataError(f"training_predictions_missing_columns:{id_col}")
 
@@ -2426,24 +2475,6 @@ def _build_post_fold_snapshot_frame(post_fold_per_era: pd.DataFrame) -> pd.DataF
     return snapshots
 
 
-def summarize_prediction_file(
-    predictions_path: str | Path,
-    pred_cols: Sequence[object],
-    target_col: str,
-    era_col: str = "era",
-) -> dict[str, pd.DataFrame]:
-    """Summarize per-era correlation for one prediction file."""
-    resolved_pred_cols = [str(col) for col in _as_list(pred_cols)]
-    predictions = _prepare_predictions_for_scoring(
-        _read_table(Path(predictions_path)),
-        pred_cols=resolved_pred_cols,
-        target_cols=[target_col],
-        era_col=era_col,
-    )
-    per_era = per_era_corr(predictions, resolved_pred_cols, target_col, era_col)
-    return {"corr": summarize_scores(per_era)}
-
-
 def _summarize_prediction_file_with_scores_materialized(
     predictions_path: str | Path,
     pred_cols: Sequence[object],
@@ -2467,6 +2498,7 @@ def _summarize_prediction_file_with_scores_materialized(
     id_col: str = "id",
     data_root: Path = DEFAULT_DATASETS_DIR,
     include_feature_neutral_metrics: bool = True,
+    fnc_only: bool = False,
     scoring_policy: ResolvedScoringPolicy | None = None,
     era_filter: EraFilter | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, object], dict[str, pd.DataFrame]]:
@@ -2492,6 +2524,8 @@ def _summarize_prediction_file_with_scores_materialized(
         era_col=era_col,
         id_col=id_col,
     )
+
+    del prediction_frame
 
     if id_col not in predictions.columns:
         raise TrainingDataError(f"training_predictions_missing_columns:{id_col}")
@@ -2520,6 +2554,7 @@ def _summarize_prediction_file_with_scores_materialized(
                 era_col=era_col,
                 id_col=id_col,
                 include_validation_only=fnc_include_validation_only,
+                row_ids=pd.Index(predictions[id_col]),
             )
         except TrainingDataError:
             if any(col not in optional_scoring_targets for col in missing_scoring_targets):
@@ -2548,6 +2583,8 @@ def _summarize_prediction_file_with_scores_materialized(
                 id_col=id_col,
             )
 
+        del target_keys
+
     resolved_contribution_targets = _resolve_contribution_scoring_targets(
         available_scoring_targets=resolved_scoring_targets,
         requested_scoring_targets=requested_scoring_targets,
@@ -2558,7 +2595,7 @@ def _summarize_prediction_file_with_scores_materialized(
 
     summaries: dict[str, pd.DataFrame] = {}
     metric_frames: dict[str, pd.DataFrame] = {}
-    for scoring_target_col in resolved_scoring_targets:
+    for scoring_target_col in [] if fnc_only else resolved_scoring_targets:
         corr_per_era = per_era_corr(predictions, resolved_pred_cols, scoring_target_col, era_col)
         corr_key = _target_metric_key(
             metric_name="corr",
@@ -2589,20 +2626,6 @@ def _summarize_prediction_file_with_scores_materialized(
             scoring_policy=resolved_scoring_policy,
             data_root=data_root,
         )
-        fnc_preflight = validate_join_source_coverage(
-            predictions,
-            load_fold_data_lazy(
-                fnc_source_paths,
-                eras=sorted(set(predictions[era_col].tolist()), key=_era_sort_key),
-                columns=[era_col, id_col],
-                era_col=era_col,
-                id_col=id_col,
-                include_validation_only=fnc_include_validation_only,
-            ),
-            source_name="fnc",
-            era_col=era_col,
-            id_col=id_col,
-        )
         feature_frame = load_fold_data_lazy(
             fnc_source_paths,
             eras=sorted(set(predictions[era_col].tolist()), key=_era_sort_key),
@@ -2610,6 +2633,14 @@ def _summarize_prediction_file_with_scores_materialized(
             era_col=era_col,
             id_col=id_col,
             include_validation_only=fnc_include_validation_only,
+            row_ids=pd.Index(predictions[id_col]),
+        )
+        fnc_preflight = validate_join_source_coverage(
+            predictions,
+            feature_frame,
+            source_name="fnc",
+            era_col=era_col,
+            id_col=id_col,
         )
         predictions_for_fnc = attach_fnc_features(
             predictions,
@@ -2618,16 +2649,16 @@ def _summarize_prediction_file_with_scores_materialized(
             era_col=era_col,
             id_col=id_col,
         )
+        del feature_frame
         fnc_overlap_rows = int(len(predictions_for_fnc))
         fnc_overlap_eras.update(predictions_for_fnc[era_col].tolist())
-        for scoring_target_col in resolved_scoring_targets:
-            fnc_per_era = per_era_fnc(
-                predictions_for_fnc,
-                resolved_pred_cols,
-                resolved_feature_cols,
-                scoring_target_col,
-                era_col=era_col,
-            )
+        fnc_frames = per_era_fnc_targets(
+            predictions_for_fnc, resolved_pred_cols, resolved_feature_cols, resolved_scoring_targets, era_col
+        )
+        del predictions_for_fnc
+        for scoring_target_col, fnc_per_era in fnc_frames.items():
+            if fnc_only and scoring_target_col == target_col and not np.isfinite(fnc_per_era.to_numpy()).any():
+                raise TrainingMetricsError("training_fnc_no_eligible_scores:insufficient_rows_or_constant_predictions")
             fnc_key = _target_metric_key(
                 metric_name="fnc",
                 target_col=scoring_target_col,
@@ -2644,6 +2675,43 @@ def _summarize_prediction_file_with_scores_materialized(
                     aliases=target_aliases,
                 )
             ] = _single_series_frame(fnc_per_era, resolved_pred_cols[0])
+
+    if fnc_only:
+        from importlib.metadata import version
+
+        return (
+            summaries,
+            {
+                "schema_version": "2",
+                "data_version": data_version,
+                "dataset_variant": dataset_variant,
+                "definition": "numerai_tools.scoring.feature_neutral_corr",
+                "numerai_tools_version": version("numerai-tools"),
+                "columns": {
+                    "prediction_cols": resolved_pred_cols,
+                    "target_col": target_col,
+                    "fnc_target_cols": resolved_scoring_targets,
+                    "id_col": id_col,
+                    "era_col": era_col,
+                    "fnc_feature_set": resolved_scoring_policy.fnc_feature_set,
+                    "fnc_feature_count": len(resolved_feature_cols),
+                },
+                "sources": {
+                    "predictions": _file_fingerprint(predictions_path_resolved),
+                    "fnc_feature_sources": [
+                        {"path": str(path), "size_bytes": path.stat().st_size, "mtime_ns": path.stat().st_mtime_ns}
+                        for path in fnc_source_paths
+                    ],
+                },
+                "joins": {
+                    "predictions_rows": int(len(predictions)),
+                    "predictions_eras": int(predictions[era_col].nunique()),
+                    **target_join_stats,
+                    **fnc_preflight,
+                },
+            },
+            metric_frames,
+        )
 
     benchmark_path: Path | None = None
     benchmark_col: str | None = None
@@ -3011,10 +3079,27 @@ def score_prediction_file_with_details(
     id_col: str = "id",
     data_root: Path = DEFAULT_DATASETS_DIR,
     include_feature_neutral_metrics: bool = True,
+    fnc_only: bool = False,
     scoring_policy: ResolvedScoringPolicy | None = None,
     era_filter: EraFilter | None = None,
 ) -> tuple[dict[str, pd.DataFrame], dict[str, object], dict[str, pd.DataFrame]]:
     """Summarize prediction metrics and return canonical per-era metric frames."""
+    if is_unity(data_version):
+        from numereng.features.scoring.unity import score_unity_predictions
+
+        return score_unity_predictions(
+            predictions_path=Path(predictions_path),
+            pred_cols=[str(x) for x in pred_cols],
+            data_root=data_root,
+            data_version=data_version,
+            scoring_targets=scoring_target_cols,
+            target_paths=feature_source_paths,
+            benchmark_path=Path(benchmark_data_path) if benchmark_data_path else None,
+            benchmark_col=benchmark_model if benchmark_model != DEFAULT_BENCHMARK_MODEL else "lgbm_jupiter_60",
+            meta_model_path=Path(meta_model_data_path) if meta_model_data_path else None,
+            meta_model_col=meta_model_col,
+            era_filter=era_filter,
+        )
     return _summarize_prediction_file_with_scores_materialized(
         predictions_path,
         pred_cols,
@@ -3037,52 +3122,10 @@ def score_prediction_file_with_details(
         id_col=id_col,
         data_root=data_root,
         include_feature_neutral_metrics=include_feature_neutral_metrics,
+        fnc_only=fnc_only,
         scoring_policy=_resolve_scoring_policy(scoring_policy),
         era_filter=era_filter,
     )
-
-
-def summarize_prediction_file_with_bmc(
-    predictions_path: str | Path,
-    pred_cols: Sequence[object],
-    target_col: str,
-    data_version: str,
-    *,
-    dataset_variant: str = DEFAULT_DATASET_VARIANT,
-    client: TrainingDataClient,
-    benchmark_model: str = DEFAULT_BENCHMARK_MODEL,
-    benchmark_data_path: str | Path | None = None,
-    era_col: str = "era",
-    id_col: str = "id",
-    data_root: Path = DEFAULT_DATASETS_DIR,
-) -> dict[str, pd.DataFrame]:
-    """Backward-compatible subset: corr + bmc summaries only."""
-    summaries, _ = summarize_prediction_file_with_scores(
-        predictions_path,
-        pred_cols,
-        target_col,
-        [target_col],
-        data_version,
-        dataset_variant=dataset_variant,
-        client=client,
-        benchmark_model=benchmark_model,
-        benchmark_data_path=benchmark_data_path,
-        era_col=era_col,
-        id_col=id_col,
-        data_root=data_root,
-    )
-    return {
-        "corr": summaries["corr"],
-        "bmc": summaries["bmc"],
-        "bmc_last_200_eras": summaries["bmc_last_200_eras"],
-    }
-
-
-def _chunked(values: Sequence[object], chunk_size: int) -> list[list[object]]:
-    chunks: list[list[object]] = []
-    for idx in range(0, len(values), chunk_size):
-        chunks.append(list(values[idx : idx + chunk_size]))
-    return chunks
 
 
 @lru_cache(maxsize=8)
@@ -3131,89 +3174,6 @@ def _cached_read_parquet(path_str: str, columns_key: tuple[str, ...] | None) -> 
     path = Path(path_str)
     columns = list(columns_key) if columns_key is not None else None
     return _read_parquet_uncached(path, columns=columns)
-
-
-@lru_cache(maxsize=16)
-def _cached_table_row_count(path_str: str) -> int:
-    path = Path(path_str)
-    if path.suffix.lower() == ".parquet":
-        try:
-            dataset = _cached_pyarrow_dataset(path_str)
-            return int(dataset.count_rows())
-        except Exception:
-            return int(len(_read_parquet_uncached(path)))
-    return int(len(_read_table(path)))
-
-
-@lru_cache(maxsize=16)
-def _cached_parquet_unique_values(path_str: str, column: str) -> tuple[object, ...]:
-    path = Path(path_str)
-    if path.suffix.lower() != ".parquet":
-        raise TrainingDataError(f"training_metrics_era_stream_requires_parquet:{path}")
-    try:
-        dataset = _cached_pyarrow_dataset(path_str)
-    except ImportError as exc:
-        raise TrainingDataError("training_data_lazy_backend_missing_pyarrow") from exc
-    except Exception as exc:
-        raise TrainingDataError(f"training_data_parquet_read_failed:{path}") from exc
-
-    available_columns = {str(name) for name in dataset.schema.names}
-    if column not in available_columns:
-        raise TrainingDataError(f"training_data_era_col_not_found:{column}")
-
-    values: set[object] = set()
-    try:
-        scanner = dataset.scanner(columns=[column])
-        for batch in scanner.to_batches():
-            values.update(batch.column(0).to_pylist())
-    except Exception as exc:
-        raise TrainingDataError(f"training_data_parquet_read_failed:{path}") from exc
-    return tuple(sorted(values, key=_era_sort_key))
-
-
-def _read_parquet_era_chunk(
-    path: Path,
-    *,
-    era_values: Sequence[object],
-    columns: list[str],
-    era_col: str,
-    id_col: str,
-) -> pd.DataFrame:
-    if path.suffix.lower() != ".parquet":
-        raise TrainingDataError(f"training_metrics_era_stream_requires_parquet:{path}")
-    try:
-        dataset = _cached_pyarrow_dataset(str(path.resolve()))
-    except ImportError as exc:
-        raise TrainingDataError("training_data_lazy_backend_missing_pyarrow") from exc
-    except Exception as exc:
-        raise TrainingDataError(f"training_data_parquet_read_failed:{path}") from exc
-    available_columns = {str(name) for name in dataset.schema.names}
-    if era_col in available_columns and id_col in available_columns:
-        ds = import_module("pyarrow.dataset")
-        projected = [col for col in columns if col in available_columns]
-        predicate = ds.field(era_col).isin(list(era_values))
-        table = dataset.to_table(columns=projected or None, filter=predicate)
-        frame = table.to_pandas()
-        if "data_type" in frame.columns:
-            frame = frame.drop(columns=["data_type"])
-        if id_col in frame.columns:
-            frame = frame.set_index(id_col)
-        elif frame.index.name != id_col:
-            frame.index.name = id_col
-        return cast(pd.DataFrame, frame)
-
-    # Some parquet tables persist `id` as the parquet index metadata, not a physical column.
-    frame = _read_table(path)
-    if era_col not in frame.columns:
-        raise TrainingDataError(f"training_data_era_col_not_found:{era_col}")
-    if id_col in frame.columns:
-        frame = frame.set_index(id_col)
-    elif frame.index.name != id_col:
-        frame.index.name = id_col
-
-    frame = frame[frame[era_col].isin(era_values)]
-    keep_cols = [col for col in columns if col in frame.columns]
-    return frame[keep_cols]
 
 
 def _era_sort_key(era: object) -> int | str:
@@ -3307,14 +3267,6 @@ def _file_fingerprint(path: Path) -> dict[str, object]:
 
 def _table_columns(path: Path) -> list[str]:
     return list(_cached_table_columns(str(path.resolve())))
-
-
-def _table_row_count(path: Path) -> int:
-    return int(_cached_table_row_count(str(path.resolve())))
-
-
-def _parquet_unique_values(path: Path, *, column: str) -> list[object]:
-    return list(_cached_parquet_unique_values(str(path.resolve()), column))
 
 
 def _read_table(path: Path, columns: list[str] | None = None) -> pd.DataFrame:

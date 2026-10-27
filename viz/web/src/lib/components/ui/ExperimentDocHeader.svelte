@@ -43,8 +43,17 @@
 			return !HEADER_FIELDS.has(normalized);
 		})
 	);
+	const runSummary = $derived.by(() => {
+		const { completedRuns, failedRuns, totalRuns } = context.stats;
+		const completed = completedRuns + failedRuns === totalRuns
+			? `${completedRuns} completed`
+			: `${completedRuns}/${totalRuns} completed`;
+		return failedRuns > 0
+			? `${completed} / ${failedRuns} failed attempt${failedRuns === 1 ? '' : 's'}`
+			: completed;
+	});
 	const statItems = $derived([
-		{ label: 'Runs', value: `${context.stats.completedRuns}/${context.stats.totalRuns}` },
+		{ label: 'Runs', value: runSummary },
 		{ label: 'HPO Studies', value: String(context.stats.studyCount) },
 		{ label: 'Ensembles', value: String(context.stats.ensembleCount) }
 	]);

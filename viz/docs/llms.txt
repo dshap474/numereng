@@ -56,3 +56,11 @@ files to inspect first
 - `viz/web/src/routes/experiments/+page.ts`
 - `viz/web/src/routes/experiments/+page.svelte`
 - `viz/web/src/lib/api/client.ts`
+
+Allocation replay: src/numereng/features/allocation/README.md defines the public
+Python contract, ignored custom allocators and principal-only accounting limits.
+Portfolio uses the shared engine through viz/api/numereng_viz/allocation.py and
+the read-only POST /api/submissions/allocation-replay endpoint.
+Allocation requests can include a second allocator and parameters for a shared-input
+three-way comparison with the equal-weight baseline. The response includes both
+weekly weight schedules, principal ledgers and source hashes.

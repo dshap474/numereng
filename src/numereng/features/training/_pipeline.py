@@ -16,7 +16,9 @@ from typing import cast
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.config.training.contracts import PostTrainingScoringPolicy
+from numereng.features import holdout
 from numereng.features.scoring.metrics import append_post_fold_artifacts
 from numereng.features.scoring.models import BenchmarkSource, CanonicalScoringStage, PostTrainingScoringRequest
 from numereng.features.scoring.service import run_scoring
@@ -35,19 +37,19 @@ from numereng.features.telemetry import (
 )
 from numereng.features.training.client import TrainingDataClient, create_training_data_client
 from numereng.features.training.cv import (
-    build_full_history_predictions,
     build_oof_predictions,
     era_cv_splits,
     fit_full_history_model,
 )
 from numereng.features.training.errors import TrainingCanceledError, TrainingConfigError, TrainingError
+from numereng.features.training.fold_checkpoints import CHECKPOINT_DIRECTORY, resumable_run_manifest
 from numereng.features.training.mlflow_tracking import maybe_log_training_run
 from numereng.features.training.model_artifacts import (
     ModelArtifactError,
     ModelArtifactManifest,
     save_model_artifact,
 )
-from numereng.features.training.model_factory import supports_read_only_inputs
+from numereng.features.training.model_factory import prefers_lazy_fold_loading
 from numereng.features.training.models import (
     FoldJoinColumn,
     ModelDataLoaderProtocol,
@@ -117,7 +119,6 @@ from numereng.features.training.service import (
     _record_telemetry_metrics,
     _record_telemetry_stage,
     _resolve_cache_policy,
-    _resolve_dataset_scope,
     _resolve_dataset_scope_for_profile,
     _resolve_dataset_variant,
     _resolve_resource_policy,
@@ -142,6 +143,7 @@ _EMITTED_STAGE_FILE_ORDER = (
     "post_fold_snapshots",
     "post_training_core_summary",
     "post_training_full_summary",
+    "fnc_summary",
 )
 _STAGE_PROGRESS_STARTS: dict[str, float] = {
     "queued": 0.0,
@@ -381,15 +383,26 @@ def prepare_training_run(
         )
 
     state = _resolve_training_preview_state(state)
+    _apply_resource_policy(state.resource_policy)
     output_root = cast(Path, state.output_root)
+    checkpoint_context: dict[str, object] = {
+        "run_hash": state.run_hash,
+        "config_hash": state.config_hash,
+        "experiment_id": state.experiment_id,
+    }
+    previous_manifest = resumable_run_manifest(output_root, checkpoint_context)
     state.run_attempt_id = build_local_attempt_id(state.run_id)
     state.run_lock = acquire_run_lock(
         run_dir=output_root,
         run_id=state.run_id,
         attempt_id=state.run_attempt_id,
+        recover_stale=previous_manifest is not None,
     )
 
-    _ensure_run_dir_is_fresh(output_root)
+    # Recheck under the exclusive lock: another attempt may have just finished.
+    previous_manifest = resumable_run_manifest(output_root, checkpoint_context)
+    if previous_manifest is None:
+        _ensure_run_dir_is_fresh(output_root)
     launch_metadata = get_launch_metadata()
     if launch_metadata is None:
         raise TrainingError("training_launch_metadata_missing")
@@ -449,6 +462,7 @@ def prepare_training_run(
         model_type=state.model_type,
         engine_mode=state.engine_plan.mode,
         experiment_id=state.experiment_id,
+        created_at=str(previous_manifest["created_at"]) if previous_manifest is not None else None,
         artifacts=state.artifacts,
         training_metadata=state.training_runtime_metadata,
         execution=state.run_execution,
@@ -465,6 +479,13 @@ def prepare_training_run(
         message=f"run_id={state.run_id} engine_mode={state.engine_plan.mode}",
         attempt_id=state.run_attempt_id,
     )
+    if previous_manifest is not None:
+        log_info(
+            state.run_log_path,
+            event="run_resuming",
+            message="Validating completed fold checkpoints before reuse.",
+            attempt_id=state.run_attempt_id,
+        )
     save_resolved_config(state.config, state.resolved_snapshot_path)
     state.created_at = str(running_manifest["created_at"])
     state.training_client = create_training_data_client() if state.client is None else state.client
@@ -537,18 +558,19 @@ def _resolve_training_preview_state(state: TrainingPipelineState) -> TrainingPip
     state.meta_model_data_path = _optional_path(state.data_config.get("meta_model_data_path"))
     state.meta_model_col = str(state.data_config.get("meta_model_col", "numerai_meta_model"))
     state.data_embargo_eras = _coerce_optional_int(state.data_config.get("embargo_eras"))
-    dataset_scope_config = _resolve_dataset_scope(state.data_config.get("dataset_scope"))
 
     state.nan_missing_all_twos = bool(state.preprocessing_config.get("nan_missing_all_twos", False))
     state.missing_value = _coerce_float(state.preprocessing_config.get("missing_value"), default=2.0)
     state.resource_policy = _resolve_resource_policy(_as_dict(state.training_config.get("resources")))
     state.cache_policy = _resolve_cache_policy(_as_dict(state.training_config.get("cache")))
-    _apply_resource_policy(state.resource_policy)
     state.post_training_scoring_policy = resolve_post_training_scoring_policy(
         training_config=state.training_config,
         override=state.post_training_scoring,
     )
     state.post_training_requested_stage = post_training_scoring_requested_stage(state.post_training_scoring_policy)
+    if not is_unity(state.data_version) and state.post_training_requested_stage == "post_training_full":
+        # Collect required FNC separately so its failure cannot discard core metrics.
+        state.post_training_requested_stage = "post_training_core"
     if is_round_post_training_scoring_policy(state.post_training_scoring_policy) and not (
         state.allow_round_batch_post_training_scoring
     ):
@@ -564,10 +586,16 @@ def _resolve_training_preview_state(state: TrainingPipelineState) -> TrainingPip
     )
     state.dataset_scope = _resolve_dataset_scope_for_profile(
         profile=state.engine_plan.mode,
-        configured_scope=dataset_scope_config,
         dataset_variant=state.dataset_variant,
     )
     state.model_type, state.model_params = resolve_model_config(state.model_config)
+    if state.model_type == "LGBMRegressor" and state.model_params.get("device_type") == "cuda":
+        if state.model_params.get("num_gpu", 1) != 1:
+            raise TrainingConfigError("training_cuda_requires_single_gpu")
+        if state.resource_policy["parallel_folds"] != 1:
+            raise TrainingConfigError("training_cuda_requires_single_parallel_fold")
+        if state.nan_missing_all_twos:
+            raise TrainingConfigError("training_cuda_missing_all_twos_requires_bounded_preprocessing")
 
     raw_x_groups = state.model_config.get("x_groups") or state.model_config.get("data_needed")
     if raw_x_groups is None:
@@ -642,13 +670,18 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
         extra_payload=_stage_progress_payload(state, stage_name="load_data"),
     )
 
+    if state.model_type == "LGBMRegressor" and state.model_params.get("device_type") == "cuda":
+        from numereng.features.models.lgbm import validate_cuda_runtime
+
+        validate_cuda_runtime(state.model_params)
+
     state.features = load_features(
         cast(TrainingDataClient, state.training_client),
         state.data_version,
         state.feature_set,
         dataset_variant=state.dataset_variant,
     )
-    fold_loading = not state.nan_missing_all_twos and supports_read_only_inputs(state.model_type, state.model_config)
+    fold_loading = not state.nan_missing_all_twos and prefers_lazy_fold_loading(state.model_type, state.model_config)
     state.full = load_full_data(
         cast(TrainingDataClient, state.training_client),
         state.data_version,
@@ -716,6 +749,11 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
             id_col=state.id_col,
             join_columns=joins,
             keep_validation_nulls=False,
+            feature_storage_dir=(
+                cast(Path, state.output_root) / "scratch" / "features"
+                if state.model_type == "LGBMRegressor" and state.model_params.get("device_type") == "cuda"
+                else None
+            ),
         )
         state.full = None
     else:
@@ -747,8 +785,12 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
             dataset_variant=state.dataset_variant,
             data_root=DEFAULT_DATASETS_DIR,
         )
-        simple_train_eras = list_lazy_source_eras((train_path,), era_col=state.era_col, include_validation_only=False)
-        simple_val_eras = list_lazy_source_eras((validation_path,), era_col=state.era_col, include_validation_only=True)
+        simple_train_eras = list_lazy_source_eras(
+            (train_path,), era_col=state.era_col, include_validation_only=False, target_col=state.target_col
+        )
+        simple_val_eras = list_lazy_source_eras(
+            (validation_path,), era_col=state.era_col, include_validation_only=True, target_col=state.target_col
+        )
         if not simple_train_eras or not simple_val_eras:
             raise TrainingConfigError("training_profile_simple_requires_nonempty_split_eras")
 
@@ -773,6 +815,14 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
     )
     on_fold_complete = None
     on_fold_start = None
+    holdout_spec = (
+        holdout.resolve_active_spec(
+            store_root=state.run_store_root or _resolve_store_root_for_run(cast(Path, state.output_root)),
+            experiment_id=state.experiment_id,
+        )
+        if state.experiment_id is not None
+        else None
+    )
     if (
         state.scoring_dir is not None
         and state.training_client is not None
@@ -807,7 +857,21 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
             _raise_if_cancel_requested(state.telemetry_session, stage_name="train_model.fold_complete")
             state.train_model_progress_current += 1
             _emit_train_model_progress(state)
-            if state.benchmark_source is None or state.training_client is None or state.scoring_dir is None:
+            if fold_metadata.get("resumed"):
+                log_info(
+                    state.run_log_path,
+                    event="fold_resumed",
+                    message=f"fold={fold_metadata.get('fold')} prediction_rows={len(fold_predictions)}",
+                    attempt_id=state.run_attempt_id,
+                )
+            # Post-run scoring applies the frozen exclusion; fold diagnostics have no
+            # holdout filter and must not expose held-out rows before or after freezing.
+            if (
+                holdout_spec is not None
+                or state.benchmark_source is None
+                or state.training_client is None
+                or state.scoring_dir is None
+            ):
                 return
             try:
                 append_post_fold_artifacts(
@@ -851,42 +915,25 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
         on_fold_start = _on_fold_start
 
     if _is_full_history_refit_profile(engine_plan.mode):
-        # Preserve the long-standing service-module monkeypatch seam used by
-        # training service tests. Real runs always pass a callable or loader
-        # protocol here and keep the fitted model for artifact persistence.
-        if isinstance(state.data_loader, ModelDataLoaderProtocol) or callable(state.data_loader):
-            full_history_result = fit_full_history_model(
-                eras=state.all_eras,
-                data_loader=cast(ModelDataLoaderProtocol, state.data_loader),
-                model_type=state.model_type,
-                model_params=state.model_params,
-                model_config=state.model_config,
-                id_col=state.id_col,
-                era_col=state.era_col,
-                target_col=state.target_col,
-                store_root=state.run_store_root or _resolve_store_root_for_run(state.output_root),
-                feature_cols=state.features,
-            )
-            state.predictions = full_history_result.predictions
-            state.cv_meta = full_history_result.meta
-            state.fitted_model = full_history_result.model
-        else:
-            state.predictions, state.cv_meta = build_full_history_predictions(
-                state.all_eras,
-                state.data_loader,
-                state.model_type,
-                state.model_params,
-                state.model_config,
-                state.id_col,
-                state.era_col,
-                state.target_col,
-                store_root=state.run_store_root or _resolve_store_root_for_run(state.output_root),
-                feature_cols=state.features,
-            )
-            state.fitted_model = None
+        full_history_result = fit_full_history_model(
+            eras=state.all_eras,
+            data_loader=cast(ModelDataLoaderProtocol, state.data_loader),
+            model_type=state.model_type,
+            model_params=state.model_params,
+            model_config=state.model_config,
+            id_col=state.id_col,
+            era_col=state.era_col,
+            target_col=state.target_col,
+            store_root=state.run_store_root or _resolve_store_root_for_run(state.output_root),
+            feature_cols=state.x_cols,
+        )
+        state.predictions = full_history_result.predictions
+        state.cv_meta = full_history_result.meta
+        state.fitted_model = full_history_result.model
     else:
         if not state.cv_enabled:
             raise TrainingConfigError("training_cv_required")
+        state.artifacts["fold_checkpoints"] = str(CHECKPOINT_DIRECTORY / "manifest.json")
         state.predictions, state.cv_meta = build_oof_predictions(
             state.all_eras,
             cast(ModelDataLoaderProtocol, state.data_loader),
@@ -898,12 +945,18 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
             state.era_col,
             state.target_col,
             store_root=state.run_store_root or _resolve_store_root_for_run(state.output_root),
-            feature_cols=state.features,
+            feature_cols=state.x_cols,
             parallel_folds=cast(int, state.resource_policy["parallel_folds"]),
             parallel_backend=str(state.resource_policy["parallel_backend"]),
             memmap_enabled=bool(state.resource_policy["memmap_enabled"]),
             on_fold_start=on_fold_start,
             on_fold_complete=on_fold_complete,
+            checkpoint_dir=cast(Path, state.output_root) / CHECKPOINT_DIRECTORY,
+            checkpoint_context={
+                "run_hash": state.run_hash,
+                "config_hash": state.config_hash,
+                "experiment_id": state.experiment_id,
+            },
         )
 
     state.effective_embargo_eras = _coerce_int(
@@ -921,6 +974,16 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
         state.output_root,
     )
     state.artifacts["predictions"] = str(state.predictions_relative)
+    if holdout_spec is not None and not holdout_spec.is_frozen:
+        from numereng.features.experiments.service import freeze_experiment_holdout
+
+        freeze_experiment_holdout(
+            store_root=state.run_store_root or _resolve_store_root_for_run(state.output_root),
+            experiment_id=cast(str, state.experiment_id),
+            run_id=state.run_id,
+            predictions_path=state.predictions_path,
+            era_col=state.era_col,
+        )
     state.oof_rows = int(state.predictions.shape[0])
     state.oof_eras = int(state.predictions[state.era_col].nunique())
     state.scoring_feature_source_paths = None
@@ -1027,10 +1090,9 @@ def _resolve_effective_cv_config(
     """Resolve the exact CV mapping passed to the OOF prediction engine."""
     cv_config = dict(engine_plan.cv_config)
     if engine_plan.mode == _SIMPLE_PROFILE:
-        cv_config["embargo"] = 0
         cv_config["train_eras"] = simple_train_eras
         cv_config["val_eras"] = simple_val_eras
-    elif data_embargo_eras is not None:
+    if data_embargo_eras is not None and not _is_full_history_refit_profile(engine_plan.mode):
         current = _coerce_int(cv_config.get("embargo"), default=0)
         cv_config["embargo"] = max(current, int(data_embargo_eras))
     return cv_config
@@ -1075,7 +1137,7 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
             attempt_id=state.run_attempt_id,
         )
         return state
-    if is_round_post_training_scoring_policy(state.post_training_scoring_policy):
+    if is_round_post_training_scoring_policy(state.post_training_scoring_policy) and requested_stage != "fnc":
         log_info(
             state.run_log_path,
             event="post_run_scoring_deferred",
@@ -1092,34 +1154,52 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
     )
 
     try:
-        scoring_result = run_scoring(
-            request=PostTrainingScoringRequest(
-                run_id=state.run_id,
-                config_hash=state.config_hash,
-                seed=None,
-                predictions_path=state.predictions_path,
-                pred_cols=("prediction",),
-                target_col=state.target_col,
-                scoring_target_cols=_resolve_scoring_target_cols(
-                    data_config=state.data_config,
-                    target_col=state.target_col,
-                ),
-                scoring_targets_explicit=_scoring_targets_explicit(data_config=state.data_config),
-                data_version=state.data_version,
-                dataset_variant=state.dataset_variant,
-                feature_set=state.feature_set,
-                feature_source_paths=state.scoring_feature_source_paths,
-                dataset_scope=state.dataset_scope,
-                benchmark_source=state.benchmark_source,
-                meta_model_col=state.meta_model_col,
-                meta_model_data_path=state.meta_model_data_path,
-                era_col=state.era_col,
-                id_col=state.id_col,
-                data_root=DEFAULT_DATASETS_DIR,
-                stage=requested_stage,
+        from numereng.features.scoring.run_service import (
+            _assert_frozen_benchmark_identity,
+            _assert_frozen_model_baseline_identity,
+            _resolve_loop_visible_era_filter,
+        )
+
+        store_root = state.run_store_root or _resolve_store_root_for_run(state.output_root)
+        run_identity: dict[str, object] = {"experiment_id": state.experiment_id}
+        _assert_frozen_model_baseline_identity(store_root=store_root, run_manifest=run_identity, resolved=state.config)
+        era_filter = _resolve_loop_visible_era_filter(store_root=store_root, run_manifest=run_identity)
+        request = PostTrainingScoringRequest(
+            run_id=state.run_id,
+            config_hash=state.config_hash,
+            seed=None,
+            predictions_path=state.predictions_path,
+            pred_cols=("prediction",),
+            target_col=state.target_col,
+            scoring_target_cols=_resolve_scoring_target_cols(
+                data_config=state.data_config, target_col=state.target_col
             ),
+            scoring_targets_explicit=_scoring_targets_explicit(data_config=state.data_config),
+            data_version=state.data_version,
+            dataset_variant=state.dataset_variant,
+            feature_set=state.feature_set,
+            feature_source_paths=state.scoring_feature_source_paths,
+            dataset_scope=state.dataset_scope,
+            benchmark_source=state.benchmark_source,
+            meta_model_col=state.meta_model_col,
+            meta_model_data_path=state.meta_model_data_path,
+            era_col=state.era_col,
+            id_col=state.id_col,
+            data_root=DEFAULT_DATASETS_DIR,
+            stage=requested_stage,
+            era_filter=era_filter,
+        )
+        _assert_frozen_benchmark_identity(store_root=store_root, run_manifest=run_identity, request=request)
+        scoring_result = run_scoring(
+            request=request,
             client=state.training_client,
         )
+        if requested_stage == "fnc" and (
+            scoring_result is None
+            or "fnc" not in scoring_result.summaries
+            or not isinstance(scoring_result.score_provenance.get("fnc"), dict)
+        ):
+            raise TrainingError("training_fnc_result_missing")
     except Exception as exc:
         logger.exception("post-run scoring failed for run_id=%s", state.run_id)
         log_error(
@@ -1128,22 +1208,44 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
             message=str(exc),
             attempt_id=state.run_attempt_id,
         )
-        state.metrics_status = {
-            "status": "failed",
-            "reason": "post_training_scoring_failed",
-            "error": str(exc),
-        }
-        state.training_runtime_metadata["scoring"] = _failed_scoring_metadata(
-            policy=state.post_training_scoring_policy,
-            requested_stage=requested_stage,
-            error=str(exc),
-            reason="post_training_scoring_failed",
-        )
+        if requested_stage == "fnc":
+            scoring_metadata = _as_dict(state.training_runtime_metadata.get("scoring"))
+            scoring_metadata["fnc"] = {
+                "status": "unavailable" if "training_fnc_no_eligible_scores" in str(exc) else "failed",
+                "reason": str(exc),
+            }
+            state.training_runtime_metadata["scoring"] = scoring_metadata
+        else:
+            state.metrics_status = {
+                "status": "failed",
+                "reason": "post_training_scoring_failed",
+                "error": str(exc),
+            }
+            state.training_runtime_metadata["scoring"] = _failed_scoring_metadata(
+                policy=state.post_training_scoring_policy,
+                requested_stage=requested_stage,
+                error=str(exc),
+                reason="post_training_scoring_failed",
+            )
         _persist_results_with_current_scoring_state(state)
         return state
 
-    state.summaries = scoring_result.summaries
+    state.summaries = (
+        {**(state.summaries or {}), **scoring_result.summaries}
+        if requested_stage == "fnc"
+        else scoring_result.summaries
+    )
     score_provenance = scoring_result.score_provenance
+    if requested_stage == "fnc" and state.score_provenance_path is not None and state.score_provenance_path.is_file():
+        previous_provenance = json.loads(state.score_provenance_path.read_text())
+        previous_provenance["fnc"] = score_provenance["fnc"]
+        score_provenance = previous_provenance
+    score_provenance["evaluation_kind"] = (
+        "in_sample" if _is_full_history_refit_profile(engine_plan.mode) else "out_of_sample"
+    )
+    fnc_provenance = score_provenance.get("fnc")
+    if isinstance(fnc_provenance, dict):
+        fnc_provenance["evaluation_kind"] = score_provenance["evaluation_kind"]
     stage_metadata = _as_dict(score_provenance.get("stages"))
     if (
         state.score_provenance_path is None
@@ -1163,7 +1265,7 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
         score_provenance=score_provenance,
         persisted_scoring=persisted_scoring,
     )
-    state.training_runtime_metadata["scoring"] = _scoring_metadata_from_manifest(
+    updated_scoring_metadata = _scoring_metadata_from_manifest(
         policy=state.post_training_scoring_policy,
         status="succeeded",
         requested_stage=scoring_result.requested_stage,
@@ -1171,6 +1273,15 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
         stage_metadata=stage_metadata,
         manifest_payload=manifest_payload,
     )
+    if requested_stage == "fnc":
+        previous_scoring = _as_dict(state.training_runtime_metadata.get("scoring"))
+        updated_scoring_metadata = {
+            **previous_scoring,
+            "fnc": {"status": "succeeded"},
+            "emitted_stage_files": updated_scoring_metadata.get("emitted_stage_files", []),
+            "refreshed_stages": sorted(set(previous_scoring.get("refreshed_stages", [])) | {"fnc"}),
+        }
+    state.training_runtime_metadata["scoring"] = updated_scoring_metadata
     save_score_provenance(score_provenance, state.score_provenance_path)
     state.score_provenance_relative = state.score_provenance_path.relative_to(state.output_root)
     state.artifacts["score_provenance"] = str(state.score_provenance_relative)
@@ -1261,7 +1372,7 @@ def _persist_results_with_current_scoring_state(state: TrainingPipelineState) ->
         output_dir=state.output_root,
         predictions_relative=state.predictions_relative,
         score_provenance_relative=state.score_provenance_relative,
-        summaries=None,
+        summaries=state.summaries,
         cv_meta=state.cv_meta,
         engine_plan=engine_plan,
         cv_enabled=state.cv_enabled,
@@ -1527,6 +1638,11 @@ def run_training_pipeline(
         state = load_training_data(state)
         state = train_model(state)
         state = score_predictions(state)
+        if not is_unity(state.data_version):
+            core_stage = state.post_training_requested_stage
+            state.post_training_requested_stage = "fnc"
+            state = score_predictions(state)
+            state.post_training_requested_stage = core_stage
         return finalize_training_run(state)
     except Exception as exc:
         fail_training_run(state, exc)
@@ -1563,7 +1679,9 @@ def _initial_scoring_metadata(
         "requested_stage": requested_stage,
         "refreshed_stages": [],
     }
-    if policy == "none":
+    if requested_stage == "fnc":
+        payload["reason"] = "classic_fnc_required"
+    elif policy == "none":
         payload["status"] = "deferred"
         payload["reason"] = "post_training_scoring_disabled"
     elif is_round_post_training_scoring_policy(policy):
@@ -1613,7 +1731,7 @@ def _scoring_metadata_from_manifest(
         "refreshed_stages": list(refreshed_stages),
     }
     refreshed_stage_files = _as_dict(manifest_payload.get("refreshed_stage_files"))
-    emitted = refreshed_stage_files.keys() if refreshed_stage_files else stage_metadata.get("emitted")
+    emitted = list(_as_dict(manifest_payload.get("chart_files"))) + list(_as_dict(manifest_payload.get("stage_files")))
     omissions = _as_dict(_as_dict(manifest_payload.get("stages")).get("omissions")) or stage_metadata.get("omissions")
     if isinstance(emitted, list):
         payload["emitted_stage_files"] = _ordered_emitted_stage_files(emitted)

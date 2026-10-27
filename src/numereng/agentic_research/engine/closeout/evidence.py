@@ -20,6 +20,7 @@ from pathlib import Path
 from numereng.agentic_research.engine import aggregate, boundary, context, memory
 from numereng.agentic_research.engine import types as ar_types
 from numereng.agentic_research.engine.closeout import types as ct
+from numereng.config.datasets import is_unity
 from numereng.config.training import load_training_config_json
 from numereng.features import holdout
 from numereng.features.experiments import (
@@ -157,14 +158,14 @@ def _believed_best_config(state: dict[str, object]) -> str | None:
     return None
 
 
-def _leaderboard_row(group: aggregate.RecipeGroup) -> dict[str, object]:
+def _leaderboard_row(group: aggregate.RecipeGroup, *, unity: bool = False) -> dict[str, object]:
     return {
         "recipe_key": group.recipe_key,
         "representative_config": group.representative_config,
         "trio_mean": group.trio_mean,
         "trio_fnc_mean": group.trio_fnc_mean,
         "count": group.count,
-        "bmc_std": group.bmc_std,
+        "metric_std" if unity else "bmc_std": group.bmc_std,
         "seeds": list(group.seeds),
         "run_ids": list(group.run_ids),
     }
@@ -322,6 +323,8 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
     completed = sum(1 for e in entries if e.get("status") == "completed")
     failed = sum(1 for e in entries if e.get("status") == "failed")
     skipped = sum(1 for e in entries if e.get("status") == "skipped")
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    unity = isinstance(evaluation, dict) and is_unity(str(evaluation.get("data_version", "")))
 
     return {
         "experiment_id": experiment.experiment_id,
@@ -337,7 +340,8 @@ def build_evidence(*, experiment: ExperimentRecord, state: dict[str, object], st
         },
         "recommendation": recommendation,
         "champion": champion,
-        "leaderboard": [_leaderboard_row(group) for group in leaderboard],
+        "primary_metric": context.primary_metric(experiment),
+        "leaderboard": [_leaderboard_row(group, unity=unity) for group in leaderboard],
         "observed_seed_noise": aggregate.observed_seed_noise(leaderboard),
         "failure_taxonomy": _failure_taxonomy(parsed),
         "coverage": _coverage(parsed),

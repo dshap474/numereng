@@ -136,7 +136,7 @@ def _run_oof(full: pd.DataFrame, *, id_col: str | None = "id") -> None:
 
 
 def _run_full_history(full: pd.DataFrame) -> None:
-    cv_module.build_full_history_predictions(
+    cv_module.fit_full_history_model(
         eras=full["era"],
         data_loader=_loader(full),
         model_type="LGBMRegressor",

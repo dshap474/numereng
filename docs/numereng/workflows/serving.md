@@ -96,6 +96,17 @@ Important artifacts include:
 - `artifacts/pickle/model.pkl`
 - `artifacts/diagnostics/<upload_id>/...`
 
+## Hosted final neutralization
+
+Hosted packages support final per-era neutralization with explicit, unique
+`neutralizer_cols`, a proportion between zero and one, and optional final ranking.
+The transform runs after the package blend and uses least squares with an intercept
+and `rcond=1e-6`, matching native neutralization. Selected neutralizer columns must
+be present in live features even when the models do not consume those columns.
+Missing or nonfinite neutralizers fail inference; they are not filled with zero.
+Global neutralization and automatic feature selection remain unsupported for
+hosted uploads. Validate the serialized predictor and isolated runtime before upload.
+
 ## High-Risk Gotchas
 
 - hosted model uploads are stricter than local live builds

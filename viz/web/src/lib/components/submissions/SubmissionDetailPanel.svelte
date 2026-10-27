@@ -37,9 +37,12 @@
 		item: SubmissionItem | null;
 		detail: SubmissionDetail | null;
 		loading: boolean;
+		error?: string | null;
+		onRetry?: () => void;
+		showHeader?: boolean;
 	}
 
-	let { item, detail, loading }: Props = $props();
+	let { item, detail, loading, error = null, onRetry, showHeader = true }: Props = $props();
 
 	const metricOptions = [
 		{ value: 'mmc20', label: 'MMC20' },
@@ -79,7 +82,7 @@
 
 	let metadataRows = $derived.by(() => {
 		const summary = item?.summary;
-		if (!summary) return [] as { label: string; value: string; mono?: boolean }[];
+		if (!summary) return [] as { label: string; value: string; display: string; mono?: boolean }[];
 		const candidates: { label: string; value: unknown; mono?: boolean }[] = [
 			{ label: 'Model id', value: summary.model_id, mono: true },
 			{ label: 'Upload id', value: summary.upload_id, mono: true },
@@ -98,8 +101,14 @@
 		];
 		return candidates
 			.filter((row) => row.value !== null && row.value !== undefined && row.value !== '')
-			.map((row) => ({ label: row.label, value: String(row.value), mono: row.mono === true }));
+			.map((row) => ({ label: row.label, value: String(row.value), display: displayValue(row.label, String(row.value)), mono: row.mono === true }));
 	});
+
+	function displayValue(label: string, value: string): string {
+		// Paths recorded on other machines keep their full value in the tooltip.
+		const workspaceIndex = label === 'Package path' ? value.search(/\.numereng[\\/]/) : -1;
+		return workspaceIndex > 0 ? value.slice(workspaceIndex) : value;
+	}
 
 	let aggregates = $derived.by(() => [
 		{ label: 'Resolved MMC20', value: meanMetric(resolvedRounds, 'mmc20') },
@@ -123,6 +132,7 @@
 			Select a model to see its deployment metadata and live rounds.
 		</div>
 	{:else}
+		{#if showHeader}
 		<div class="flex min-h-[88px] shrink-0 flex-col justify-center border-b border-white/10 bg-card px-5 py-4">
 			<div class="flex items-start justify-between gap-3">
 				<div class="min-w-0">
@@ -136,6 +146,7 @@
 				</span>
 			</div>
 		</div>
+		{/if}
 
 		<div class="min-h-0 flex-1 overflow-y-auto">
 			{#if item.summary.has_upload_metadata === false}
@@ -145,12 +156,13 @@
 			{/if}
 
 			{#if metadataRows.length > 0}
-				<dl class="divide-y divide-white/6 border-b border-white/8">
+				<div class="@container border-b border-white/8">
+				<dl class="grid grid-cols-1 gap-x-6 gap-y-3 px-5 py-4 @sm:grid-cols-2 @3xl:grid-cols-3 @6xl:grid-cols-4">
 					{#each metadataRows as row (row.label)}
-						<div class="flex items-baseline justify-between gap-4 px-5 py-2 odd:bg-white/[0.015]">
-							<dt class="shrink-0 text-[11px] uppercase tracking-[0.14em] text-muted-foreground">{row.label}</dt>
+						<div class="min-w-0">
+							<dt class="text-[10px] uppercase tracking-[0.14em] text-muted-foreground">{row.label}</dt>
 							<dd
-								class="min-w-0 truncate text-right text-xs text-foreground {row.mono ? 'font-mono' : ''}"
+								class="mt-0.5 min-w-0 truncate text-xs text-foreground {row.mono ? 'font-mono' : ''}"
 								title={row.value}
 							>
 								{#if row.label === 'Source experiment'}
@@ -161,12 +173,13 @@
 										{row.value}
 									</a>
 								{:else}
-									{row.value}
+									{row.display}
 								{/if}
 							</dd>
 						</div>
 					{/each}
 				</dl>
+				</div>
 			{/if}
 
 			{#if uploads.length > 1}
@@ -195,7 +208,9 @@
 				</div>
 			{/if}
 
-			{#if rounds.length === 0}
+			{#if error}
+				<p role="alert" class="px-5 py-5 text-sm text-red-300">{error} {#if onRetry}<button class="underline underline-offset-2" onclick={onRetry}>Retry</button>{/if}</p>
+			{:else if rounds.length === 0}
 				<div class="px-5 py-5">
 					<p class="text-sm font-medium text-foreground">Awaiting live scores.</p>
 					<p class="mt-1 text-sm text-muted-foreground">
@@ -225,21 +240,17 @@
 				</div>
 
 				<div class="border-b border-white/8 px-5 py-4">
-					<div class="flex items-end justify-end">
-						<label class="text-[11px] uppercase tracking-[0.14em] text-muted-foreground">
-							Trajectory metric
-							<div class="mt-1 w-32">
+					<SubmissionTrajectoryChart
+						{rounds}
+						metric={trajectoryMetric as LiveRoundMetricKey}
+						label={metricOptions.find((option) => option.value === trajectoryMetric)?.label ?? 'MMC20'}
+					>
+						{#snippet actions()}
+							<div class="w-28">
 								<Select options={metricOptions} bind:value={trajectoryMetric} size="xs" ariaLabel="Trajectory metric" />
 							</div>
-						</label>
-					</div>
-					<div class="mt-2">
-						<SubmissionTrajectoryChart
-							{rounds}
-							metric={trajectoryMetric as LiveRoundMetricKey}
-							label={metricOptions.find((option) => option.value === trajectoryMetric)?.label ?? 'MMC20'}
-						/>
-					</div>
+						{/snippet}
+					</SubmissionTrajectoryChart>
 				</div>
 
 				<div class="overflow-x-auto">
@@ -260,9 +271,9 @@
 							<tr>
 								<td class="px-5 py-2">
 									<div class="font-mono tabular-nums text-foreground">{roundNumber(row)}</div>
-									<div class="mt-0.5 text-[11px] text-muted-foreground">{roundWindow(row)}</div>
+									<div class="mt-0.5 text-[11px] whitespace-nowrap text-muted-foreground">{roundWindow(row)}</div>
 								</td>
-								<td class="px-2 py-2">
+								<td class="px-2 py-2 whitespace-nowrap">
 									<span
 										class="rounded px-1.5 py-0.5 text-[11px] {roundState(row).toLowerCase() === 'resolved'
 											? 'bg-emerald-400/12 text-emerald-300'

@@ -211,7 +211,7 @@
 								class="reader-section-label"
 								onclick={() => toggleSection(section.heading)}
 							>
-								<span>{section.heading}</span>
+								<span title={section.heading}>{section.heading.startsWith('__') && section.heading.endsWith('__') && section.heading.length > 4 ? section.heading.slice(2, -2).replaceAll('_', ' ').toLowerCase() : section.heading}</span>
 								<svg class="reader-chevron {expandedSections.has(section.heading) ? 'rotate-90' : ''}" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
 									<path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" />
 								</svg>

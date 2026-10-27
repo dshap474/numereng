@@ -1,0 +1,207 @@
+--- a/include/LightGBM/cuda/cuda_row_data.hpp
++++ b/include/LightGBM/cuda/cuda_row_data.hpp
+@@ -79,6 +79,9 @@
+
+  private:
+   void DivideCUDAFeatureGroups(const Dataset* train_data, TrainingShareStates* share_state);
++
++  template <typename BIN_TYPE>
++  void InitDenseFromColumns(const Dataset* train_data, BIN_TYPE** cuda_data);
+
+   template <typename BIN_TYPE>
+   void InitDenseData(const BIN_TYPE* row_wise_data, size_t total_size, BIN_TYPE** cuda_data);
+--- a/include/LightGBM/dataset.h
++++ b/include/LightGBM/dataset.h
+@@ -668,7 +668,8 @@
+   TrainingShareStates* GetShareStates(
+       score_t* gradients, score_t* hessians,
+       const std::vector<int8_t>& is_feature_used, bool is_constant_hessian,
+-      bool force_col_wise, bool force_row_wise, const int num_grad_quant_bins) const;
++      bool force_col_wise, bool force_row_wise, const int num_grad_quant_bins,
++      const bool cuda_stream_dense = false) const;
+
+   LIGHTGBM_EXPORT void FinishLoad();
+
+--- a/include/LightGBM/train_share_states.h
++++ b/include/LightGBM/train_share_states.h
+@@ -266,6 +266,8 @@
+ };
+
+ struct TrainingShareStates {
++  // CUDA dense upload reads original column bins without a host row matrix.
++  bool cuda_stream_dense = false;
+   int num_threads = 0;
+   bool is_col_wise = true;
+   bool is_constant_hessian = true;
+--- a/src/io/cuda/cuda_row_data.cpp
++++ b/src/io/cuda/cuda_row_data.cpp
+@@ -72,6 +72,25 @@
+     return;
+   }
+   DivideCUDAFeatureGroups(train_data, train_share_state);
++  if (train_share_state->cuda_stream_dense) {
++    const auto& offsets = train_share_state->column_hist_offsets();
++    uint32_t max_bins = 0;
++    for (size_t col = 0; col + 1 < offsets.size(); ++col) {
++      max_bins = std::max(max_bins, offsets[col + 1] - offsets[col]);
++    }
++    is_sparse_ = false;
++    row_ptr_bit_type_ = 0;
++    bit_type_ = max_bins <= 256 ? 8 : (max_bins <= 65536 ? 16 : 32);
++    if (bit_type_ == 8) {
++      InitDenseFromColumns<uint8_t>(train_data, &cuda_data_uint8_t_);
++    } else if (bit_type_ == 16) {
++      InitDenseFromColumns<uint16_t>(train_data, &cuda_data_uint16_t_);
++    } else {
++      InitDenseFromColumns<uint32_t>(train_data, &cuda_data_uint32_t_);
++    }
++    SynchronizeCUDADevice(__FILE__, __LINE__);
++    return;
++  }
+   bit_type_ = 0;
+   size_t total_size = 0;
+   const void* host_row_ptr = nullptr;
+@@ -321,6 +340,48 @@
+     partition_hist_offsets_.size(),
+     __FILE__,
+     __LINE__);
++}
++
++template <typename BIN_TYPE>
++void CUDARowData::InitDenseFromColumns(const Dataset* train_data, BIN_TYPE** cuda_data) {
++  const int columns = feature_partition_column_index_offsets_.back();
++  CHECK_EQ(columns, train_data->num_feature_groups());
++  const size_t total_size = static_cast<size_t>(num_data_) * columns;
++  AllocateCUDAMemory<BIN_TYPE>(cuda_data, total_size, __FILE__, __LINE__);
++  const data_size_t batch_rows = 8192;
++  std::vector<BIN_TYPE> buffer(static_cast<size_t>(std::min(batch_rows, num_data_)) * max_num_column_per_partition_);
++  Log::Debug("CUDA column-bin upload: rows=%d columns=%d bin_bytes=%zu device_bytes=%zu host_staging_bytes=%zu",
++    num_data_, columns, sizeof(BIN_TYPE), total_size * sizeof(BIN_TYPE), buffer.size() * sizeof(BIN_TYPE));
++  for (size_t partition = 0; partition + 1 < feature_partition_column_index_offsets_.size(); ++partition) {
++    const int first = feature_partition_column_index_offsets_[partition];
++    const int width = feature_partition_column_index_offsets_[partition + 1] - first;
++    std::vector<std::vector<std::unique_ptr<BinIterator>>> iters(num_threads_);
++    for (int tid = 0; tid < num_threads_; ++tid) {
++      for (int col = 0; col < width; ++col) {
++        iters[tid].emplace_back(train_data->FeatureGroupIterator(first + col));
++      }
++    }
++    for (data_size_t row_start = 0; row_start < num_data_;) {
++      const data_size_t rows = std::min(batch_rows, num_data_ - row_start);
++      Threading::For<data_size_t>(0, rows, 512,
++        [&iters, &buffer, row_start, width](int tid, data_size_t start, data_size_t end) {
++          for (int col = 0; col < width; ++col) {
++            iters[tid][col]->Reset(row_start + start);
++          }
++          for (data_size_t row = start; row < end; ++row) {
++            for (int col = 0; col < width; ++col) {
++              // Match the upstream dense PushDataToMultiValBin Get() and
++              // MultiValDenseBin::PushOneRow integer cast, including missing bins.
++              buffer[static_cast<size_t>(row) * width + col] =
++                static_cast<BIN_TYPE>(iters[tid][col]->Get(row_start + row));
++            }
++          }
++        });
++      CopyFromHostToCUDADevice<BIN_TYPE>(*cuda_data + static_cast<size_t>(num_data_) * first +
++        static_cast<size_t>(row_start) * width, buffer.data(), static_cast<size_t>(rows) * width, __FILE__, __LINE__);
++      row_start += rows;
++    }
++  }
+ }
+
+ template <typename BIN_TYPE>
+--- a/src/io/dataset.cpp
++++ b/src/io/dataset.cpp
+@@ -613,7 +613,7 @@
+     score_t* gradients, score_t* hessians,
+     const std::vector<int8_t>& is_feature_used, bool is_constant_hessian,
+     bool force_col_wise, bool force_row_wise,
+-    const int num_grad_quant_bins) const {
++    const int num_grad_quant_bins, const bool cuda_stream_dense) const {
+   Common::FunctionTimer fun_timer("Dataset::TestMultiThreadingMethod",
+                                   global_timer);
+   if (force_col_wise && force_row_wise) {
+@@ -642,8 +642,26 @@
+     std::vector<uint32_t> offsets;
+     share_state->CalcBinOffsets(
+       feature_groups_, &offsets, false);
+-    share_state->SetMultiValBin(GetMultiBinFromAllFeatures(offsets), num_data_,
+-      feature_groups_, false, false, num_grad_quant_bins);
++    #ifdef USE_CUDA
++    // Keep upstream sparse and multi-value-group construction unchanged.
++    double sum_dense_ratio = 0.0;
++    bool ordinary_groups = true;
++    for (const auto& group : feature_groups_) {
++      ordinary_groups = ordinary_groups && !group->is_multi_val_;
++      for (const auto& mapper : group->bin_mappers_) {
++        sum_dense_ratio += 1.0f - mapper->sparse_rate();
++      }
++    }
++    share_state->cuda_stream_dense = cuda_stream_dense && device_type_ == "cuda" && ordinary_groups &&
++      (1.0 - sum_dense_ratio / num_groups_) < MultiValBin::multi_val_bin_sparse_threshold;
++    if (share_state->cuda_stream_dense) {
++      share_state->SetMultiValBin(nullptr, num_data_, feature_groups_, false, false, num_grad_quant_bins);
++    } else
++    #endif  // USE_CUDA
++    {
++      share_state->SetMultiValBin(GetMultiBinFromAllFeatures(offsets), num_data_,
++        feature_groups_, false, false, num_grad_quant_bins);
++    }
+     share_state->is_col_wise = false;
+     share_state->is_constant_hessian = is_constant_hessian;
+     return share_state;
+@@ -727,19 +745,19 @@
+     score_t* gradients, score_t* hessians,
+     const std::vector<int8_t>& is_feature_used, bool is_constant_hessian,
+     bool force_col_wise, bool force_row_wise,
+-    const int num_grad_quant_bins) const;
++    const int num_grad_quant_bins, const bool cuda_stream_dense) const;
+
+ template TrainingShareStates* Dataset::GetShareStates<true, 16>(
+     score_t* gradients, score_t* hessians,
+     const std::vector<int8_t>& is_feature_used, bool is_constant_hessian,
+     bool force_col_wise, bool force_row_wise,
+-    const int num_grad_quant_bins) const;
++    const int num_grad_quant_bins, const bool cuda_stream_dense) const;
+
+ template TrainingShareStates* Dataset::GetShareStates<true, 32>(
+     score_t* gradients, score_t* hessians,
+     const std::vector<int8_t>& is_feature_used, bool is_constant_hessian,
+     bool force_col_wise, bool force_row_wise,
+-    const int num_grad_quant_bins) const;
++    const int num_grad_quant_bins, const bool cuda_stream_dense) const;
+
+ void Dataset::CopyFeatureMapperFrom(const Dataset* dataset) {
+   feature_groups_.clear();
+--- a/src/treelearner/serial_tree_learner.cpp
++++ b/src/treelearner/serial_tree_learner.cpp
+@@ -86,12 +86,12 @@
+       share_state_.reset(dataset->GetShareStates<true, 32>(
+         reinterpret_cast<score_t*>(gradient_discretizer_->ordered_int_gradients_and_hessians()), nullptr,
+         col_sampler_.is_feature_used_bytree(), is_constant_hessian,
+-        config_->force_col_wise, config_->force_row_wise, config_->num_grad_quant_bins));
++        config_->force_col_wise, config_->force_row_wise, config_->num_grad_quant_bins, config_->device_type == "cuda"));
+     } else {
+       share_state_.reset(dataset->GetShareStates<false, 0>(
+           ordered_gradients_.data(), ordered_hessians_.data(),
+           col_sampler_.is_feature_used_bytree(), is_constant_hessian,
+-          config_->force_col_wise, config_->force_row_wise, config_->num_grad_quant_bins));
++          config_->force_col_wise, config_->force_row_wise, config_->num_grad_quant_bins, config_->device_type == "cuda"));
+     }
+   } else {
+     CHECK_NOTNULL(share_state_);
+@@ -100,12 +100,12 @@
+       share_state_.reset(dataset->GetShareStates<true, 32>(
+           reinterpret_cast<score_t*>(gradient_discretizer_->ordered_int_gradients_and_hessians()), nullptr,
+           col_sampler_.is_feature_used_bytree(), is_constant_hessian,
+-          share_state_->is_col_wise, !share_state_->is_col_wise, config_->num_grad_quant_bins));
++          share_state_->is_col_wise, !share_state_->is_col_wise, config_->num_grad_quant_bins, config_->device_type == "cuda"));
+     } else {
+       share_state_.reset(dataset->GetShareStates<false, 0>(
+           ordered_gradients_.data(), ordered_hessians_.data(), col_sampler_.is_feature_used_bytree(),
+           is_constant_hessian, share_state_->is_col_wise,
+-          !share_state_->is_col_wise, config_->num_grad_quant_bins));
++          !share_state_->is_col_wise, config_->num_grad_quant_bins, config_->device_type == "cuda"));
+     }
+   }
+   CHECK_NOTNULL(share_state_);

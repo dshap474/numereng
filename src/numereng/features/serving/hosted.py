@@ -37,8 +37,10 @@ from typing import Any, TypedDict
 
 import cloudpickle
 
+from numereng.config.datasets import is_unity
 from numereng.features.serving.contracts import RankMethod, ServingBlendRule, ServingNeutralizationSpec
 from numereng.features.serving.live_benchmark import attach_live_benchmark
+from numereng.features.serving.neutralization import neutralize_hosted
 from numereng.features.serving.runtime import FittedComponent, ServingUnsupportedConfigError
 from numereng.features.training.errors import TrainingModelError
 from numereng.features.training.repo import default_benchmark_model
@@ -105,6 +107,14 @@ class HostedBlendPayload(TypedDict):
     final_rerank: bool
 
 
+class HostedNeutralizationPayload(TypedDict):
+    """Frozen explicit per-era neutralization settings."""
+
+    columns: tuple[str, ...]
+    proportion: float
+    rank_output: bool
+
+
 @dataclass(frozen=True)
 class HostedPickleBuild:
     """Result of one hosted pickle build plus the metadata needed to verify it."""
@@ -114,6 +124,7 @@ class HostedPickleBuild:
     drift_risks: tuple[str, ...]
     benchmark_model_cols: tuple[tuple[str, str], ...]
     serialization_kinds: tuple[str, ...]
+    neutralizer_cols: tuple[str, ...] = ()
 
     @property
     def uses_baseline_inputs(self) -> bool:
@@ -153,7 +164,9 @@ def resolve_live_benchmark_column(*, baseline_predictions_path: str | None, data
         raise ServingUnsupportedConfigError("serving_model_upload_benchmark_provenance_incomplete:name")
     resolved = name.removeprefix("official_")
     version_prefix = default_benchmark_model(data_version).split("_", 1)[0]
-    if not resolved.startswith(f"{version_prefix}_"):
+    if (is_unity(data_version) and resolved != default_benchmark_model(data_version)) or not resolved.startswith(
+        f"{version_prefix}_"
+    ):
         raise ServingUnsupportedConfigError(
             f"serving_model_upload_benchmark_data_version_mismatch:{resolved}:{version_prefix}"
         )
@@ -260,6 +273,22 @@ def hosted_by_value_modules(model: Any) -> tuple[str, ...]:
 # --------------------------------------------------------------------------- #
 
 
+def hosted_neutralization_blockers(spec: ServingNeutralizationSpec | None) -> tuple[str, ...]:
+    """Admit only explicit per-era neutralization supported by the hosted callable."""
+    if spec is None or not spec.enabled:
+        return ()
+    import math
+
+    blockers: list[str] = []
+    if spec.mode != "era":
+        blockers.append("serving_model_upload_neutralization_requires_era_mode")
+    if not spec.neutralizer_cols or len(set(spec.neutralizer_cols)) != len(spec.neutralizer_cols):
+        blockers.append("serving_model_upload_neutralization_requires_explicit_unique_columns")
+    if not math.isfinite(spec.proportion) or not 0 <= spec.proportion <= 1:
+        blockers.append("serving_model_upload_neutralization_proportion_invalid")
+    return tuple(blockers)
+
+
 def build_pickled_predictor(
     *,
     fitted_components: tuple[FittedComponent, ...],
@@ -270,14 +299,22 @@ def build_pickled_predictor(
 ) -> HostedPickleBuild:
     """Serialize one Numerai-compatible `predict(live_features, live_benchmark_models)`."""
 
+    blockers = hosted_neutralization_blockers(neutralization)
+    if blockers:
+        raise ServingUnsupportedConfigError(";".join(blockers))
+    neutralization_payload: HostedNeutralizationPayload | None = None
     if neutralization is not None and neutralization.enabled:
-        raise ServingUnsupportedConfigError("serving_model_upload_neutralization_not_supported")
+        neutralization_payload = {
+            "columns": tuple(neutralization.neutralizer_cols or ()),
+            "proportion": neutralization.proportion,
+            "rank_output": neutralization.rank_output,
+        }
 
     hosted_components: list[HostedComponentPayload] = []
     required_roots: set[str] = set(_ALWAYS_REQUIRED_ROOTS)
     # The hosted closure always calls `attach_live_benchmark`, so its module must
     # travel by value even when every component is a plain LightGBM booster.
-    by_value: list[str] = ["numereng.features.serving.live_benchmark"]
+    by_value: list[str] = ["numereng.features.serving.live_benchmark", "numereng.features.serving.neutralization"]
     for item in fitted_components:
         payload, roots = build_hosted_component_payload(component=item, data_version=data_version)
         hosted_components.append(payload)
@@ -300,6 +337,7 @@ def build_pickled_predictor(
         ) -> None:
             self._components = components
             self._blend = blend
+            self._neutralization = neutralization_payload
 
         def __call__(self, live_features, live_benchmark_models=None):
             import numpy as np
@@ -387,6 +425,8 @@ def build_pickled_predictor(
             internal["prediction"] = blended
             if self._blend["final_rerank"]:
                 internal = _rank_prediction_frame(internal)
+            if self._neutralization is not None:
+                internal = neutralize_hosted(internal, live_features, **self._neutralization)
             return pd.DataFrame({"prediction": internal["prediction"].to_numpy(dtype=float)}, index=live_features.index)
 
     predictor = HostedPredictor(components=tuple(hosted_components), blend=blend_payload)
@@ -399,6 +439,8 @@ def build_pickled_predictor(
 
     serialization_kinds = tuple(sorted({item["serialization"] for item in hosted_components}))
     drift_risks = [_DRIFT_HOSTED_RANK]
+    if neutralization_payload is not None:
+        drift_risks.append("hosted_neutralization_ols_reimplemented_native_parity_tested")
     if "cloudpickle_model" in serialization_kinds:
         drift_risks.append(_DRIFT_HOSTED_DEPS)
     return HostedPickleBuild(
@@ -411,6 +453,9 @@ def build_pickled_predictor(
             if item["benchmark_model_col"]
         ),
         serialization_kinds=serialization_kinds,
+        neutralizer_cols=tuple(neutralization.neutralizer_cols or ())
+        if neutralization_payload is not None and neutralization is not None
+        else (),
     )
 
 
@@ -556,7 +601,11 @@ def _maybe_lightgbm_booster(model: Any) -> Any:
             raise ServingUnsupportedConfigError("serving_model_upload_model_unwrap_failed")
     elif not type(inner).__module__.startswith("lightgbm"):
         return None
-    booster = getattr(inner, "booster_", None)
+    booster = (
+        inner
+        if type(inner).__name__ == "Booster" and type(inner).__module__.startswith("lightgbm")
+        else getattr(inner, "booster_", None)
+    )
     if booster is None:
         raise ServingUnsupportedConfigError("serving_model_upload_model_unwrap_failed")
     return booster

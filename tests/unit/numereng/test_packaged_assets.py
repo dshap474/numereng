@@ -1,3 +1,8 @@
+"""Check packaged asset boundaries and skill inventory.
+
+USAGE: uv run pytest tests/unit/numereng/test_packaged_assets.py
+"""
+
 from __future__ import annotations
 
 import re
@@ -6,9 +11,13 @@ from pathlib import Path
 
 from numereng.assets import assets_root, shipped_skill_ids, shipped_skills_root
 
+# --------------------------------------------------------------------------- #
+# Packaging manifest
+# --------------------------------------------------------------------------- #
 
-def _source_manifest() -> tuple[str, ...]:
-    manifest_path = Path(".agents/skills/SHIPPED.txt")
+
+def _packaging_manifest() -> tuple[str, ...]:
+    manifest_path = shipped_skills_root() / "SHIPPED.txt"
     skill_ids: list[str] = []
     for raw_line in manifest_path.read_text(encoding="utf-8").splitlines():
         line = raw_line.strip()
@@ -16,6 +25,11 @@ def _source_manifest() -> tuple[str, ...]:
             continue
         skill_ids.append(line)
     return tuple(skill_ids)
+
+
+# --------------------------------------------------------------------------- #
+# Asset checks
+# --------------------------------------------------------------------------- #
 
 
 def test_packaged_assets_are_curated_and_local_path_free() -> None:
@@ -38,12 +52,13 @@ def test_packaged_assets_are_curated_and_local_path_free() -> None:
         assert all(pattern.search(payload) is None for pattern in forbidden_patterns), path
 
 
-def test_packaged_shipped_skills_match_source_manifest() -> None:
-    expected = _source_manifest()
+def test_packaged_shipped_skills_match_packaging_manifest() -> None:
+    expected = _packaging_manifest()
     packaged = tuple(sorted(path.name for path in shipped_skills_root().iterdir() if path.is_dir()))
 
     assert expected == shipped_skill_ids()
     assert packaged == tuple(sorted(expected))
+    assert all((Path(".agents/skills") / skill_id / "SKILL.md").is_file() for skill_id in expected)
 
 
 def test_machine_specific_remote_profiles_are_not_tracked() -> None:

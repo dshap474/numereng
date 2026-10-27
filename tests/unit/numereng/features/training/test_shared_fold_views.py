@@ -10,6 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from numereng.features.models.lgbm import LGBMRegressor
+from numereng.features.models.xgboost import XGBoostRegressor
 from numereng.features.training import cv
 from numereng.features.training.models import build_model_data_loader
 from numereng.features.training.target_transforms import TargetTransformWrapper
@@ -84,7 +86,7 @@ def test_training_shares_only_for_opted_in_models(
         full=full, x_cols=["feature_0", "feature_2"], era_col="era", target_col="target", id_col="id"
     )
     if full_history:
-        predictions, _ = cv.build_full_history_predictions(
+        fitted = cv.fit_full_history_model(
             eras=full["era"],
             data_loader=loader,
             model_type="test_model",
@@ -94,7 +96,7 @@ def test_training_shares_only_for_opted_in_models(
             era_col="era",
             target_col="target",
         )
-        assert len(predictions) == 12
+        assert len(fitted.predictions) == 12
     else:
         predictions, _ = cv.build_oof_predictions(
             eras=full["era"],
@@ -115,3 +117,32 @@ def test_training_shares_only_for_opted_in_models(
         assert len(predictions) == 4
     assert observed == [read_only, read_only]
     pd.testing.assert_frame_equal(full, before)
+
+
+# --------------------------------------------------------------------------- #
+# Built-in feature filtering preserves pandas selection semantics
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("model_cls", [LGBMRegressor, XGBoostRegressor])
+@pytest.mark.parametrize(
+    "columns, features, shared",
+    [
+        (["feature_a", "feature_b"], ["feature_a", "feature_b"], True),
+        (["feature_b", "feature_a"], ["feature_a", "feature_b"], False),
+        (["feature_a", "feature_b"], ["feature_a"], False),
+        (["feature_a", "feature_a"], ["feature_a", "feature_a"], False),
+        (["feature_a", "feature_b"], ["feature_a", "feature_a"], False),
+    ],
+)
+def test_builtin_feature_filter_shares_only_exact_unique_columns(
+    model_cls: type[LGBMRegressor] | type[XGBoostRegressor],
+    columns: list[str],
+    features: list[str],
+    shared: bool,
+) -> None:
+    frame = pd.DataFrame(np.arange(8, dtype=np.float32).reshape(4, 2), columns=columns)
+    actual = model_cls._filter_features(frame, features)
+    pd.testing.assert_frame_equal(actual, frame[features])
+    assert (actual is frame) == shared
+    assert model_cls.read_only_inputs

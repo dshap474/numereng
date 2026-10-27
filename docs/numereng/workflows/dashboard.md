@@ -51,15 +51,8 @@ Optional:
 
 ## Remote-Aware Viz
 
-If you use SSH remote targets, bootstrap the local viz runtime first:
-
-```bash
-uv run numereng remote bootstrap-viz
-```
-
-This keeps the local dashboard as the read surface while remote data is merged in through the backend.
+Enabled SSH profiles under `src/numereng/platform/remotes/profiles/` are merged into the local dashboard as read-only sources. Each remote must be able to run `numereng monitor snapshot --json`.
 
 ## Read Next
 
 - [Store Operations](store-ops.md)
-- [Remote Operations](remote-ops.md)

@@ -20,7 +20,7 @@ const trials = [-1, -2, -3].map((value, number) => ({ number, value, state: 'COM
 const ensemble = { ensemble_id: 'ensemble-a', name: 'Ensemble A', status: 'completed', method: 'rank', components: [{ run_id: 'run-0', weight: 1, rank: 1 }], metrics: { bmc_mean: 0.1 } };
 const tree = { sections: [{ heading: 'Guides', items: [{ title: 'Slow', path: 'slow.md' }, { title: 'Fast', path: 'fast.md' }] }] };
 const overview = { generated_at: '2026-09-04T12:00:00Z', summary: { total_experiments: 2, active_experiments: 2, completed_experiments: 0, live_experiments: 0, live_runs: 0, queued_runs: 0, attention_count: 0 }, experiments: experiments.map(x => ({ ...x, source_kind: 'local', source_id: 'local' })), live_experiments: [], recent_activity: [], sources: [] };
-const submissions = ['Model A', 'Model B'].map(model_name => ({ model_name, path: model_name, metadata: {}, summary: { model_name, status: 'active', source: {}, offline_snapshot: {}, latest_live_summary: {}, round_count: 1, resolved_round_count: 1, resolving_round_count: 0 } }));
+const submissions = ['Model A', 'Model B'].map(model_name => ({ model_name, path: model_name, metadata: { uploads: [{ live_started_at: '2026-09-06T00:00:00Z', upload_id: 'new' }] }, summary: { model_name, status: 'active', source: {}, offline_snapshot: {}, latest_live_summary: {}, round_count: 1, resolved_round_count: 1, resolving_round_count: 0 } }));
 const scoring = { meta: { available_metric_keys: ['corr_native', 'bmc'] }, summary: {}, folds: [], series: ['corr_native', 'bmc'].flatMap(metric_key => ['per_era', 'cumulative'].flatMap(series_type => Array.from({ length: 200 }, (_, i) => ({ metric_key, series_type, era: i + 1, value: series_type === 'cumulative' ? i * 0.01 : 0.01 + Math.sin(i) * 0.02 })))) };
 function fixture(url) {
     const path = url.pathname;
@@ -60,7 +60,7 @@ function fixture(url) {
     if (path === '/api/submissions/calibration')
         return { observations: [], rows: [], total: 0, root: '.numereng/analysis/live_calibration', report: {}, manifest: {} };
     if (path.startsWith('/api/submissions/'))
-        return { ...submissions.find(item => item.model_name === decodeURIComponent(path.split('/').at(-1))), rounds: [{ round_number: 1000, state: 'resolved', mmc20: 0.03, corr20: 0.1, close_date: '2026-09-04' }] };
+        return { ...submissions.find(item => item.model_name === decodeURIComponent(path.split('/').at(-1))), rounds: [{ round_number: 1000, state: 'resolved', bmc: 0.02, bmc_percentile: 0.9, mmc20: 0.03, corr20: 0.1, open_time: '2026-09-03T12:00:00Z', close_date: '2026-09-04', resolve_date: '2026-10-04', payout_nmr: 0 }, { round_number: 1001, state: 'resolved', bmc: null }, { round_number: 1002, state: 'resolving', bmc: -0.01, mmc20: 0.04, is_estimate: true, open_time: '2026-09-06T12:00:00Z', close_date: '2026-09-07', resolve_date: '2026-10-07', payout_nmr: -0.1 }], finance: { stake_nmr: 0, stake_history: [], returns: null, pulled_at: '2026-09-30' } };
     if (path === '/api/run-jobs')
         return { items: [], total: 0 };
     if (path.endsWith('/runs'))
@@ -255,6 +255,108 @@ async function checkReaders(page, origin) {
     await page.unroute(slow);
     console.log('PASS: rapid document changes keep the selected content in Docs, Numerai Docs and Notes.');
 }
+async function checkLiveScoring(page, origin) {
+    const scoringOverview = {
+        ...overview,
+        live_experiments: [{
+            experiment_id: 'a', name: 'Experiment A', status: 'active', tags: [],
+            live_run_count: 1, queued_run_count: 0, attention_state: 'none',
+            latest_activity_at: overview.generated_at, aggregate_progress_percent: null,
+            source_kind: 'local', source_id: 'local', detail_href: '/experiments/a',
+            runs: [{ run_id: 'run-0', job_id: 'scoring-job', config_id: 'config-a',
+                config_label: 'Config A scoring', status: 'running', current_stage: 'score_predictions_post_run',
+                progress_percent: null, progress_mode: 'indeterminate', progress_label: 'Scoring predictions',
+                updated_at: overview.generated_at, terminal_reason: null }]
+        }]
+    };
+    const liveOverview = '**/api/experiments/overview?*';
+    await page.route(liveOverview, route => route.fulfill({ json: scoringOverview }));
+    try {
+        await page.goto(`${origin}/experiments`);
+        const card = page.locator('.mission-primary-run');
+        await card.getByText('SCORING', { exact: true }).first().waitFor();
+        assert.equal(await card.getByText('TRAINING', { exact: true }).count(), 0);
+        assert.equal(await card.getByText('post_training_core', { exact: true }).count(), 0);
+        assert.equal(await card.getByRole('progressbar').count(), 0, 'Unknown scoring completion must not show a progress bar');
+        assert.equal(await card.locator('.mission-progress-value').count(), 0, 'Unknown scoring completion must not invent a percentage');
+        console.log('PASS: live scoring stage badge and no invented scoring completion percentage.');
+    } finally {
+        await page.unroute(liveOverview);
+    }
+}
+async function checkExperimentIndexNavigation(page, origin) {
+    const slowOverview = '**/api/experiments/overview?include_remote=false';
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    const overviewRequests = [];
+    const recordRequest = request => {
+        if (new URL(request.url()).pathname === '/api/experiments/overview') overviewRequests.push(request.url());
+    };
+    page.on('request', recordRequest);
+    await page.route(slowOverview, async route => {
+        await gate;
+        await route.fulfill({ json: overview });
+    });
+    try {
+        await page.goto(`${origin}/notes`);
+        await page.getByRole('link', { name: 'Experiments', exact: true }).click();
+        await page.waitForURL(`${origin}/experiments`, { timeout: 1500 });
+        await page.getByRole('heading', { name: 'Loading experiments', exact: true }).waitFor({ timeout: 1500 });
+        assert.equal(await page.getByText('No experiments indexed yet.', { exact: true }).count(), 0);
+        assert.equal(overviewRequests.length, 1, 'Polling must wait for the initial local overview');
+        release();
+        await page.getByRole('heading', { name: 'All experiments', exact: true }).waitFor();
+        await pause(100);
+        assert(overviewRequests.some(url => url.includes('include_remote=true')), 'Remote refresh must follow the local overview');
+    } finally {
+        release();
+        page.off('request', recordRequest);
+        await page.unroute(slowOverview);
+    }
+    await page.route(slowOverview, route => route.fulfill({ status: 503, json: {} }));
+    await page.goto(`${origin}/experiments`);
+    await page.getByRole('heading', { name: 'Experiments could not be loaded', exact: true }).waitFor();
+    await page.unroute(slowOverview);
+    await page.getByRole('button', { name: 'Reload experiments', exact: true }).click();
+    await page.getByRole('heading', { name: 'All experiments', exact: true }).waitFor();
+    console.log('PASS: immediate experiments-index navigation/loading, serial initial overview and failed-load recovery.');
+}
+async function checkExperimentNavigation(page, origin) {
+    const slowRuns = '**/api/experiments/a/runs';
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    let pendingRequests = 0;
+    await page.route(slowRuns, async route => {
+        pendingRequests++;
+        await gate;
+        await route.fulfill({ json: runs });
+    });
+    try {
+        await page.goto(`${origin}/experiments`);
+        const navigation = page.getByRole('navigation', { name: 'Experiments', exact: true });
+        await navigation.getByRole('link', { name: /Experiment A/ }).click();
+        await page.waitForURL(`${origin}/experiments/a`, { timeout: 1500 });
+        await page.getByRole('heading', { name: 'Loading experiment', exact: true }).waitFor({ timeout: 1500 });
+        assert(pendingRequests > 0, 'The destination must open while its API request is still pending');
+        await navigation.getByRole('link', { name: /Experiment B/ }).click();
+        await page.locator('main').getByText('Experiment B', { exact: true }).waitFor();
+        release();
+        await pause(100);
+        assert.equal(new URL(page.url()).pathname, '/experiments/b');
+        assert(await page.locator('main').getByText('Experiment B', { exact: true }).isVisible(), 'A stale load must not replace the selected experiment');
+    } finally {
+        release();
+        await page.unroute(slowRuns);
+    }
+    const unavailable = '**/api/experiments/a';
+    await page.route(unavailable, route => route.fulfill({ status: 503, json: {} }));
+    await page.goto(`${origin}/experiments/a`);
+    await page.getByRole('heading', { name: 'Experiment could not be loaded', exact: true }).waitFor();
+    await page.unroute(unavailable);
+    await page.getByRole('button', { name: 'Reload experiment', exact: true }).click();
+    await page.locator('main').getByText('Experiment A', { exact: true }).waitFor();
+    console.log('PASS: immediate experiment navigation/loading, stale destination isolation and failed-load recovery.');
+}
 async function checkExperiment(page, origin, requests) {
     await page.goto(`${origin}/experiments/a`, { waitUntil: 'domcontentloaded' });
     await page.getByRole('button', { name: 'Run Ops', exact: true }).click();
@@ -349,7 +451,78 @@ async function checkSubmissions(page, origin) {
     await page.getByRole('combobox', { name: 'Live metric', exact: true }).selectOption('corr20');
     await page.getByRole('button', { name: 'Live Scores', exact: true }).click();
     await page.getByRole('heading', { name: 'Model A', exact: true }).waitFor();
-    console.log('PASS: submitted-model detail and calibration navigation.');
+    await page.getByRole('button', { name: 'Score History', exact: true }).click();
+    const history = page.getByRole('region', { name: 'Score history' });
+    await history.getByRole('img').waitFor();
+    assert.equal(await history.locator('circle').count(), 2, 'Resolved default excludes provisional and missing scores');
+    await history.getByRole('combobox', { name: 'History display' }).selectOption('cumulative');
+    await history.getByRole('combobox', { name: 'History values' }).selectOption({ label: 'Percentile' });
+    assert.equal(await history.getByRole('combobox', { name: 'History display' }).inputValue(), 'raw', 'Switching to percentile resets cumulative display');
+    assert.match(await history.getByRole('img').getAttribute('aria-label'), /percentile/);
+    assert.match(await history.locator('circle title').first().textContent(), /90.0%/);
+    await history.getByRole('combobox', { name: 'History score scope' }).selectOption('all');
+    assert.equal(await history.locator('circle').count(), 2, 'Missing percentiles are excluded rather than replaced with zero');
+    assert.equal(await history.locator('option[value="cumulative"]').evaluate(option => option.disabled), true);
+    await history.getByRole('combobox', { name: 'History values' }).selectOption({ label: 'Score' });
+    await page.getByRole('combobox', { name: 'History score scope' }).selectOption('all');
+    assert.equal(await history.locator('circle').count(), 4);
+    assert.equal(await history.locator('[data-model] line').count(), 0, 'Missing rounds must not be bridged');
+    await page.getByRole('button', { name: 'Show only Model A', exact: true }).click();
+    assert.equal(await history.locator('[data-model]').count(), 1);
+    await page.getByRole('combobox', { name: 'History metric' }).selectOption('fnc');
+    await history.getByText(/No FNC observations match/).waitFor();
+    await page.getByRole('combobox', { name: 'History metric' }).selectOption('mmc20');
+    await page.getByRole('button', { name: 'Show all', exact: true }).click();
+    assert.equal(await history.locator('[data-model]').count(), 2);
+    await history.getByRole('combobox', { name: 'History display' }).selectOption('cumulative');
+    assert.equal(await history.locator('circle title').first().textContent().then(text => text.includes('raw 0.0300')), true);
+    await history.getByRole('combobox', { name: 'History axis' }).selectOption('resolve');
+    assert.match(await history.getByRole('img').getAttribute('aria-label'), /resolve/);
+    await history.getByRole('combobox', { name: 'History upload' }).selectOption('current');
+    assert.equal(await history.locator('circle').count(), 2, 'Current upload excludes earlier slot rounds');
+    await history.getByRole('searchbox').fill('Model B');
+    assert.equal(await history.getByRole('checkbox', { name: /^Enable/ }).count(), 1);
+    await history.getByRole('searchbox').fill('');
+    await history.getByRole('button', { name: 'Show only Model A' }).click();
+    await history.getByRole('button', { name: 'Collapse model sidebar' }).click();
+    await page.reload();
+    await page.getByRole('button', { name: 'Score History', exact: true }).click();
+    await history.getByRole('button', { name: 'Expand model sidebar' }).waitFor();
+    await history.getByRole('img').waitFor();
+    assert.equal(await history.locator('[data-model]').count(), 1, 'Model selection persists after reload');
+    await page.getByRole('button', { name: 'Payouts', exact: true }).click();
+    const payouts = page.getByRole('region', { name: 'Payout history' });
+    await payouts.getByRole('img').waitFor();
+    assert.equal(await payouts.getByRole('combobox', { name: 'History metric' }).inputValue(), 'payout_nmr');
+    assert.equal(await payouts.locator('circle').count(), 2, 'Zero final payouts remain visible alongside estimates');
+    await payouts.getByRole('combobox', { name: 'History score scope' }).selectOption('resolved');
+    assert.equal(await payouts.locator('circle').count(), 1, 'Resolved scope excludes estimated payouts');
+    await payouts.getByRole('button', { name: 'Expand model sidebar' }).click();
+    await payouts.getByRole('button', { name: 'Show all', exact: true }).click();
+    await payouts.getByText(/^Period comparison/).click();
+    assert.match(await payouts.locator('table').first().innerText(), /Final NMR/);
+    const math = await page.evaluate(async () => {
+        const { historySeries, selectHistory, transformHistory, historyStats } = await import('/src/lib/components/submissions/history.ts');
+        const detail = (name, values) => ({ model_name: name, metadata: {}, summary: {}, rounds: values.map(([round, bmc]) => ({ round_number: round, bmc, state: round === 4 ? 'resolving' : 'resolved' })) });
+        const series = historySeries([detail('A', [[1, 2], [2, -2], [3, 4], [4, 0], [6, 10]]), detail('B', [[2, 3], [3, null], [4, 5]])], { metric: 'bmc', scope: 'all', upload: 'all' });
+        return {
+            shared: selectHistory(series, { hidden: [], from: 1, to: 6, common: true }).map(s => s.points.map(p => p.round)),
+            stats: historyStats(series[0].points.slice(0, 4)),
+            rolling: transformHistory([series[0]], 'rolling', 2)[0].points.map(p => [p.round, p.value, p.resolved]),
+            sum: transformHistory(selectHistory([series[0]], { hidden: [], from: 2, to: 4, common: false }), 'cumulative', 2)[0].points.map(p => p.value),
+            empty: historyStats([]),
+            percentiles: historySeries([{ model_name: 'P', metadata: {}, summary: {}, rounds: [0, 0.5, 1, null, -0.1, 1.1].map((p, i) => ({ round_number: i + 1, bmc_percentile: p, state: 'resolved' })) }], { metric: 'bmc', scope: 'all', upload: 'all', percentile: true })[0].points.map(p => p.value)
+        };
+    });
+    assert.deepEqual(math.shared, [[2, 4], [2, 4]]);
+    assert.equal(math.stats.mean, 1);
+    assert.equal(math.stats.std, Math.sqrt(5));
+    assert.equal(math.stats.positive, 0.5);
+    assert.deepEqual(math.rolling, [[2, 0, true], [3, 1, true], [4, 2, false]], 'Rolling means require consecutive rounds and retain provisional state');
+    assert.deepEqual(math.sum, [-2, 2, 2], 'Cumulative values restart at the selected period');
+    assert.equal(math.empty.total, null);
+    assert.deepEqual(math.percentiles, [0, 50, 100], 'Percentiles preserve zero and reject missing or invalid ranks');
+    console.log('PASS: submission history transforms, common rounds, upload boundaries, persisted selection and payout zero/missing semantics.');
 }
 // --------------------------------------------------------------------------- //
 // Research artifact view
@@ -440,6 +613,9 @@ async function main() {
         assert.equal(markdown.date, 'Sep 4');
         console.log(`PASS: large plain-text markdown (${markdown.ms.toFixed(1)}ms) and date-only formatting.`);
         await checkReaders(page, origin);
+        await checkLiveScoring(page, origin);
+        await checkExperimentIndexNavigation(page, origin);
+        await checkExperimentNavigation(page, origin);
         await checkExperiment(page, origin, requests);
         await checkResearch(page, origin, requests);
         await checkSubmissions(page, origin);

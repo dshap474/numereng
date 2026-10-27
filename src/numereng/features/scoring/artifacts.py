@@ -15,6 +15,7 @@ SCORING_CHART_FILENAMES: dict[str, str] = {
     "run_metric_series": "run_metric_series.parquet",
 }
 SCORING_STAGE_FILENAMES: dict[str, str] = {
+    "fnc_summary": "fnc_summary.parquet",
     "post_fold_per_era": "post_fold_per_era.parquet",
     "post_fold_snapshots": "post_fold_snapshots.parquet",
     "post_training_core_summary": "post_training_core_summary.parquet",
@@ -26,6 +27,7 @@ LEGACY_SCORING_STAGE_FILENAMES: dict[str, str] = {
 }
 SCORING_MANIFEST_FILENAME = "manifest.json"
 CANONICAL_SCORING_STAGE_FILES: dict[str, tuple[str, ...]] = {
+    "fnc": ("run_metric_series", "fnc_summary"),
     "run_metric_series": ("run_metric_series",),
     "post_fold": ("post_fold_per_era", "post_fold_snapshots"),
     "post_training_core": ("run_metric_series", "post_training_core_summary"),
@@ -33,6 +35,7 @@ CANONICAL_SCORING_STAGE_FILES: dict[str, tuple[str, ...]] = {
 }
 
 _STAGE_REQUIRED_COLUMNS: dict[str, list[str]] = {
+    "fnc_summary": ["run_id", "target_col", "fnc_native_mean"],
     "run_metric_series": [
         "run_id",
         "config_hash",
@@ -126,6 +129,10 @@ def persist_scoring_artifacts(
             continue
         _validate_stage_frame(key, frame)
         path = scoring_dir / filename
+        if selected_stage == "fnc" and key == "run_metric_series" and path.is_file():
+            existing = pd.read_parquet(path)
+            existing = existing.loc[~existing["metric_key"].astype(str).str.startswith("fnc")]
+            frame = pd.concat([existing, frame], ignore_index=True)
         write_parquet(frame, path, index=False)
         chart_paths[key] = path
         chart_relatives[key] = path.relative_to(output_dir)
@@ -141,11 +148,33 @@ def persist_scoring_artifacts(
         _validate_stage_frame(key, frame)
         path = scoring_dir / filename
         write_parquet(frame, path, index=False)
+        if key == "post_training_full_summary" and (scoring_dir / "fnc_summary.parquet").is_file():
+            write_parquet(frame, scoring_dir / "fnc_summary.parquet", index=False)
         stage_paths[key] = path
         stage_relatives[key] = path.relative_to(output_dir)
 
     manifest_path = scoring_dir / SCORING_MANIFEST_FILENAME
     manifest_payload = dict(bundle.manifest)
+    if selected_stage == "fnc" and manifest_path.is_file():
+        previous = json.loads(manifest_path.read_text(encoding="utf-8"))
+        previous_stages = previous.get("stages", {})
+        omissions = dict(previous_stages.get("omissions", {}))
+        omissions.pop("fnc", None)
+        manifest_payload = {
+            **previous,
+            "fnc": bundle.manifest.get("fnc", {}),
+            "metric_keys": sorted(
+                {key for key in previous.get("metric_keys", []) if not str(key).startswith("fnc")}
+                | set(bundle.manifest.get("metric_keys", []))
+            ),
+            "fnc_available": True,
+            "stages": {
+                **previous_stages,
+                "emitted": sorted(set(previous_stages.get("emitted", [])) | set(bundle.stage_frames)),
+                "fnc_available": True,
+                "omissions": omissions,
+            },
+        }
     manifest_payload.pop("files", None)
     current_chart_files = {
         key: filename for key, filename in SCORING_CHART_FILENAMES.items() if (scoring_dir / filename).is_file()
@@ -206,7 +235,8 @@ def refreshed_canonical_stages(
     refreshed: list[str] = []
     for canonical_stage in selected_stages:
         required_keys = CANONICAL_SCORING_STAGE_FILES[canonical_stage]
-        if any(key in available_stage_frames for key in required_keys):
+        present = [key in available_stage_frames for key in required_keys]
+        if all(present) if canonical_stage == "fnc" else any(present):
             refreshed.append(canonical_stage)
     return refreshed
 
@@ -237,6 +267,8 @@ def _stage_file_exists(scoring_dir: Path, file_key: str) -> bool:
 
 def _validate_stage_frame(key: str, frame: pd.DataFrame) -> None:
     required = _STAGE_REQUIRED_COLUMNS[key]
+    if "scoring_contract" in frame.columns and frame["scoring_contract"].eq("classic-unity-v1").all():
+        required = [name.replace("corr_native", "ncorr") for name in required]
     missing = [col for col in required if col not in frame.columns]
     if missing:
         raise ValueError(f"scoring_stage_artifact_missing_columns:{key}:{','.join(missing)}")

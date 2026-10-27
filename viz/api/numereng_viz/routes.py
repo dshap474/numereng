@@ -10,6 +10,8 @@ from typing import Any
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
+from numereng.features.allocation import list_allocators
+from numereng_viz.allocation import AllocationRequest
 from numereng_viz.contracts import capabilities_payload
 from numereng_viz.services import RUN_BUNDLE_SECTIONS, VizService
 
@@ -129,6 +131,21 @@ def create_router(service: VizService) -> APIRouter:
     @router.get("/submissions/calibration")
     def get_submission_calibration() -> JSONResponse:
         return _cached_response(service.get_submission_calibration(), max_age=30)
+
+    @router.get("/submissions/correlations")
+    def get_submission_correlations() -> JSONResponse:
+        return _cached_response(service.get_submission_correlations(), max_age=30)
+
+    @router.get("/submissions/allocators")
+    def get_allocators() -> JSONResponse:
+        return _nocache_response({"allocators": list_allocators()})
+
+    @router.post("/submissions/allocation-replay")
+    def get_allocation_replay(payload: AllocationRequest) -> JSONResponse:
+        try:
+            return _nocache_response(service.get_allocation_replay(payload))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
 
     @router.get("/submissions/{model_name}")
     def get_submission(model_name: str) -> JSONResponse:

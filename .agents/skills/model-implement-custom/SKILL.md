@@ -1,5 +1,5 @@
 ---
-name: model-implement-custom
+name: numereng::model-implement-custom
 description: "Implement a numereng custom model plugin under custom_models using the existing wrapper and factory patterns."
 user-invocable: true
 ---

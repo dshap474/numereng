@@ -18,9 +18,11 @@ Use only supplied numbers. Distinguish facts, inferences, and untested claims.
   `believed_best` is that recommendation resolved to a recipe. Legacy state fields with the same
   name are not a second recommendation. The mechanical champion is the highest-scoring run;
   neither designation implies production readiness. Preserve an explicit null recommendation.
-- Rank recipes on the frozen common BMC objective. BMC already measures benchmark-relative
-  contribution; higher benchmark correlation alone does not demonstrate a confound. Native-target
-  CORR/FNC values across different training targets are diagnostics, not a common ranking metric.
+- Rank recipes on the frozen `primary_metric`: Unity uses Jupiter60 NCORR; Classic uses the
+  common BMC objective. Unity neutral benchmark contribution is a proxy, not NMMC. BMC already
+  measures benchmark-relative contribution; higher benchmark correlation alone does not
+  demonstrate a confound. Native-target CORR/FNC values across different training targets are
+  diagnostics, not a common ranking metric.
 - A metric absent from this summary is unavailable here; do not say it was never computed.
   Do not infer an unreported dataset, exposure, drawdown, or contribution result.
 - `state.consumed_rounds` counts reserved research slots. Journal totals count attempts and finish

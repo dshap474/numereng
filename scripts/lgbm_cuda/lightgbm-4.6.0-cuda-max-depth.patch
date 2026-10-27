@@ -1,0 +1,56 @@
+--- a/src/treelearner/cuda/cuda_single_gpu_tree_learner.cpp
++++ b/src/treelearner/cuda/cuda_single_gpu_tree_learner.cpp
+@@ -171,6 +171,9 @@
+     config_->lambda_l1, config_->lambda_l2,  config_->path_smooth,
+     static_cast<data_size_t>(num_data_), 0));
+   tree->SyncLeafOutputFromHostToCUDA();
++  // CUDATree updates device depths during growth; host depths sync only at the
++  // end. Track split eligibility here with the same root-depth-zero convention.
++  std::vector<int> leaf_depths(config_->num_leaves, 0);
+   for (int i = 0; i < config_->num_leaves - 1; ++i) {
+     global_timer.Start("CUDASingleGPUTreeLearner::ConstructHistogramForLeaf");
+     const data_size_t num_data_in_smaller_leaf = leaf_num_data_[smaller_leaf_index_];
+@@ -218,6 +221,14 @@
+
+     SelectFeatureByNode(tree.get());
+
++    // A zero count is used only as the finder's eligibility sentinel. Its sync
++    // kernel clears cached candidates for capped leaves; histogram construction
++    // and data partitioning above/below continue using the actual row counts.
++    const data_size_t smaller_split_count = config_->max_depth > 0 &&
++      leaf_depths[smaller_leaf_index_] >= config_->max_depth ? 0 : num_data_in_smaller_leaf;
++    const data_size_t larger_split_count = larger_leaf_index_ >= 0 && config_->max_depth > 0 &&
++      leaf_depths[larger_leaf_index_] >= config_->max_depth ? 0 : num_data_in_larger_leaf;
++
+     if (config_->use_quantized_grad) {
+       const uint8_t smaller_leaf_num_bits_bin = cuda_gradient_discretizer_->GetHistBitsInLeaf<false>(smaller_leaf_index_);
+       const uint8_t larger_leaf_num_bits_bin = larger_leaf_index_ < 0 ? 32 : cuda_gradient_discretizer_->GetHistBitsInLeaf<false>(larger_leaf_index_);
+@@ -225,7 +236,7 @@
+         cuda_smaller_leaf_splits_->GetCUDAStruct(),
+         cuda_larger_leaf_splits_->GetCUDAStruct(),
+         smaller_leaf_index_, larger_leaf_index_,
+-        num_data_in_smaller_leaf, num_data_in_larger_leaf,
++        smaller_split_count, larger_split_count,
+         sum_hessians_in_smaller_leaf, sum_hessians_in_larger_leaf,
+         cuda_gradient_discretizer_->grad_scale_ptr(),
+         cuda_gradient_discretizer_->hess_scale_ptr(),
+@@ -236,7 +247,7 @@
+         cuda_smaller_leaf_splits_->GetCUDAStruct(),
+         cuda_larger_leaf_splits_->GetCUDAStruct(),
+         smaller_leaf_index_, larger_leaf_index_,
+-        num_data_in_smaller_leaf, num_data_in_larger_leaf,
++        smaller_split_count, larger_split_count,
+         sum_hessians_in_smaller_leaf, sum_hessians_in_larger_leaf,
+         nullptr, nullptr, 0, 0);
+     }
+@@ -301,6 +312,10 @@
+                                        train_data_->FeatureBinMapper(leaf_best_split_feature_[best_leaf_index_])->missing_type(),
+                                        best_split_info);
+     }
++
++    const int child_depth = leaf_depths[best_leaf_index_] + 1;
++    leaf_depths[best_leaf_index_] = child_depth;
++    leaf_depths[right_leaf_index] = child_depth;
+
+     cuda_data_partition_->Split(best_split_info,
+                                 best_leaf_index_,

@@ -4,6 +4,7 @@ import { marked, type Tokens } from 'marked';
 
 export type MarkdownSurface = 'notes' | 'docs' | 'docs_numerai';
 export interface MarkdownRenderOptions {
+	experimentHref?: string | null;
 	surface?: MarkdownSurface | null;
 	currentPath?: string | null;
 	untrusted?: boolean;
@@ -281,6 +282,15 @@ function createRenderer(opts: MarkdownRenderOptions) {
 	const currentPath = opts.currentPath ?? '';
 
 	renderer.link = (token: Tokens.Link): string => {
+		const href = normalizeHrefRaw(token.href);
+		if (opts.experimentHref && !isExternalHref(href) && !href.startsWith('/') && !href.startsWith('#')) {
+			const { path } = splitHref(href);
+			const { resolved, escaped } = resolveWithinRoot(currentPath, path);
+			if (!escaped && /\.(md|json|jsonl)$/i.test(resolved) && !resolved.includes('\x00')) {
+				const separator = opts.experimentHref.includes('?') ? '&' : '?';
+				return baseLink({ ...token, href: `${opts.experimentHref}${separator}tab=research&document=${encodeURIComponent(resolved)}` });
+			}
+		}
 		if (opts.untrusted) {
 			try {
 				const url = new URL(token.href);
@@ -321,14 +331,14 @@ function createRenderer(opts: MarkdownRenderOptions) {
 }
 
 export function renderMarkdown(content: string, opts: MarkdownRenderOptions = {}): string {
-	const resolved = { surface: opts.surface ?? null, currentPath: opts.currentPath ?? '', untrusted: opts.untrusted ?? false };
+	const resolved = { ...opts, surface: opts.surface ?? null, currentPath: opts.currentPath ?? '', untrusted: opts.untrusted ?? false };
 	const rendered = marked.parse(content, { renderer: createRenderer(resolved) }) as string;
 	if (!resolved.surface) return rendered;
 	return rewriteHtmlAttributes(rendered, { surface: resolved.surface, currentPath: resolved.currentPath });
 }
 
 export function renderMarkdownInline(content: string, opts: MarkdownRenderOptions = {}): string {
-	const resolved = { surface: opts.surface ?? null, currentPath: opts.currentPath ?? '', untrusted: opts.untrusted ?? false };
+	const resolved = { ...opts, surface: opts.surface ?? null, currentPath: opts.currentPath ?? '', untrusted: opts.untrusted ?? false };
 	const rendered = marked.parseInline(content, { renderer: createRenderer(resolved) }) as string;
 	if (!resolved.surface) return rendered;
 	return rewriteHtmlAttributes(rendered, { surface: resolved.surface, currentPath: resolved.currentPath });

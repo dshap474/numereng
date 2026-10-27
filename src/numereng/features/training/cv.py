@@ -4,20 +4,23 @@ USAGE:
     predictions, metadata = build_oof_predictions(...)
 
 Models declaring read_only_inputs may share contiguous materialized fold views.
+Native runs commit each completed fold before callbacks and reuse matching
+checkpoints when the same unfinished run is launched again.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from importlib import import_module
 from pathlib import Path
 from typing import cast
 
 import numpy as np
 import pandas as pd
+from joblib import Parallel, delayed
 
 from numereng.features.training.errors import TrainingConfigError, TrainingDataError
+from numereng.features.training.fold_checkpoints import FoldCheckpoints, checkpoint_identity, fold_signature
 from numereng.features.training.model_factory import build_model
 from numereng.features.training.models import (
     LazyParquetFoldDataProvider,
@@ -84,6 +87,11 @@ def era_cv_splits(
         overlap = set(train_eras).intersection(val_eras)
         if overlap:
             raise TrainingConfigError("training_cv_holdout_eras_overlap")
+        if embargo:
+            ordered = _sorted_unique_eras([*train_eras, *val_eras])
+            first_validation = ordered.index(val_eras[0])
+            allowed = set(ordered[: max(0, first_validation - embargo)])
+            train_eras = [era for era in train_eras if era in allowed]
         if len(train_eras) < min_train_size:
             raise TrainingConfigError("training_cv_train_split_too_small")
         return [(train_eras, val_eras)]
@@ -143,6 +151,8 @@ def build_oof_predictions(
     memmap_enabled: bool = True,
     on_fold_start: Callable[[dict[str, object]], None] | None = None,
     on_fold_complete: Callable[[pd.DataFrame, dict[str, object]], None] | None = None,
+    checkpoint_dir: Path | None = None,
+    checkpoint_context: dict[str, object] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, object]]:
     """Build out-of-fold predictions and CV metadata."""
     cv_mode = str(cv_config.get("mode", "official_walkforward"))
@@ -185,9 +195,61 @@ def build_oof_predictions(
 
     if parallel_folds < 1:
         raise TrainingConfigError("training_cv_parallel_folds_invalid")
+    if parallel_folds > 1 and parallel_backend != "joblib":
+        raise TrainingConfigError("training_cv_parallel_backend_invalid")
+
+    signatures = {fold: fold_signature(train, val, descriptor) for fold, train, val, descriptor in fold_work}
+    checkpoints = None
+    if checkpoint_dir is not None:
+        identity, source_files = checkpoint_identity(
+            data_loader=data_loader,
+            model_type=model_type,
+            model_config=model_config,
+            settings={
+                "model_type": model_type,
+                "model_params": model_params,
+                "model_config": model_config,
+                "cv_config": cv_config,
+                "feature_cols": feature_cols,
+                "id_col": id_col,
+                "era_col": era_col,
+                "target_col": target_col,
+                "folds": {str(fold): signature for fold, signature in signatures.items()},
+            },
+            context=checkpoint_context or {},
+        )
+        checkpoints = FoldCheckpoints(checkpoint_dir, identity, source_files)
+
+    def accept_fold(result: tuple[pd.DataFrame, dict[str, object]], *, resumed: bool = False) -> None:
+        frame, metadata = result
+        fold = cast(int, metadata["fold"])
+        if checkpoints is not None and not resumed:
+            checkpoints.save(fold, signatures[fold], frame, metadata)
+        if checkpoints is None:
+            predictions.append(frame)
+        fold_info.append(metadata)
+        if on_fold_complete is not None:
+            on_fold_complete(frame.copy(), {**metadata, "resumed": resumed})
+
+    pending = []
+    for work in fold_work:
+        fold_idx, _, val_eras, _ = work
+        cached = checkpoints.load(fold_idx, signatures[fold_idx]) if checkpoints is not None else None
+        if cached is None:
+            pending.append(work)
+        else:
+            frame, _ = cached
+            required = [*([id_col] if id_col else []), era_col, target_col, "prediction", "cv_fold"]
+            if list(frame.columns) != required or not frame[era_col].isin(val_eras).all():
+                raise TrainingDataError(f"training_checkpoint_prediction_schema_mismatch:{fold_idx}")
+            accept_fold(cached, resumed=True)
+            del frame, cached
+    fold_work = pending
 
     if parallel_folds == 1:
         for fold_idx, train_eras, val_eras, descriptor in fold_work:
+            if checkpoints is not None:
+                checkpoints.check_sources()
             if on_fold_start is not None:
                 on_fold_start(
                     {
@@ -217,26 +279,32 @@ def build_oof_predictions(
             )
             if fold_result is None:
                 continue
-            fold_prediction_frame, fold_metadata = fold_result
-            predictions.append(fold_prediction_frame)
-            fold_info.append(fold_metadata)
-            if on_fold_complete is not None:
-                on_fold_complete(fold_prediction_frame.copy(), dict(fold_metadata))
+            accept_fold(fold_result)
+            del fold_result
     else:
-        if parallel_backend != "joblib":
-            raise TrainingConfigError("training_cv_parallel_backend_invalid")
-        try:
-            parallel_mod = import_module("joblib")
-            Parallel = parallel_mod.Parallel
-            delayed = parallel_mod.delayed
-        except ImportError as exc:
-            raise TrainingConfigError("training_cv_parallel_backend_missing_joblib") from exc
-
+        # Start callbacks run in the caller before jobs are queued. Completion
+        # callbacks run there as workers finish, so they can cancel pending work.
+        for fold_idx, train_eras, val_eras, descriptor in fold_work:
+            if on_fold_start is not None:
+                on_fold_start(
+                    {
+                        "fold": fold_idx,
+                        "train_eras": len(train_eras),
+                        "val_eras": len(val_eras),
+                        "train_intervals": descriptor["train_intervals"],
+                        "val_interval": descriptor["val_interval"],
+                        "purge_intervals": descriptor["purge_intervals"],
+                        "embargo_intervals": descriptor["embargo_intervals"],
+                    }
+                )
         mmap_mode: str | None = "r" if memmap_enabled else None
         fold_results = Parallel(
             n_jobs=parallel_folds,
             backend="loky",
             mmap_mode=mmap_mode,
+            return_as="generator_unordered",
+            pre_dispatch=parallel_folds,
+            batch_size=1,
         )(
             delayed(_run_fold_prediction)(
                 fold_idx=fold_idx,
@@ -255,20 +323,38 @@ def build_oof_predictions(
             )
             for fold_idx, train_eras, val_eras, descriptor in fold_work
         )
-        for fold_result in fold_results:
-            if fold_result is None:
-                continue
-            fold_prediction_frame, fold_metadata = fold_result
-            predictions.append(fold_prediction_frame)
-            fold_info.append(fold_metadata)
-            if on_fold_complete is not None:
-                on_fold_complete(fold_prediction_frame.copy(), dict(fold_metadata))
+        try:
+            for fold_result in fold_results:
+                if fold_result is None:
+                    continue
+                accept_fold(fold_result)
+                del fold_result
+        finally:
+            # Closing an unfinished joblib generator terminates outstanding jobs.
+            fold_results.close()
+    if checkpoints is not None:
+        checkpoints.check_sources()
+    if checkpoints is not None:
+        # Completed folds stay on disk while models train. Materialize them only
+        # when all folds have finished and the final OOF frame is needed.
+        fold_info.sort(key=lambda metadata: cast(int, metadata["fold"]))
+        for metadata in fold_info:
+            fold = cast(int, metadata["fold"])
+            restored = checkpoints.load(fold, signatures[fold])
+            if restored is None:
+                raise TrainingDataError(f"training_checkpoint_missing:{fold}")
+            predictions.append(restored[0])
+    else:
+        ordered = sorted(zip(predictions, fold_info, strict=True), key=lambda result: cast(int, result[1]["fold"]))
+        predictions = [frame for frame, _ in ordered]
+        fold_info = [metadata for _, metadata in ordered]
 
     if not predictions:
         raise TrainingConfigError("training_cv_no_predictions")
 
     oof = pd.concat(predictions, ignore_index=True)
-    if id_col and id_col in oof.columns and oof[id_col].duplicated().any():
+    identity_cols = [era_col, id_col] if id_col == "numerai_ticker" else [id_col]
+    if id_col and id_col in oof.columns and oof.duplicated(subset=identity_cols).any():
         raise TrainingConfigError("training_cv_duplicate_ids")
 
     cv_meta: dict[str, object] = {
@@ -310,40 +396,60 @@ def _run_fold_prediction(
 ) -> tuple[pd.DataFrame, dict[str, object]] | None:
     model = build_model(model_type, model_params, model_config, feature_cols=feature_cols, store_root=store_root)
     shared = bool(getattr(model, "read_only_inputs", False))
-    train_data = _load_data(data_loader, train_eras, allow_shared_views=shared)
+    bounded = isinstance(data_loader, LazyParquetFoldDataProvider) and data_loader.feature_storage_dir is not None
+    train_metadata = data_loader.load_metadata(train_eras) if bounded else None
+    train_data = (
+        data_loader.load(train_eras, labeled_only=True)
+        if bounded
+        else _load_data(data_loader, train_eras, allow_shared_views=shared)
+    )
     val_data = (
         data_loader.load_metadata(val_eras)
         if isinstance(data_loader, LazyParquetFoldDataProvider)
         else _load_data(data_loader, val_eras, allow_shared_views=shared)
     )
 
-    raw_train_rows = _data_length(train_data)
+    raw_train_rows = _data_length(train_metadata) if train_metadata is not None else _data_length(train_data)
     raw_val_rows = _data_length(val_data)
     if raw_train_rows == 0 or raw_val_rows == 0:
         return None
 
+    if train_metadata is not None:
+        _filter_labeled_batch(train_metadata, target_col=target_col, split="train", fold_idx=fold_idx)
     train_data, train_rows_dropped = _filter_labeled_batch(
         train_data,
         target_col=target_col,
         split="train",
         fold_idx=fold_idx,
     )
-    val_data, val_rows_dropped = _filter_labeled_batch(
-        val_data,
-        target_col=target_col,
-        split="validation",
-        fold_idx=fold_idx,
-    )
+    train_rows_dropped += raw_train_rows - _data_length(train_data) if bounded else 0
+    val_rows_dropped = 0
+    # Unity neutralization needs the complete dated prediction universe. Target
+    # maturity belongs to scoring; only fitting filters rows with missing labels.
+    if id_col != "numerai_ticker":
+        val_data, val_rows_dropped = _filter_labeled_batch(
+            val_data, target_col=target_col, split="validation", fold_idx=fold_idx
+        )
     train_rows = _data_length(train_data)
     val_rows = _data_length(val_data)
 
+    # The lazy provider reloads validation after fitting. Keep only the row
+    # counts and completed label validation while native bins occupy RAM.
+    del train_metadata
+    if isinstance(data_loader, LazyParquetFoldDataProvider):
+        del val_data
     model.fit(train_data.X, train_data.y, **_optional_fit_kwargs(model, train_data))
     if isinstance(data_loader, LazyParquetFoldDataProvider):
         del train_data
-        val_data = data_loader.load(val_eras)
-        if _data_length(val_data) != raw_val_rows:
+        val_data = (
+            data_loader.load(val_eras, labeled_only=id_col != "numerai_ticker")
+            if bounded
+            else data_loader.load(val_eras)
+        )
+        if _data_length(val_data) != raw_val_rows - (val_rows_dropped if bounded else 0):
             raise TrainingDataError("training_validation_rows_changed_during_fit")
-        val_data, _ = _filter_labeled_batch(val_data, target_col=target_col, split="validation", fold_idx=fold_idx)
+        if id_col != "numerai_ticker":
+            val_data, _ = _filter_labeled_batch(val_data, target_col=target_col, split="validation", fold_idx=fold_idx)
     if getattr(model, "accepts_era", False):
         preds = model.predict(val_data.X, era=val_data.era)
     else:
@@ -374,34 +480,6 @@ def _run_fold_prediction(
     return pd.DataFrame(fold_predictions), fold_metadata
 
 
-def build_full_history_predictions(
-    eras: Iterable[object],
-    data_loader: ModelDataLoaderProtocol | Callable[[Sequence[object]], ModelDataBatch],
-    model_type: str,
-    model_params: dict[str, object],
-    model_config: dict[str, object],
-    id_col: str | None,
-    era_col: str,
-    target_col: str,
-    store_root: Path | None = None,
-    feature_cols: list[str] | None = None,
-) -> tuple[pd.DataFrame, dict[str, object]]:
-    """Train one model on all eras and return in-sample predictions."""
-    result = fit_full_history_model(
-        eras=eras,
-        data_loader=data_loader,
-        model_type=model_type,
-        model_params=model_params,
-        model_config=model_config,
-        id_col=id_col,
-        era_col=era_col,
-        target_col=target_col,
-        store_root=store_root,
-        feature_cols=feature_cols,
-    )
-    return result.predictions, result.meta
-
-
 def fit_full_history_model(
     *,
     eras: Iterable[object],
@@ -418,7 +496,31 @@ def fit_full_history_model(
     """Train one model on all eras and retain the fitted estimator."""
     all_eras = _sorted_unique_eras(eras)
     model = build_model(model_type, model_params, model_config, feature_cols=feature_cols, store_root=store_root)
-    full_data = _load_data(data_loader, all_eras, allow_shared_views=bool(getattr(model, "read_only_inputs", False)))
+    # Resolve missing labels using narrow metadata before allocating a wide
+    # full-history feature matrix. Keep the same filtering and dropped counts.
+    early_dropped = 0
+    bounded = isinstance(data_loader, LazyParquetFoldDataProvider) and data_loader.feature_storage_dir is not None
+    if isinstance(data_loader, LazyParquetFoldDataProvider) and (data_loader.id_col or bounded):
+        metadata = data_loader.load_metadata(all_eras)
+        if _data_length(metadata) == 0:
+            raise TrainingConfigError("training_full_history_no_rows")
+        labeled, early_dropped = _filter_labeled_batch(metadata, target_col=target_col, split="full_history")
+        if bounded:
+            full_data = data_loader.load(all_eras, labeled_only=True)
+        else:
+            assert labeled.id is not None
+            row_ids = (
+                pd.MultiIndex.from_arrays([labeled.era, labeled.id])
+                if id_col == "numerai_ticker"
+                else pd.Index(labeled.id)
+            )
+            full_data = data_loader.load(all_eras, row_ids=row_ids if early_dropped else None)
+            del row_ids
+        del metadata, labeled
+    else:
+        full_data = _load_data(
+            data_loader, all_eras, allow_shared_views=bool(getattr(model, "read_only_inputs", False))
+        )
     raw_total_rows = _data_length(full_data)
     if raw_total_rows == 0:
         raise TrainingConfigError("training_full_history_no_rows")
@@ -427,9 +529,15 @@ def fit_full_history_model(
         target_col=target_col,
         split="full_history",
     )
+    unlabeled_rows_dropped += early_dropped
     total_rows = _data_length(full_data)
 
     model.fit(full_data.X, full_data.y, **_optional_fit_kwargs(model, full_data))
+    if id_col == "numerai_ticker" and unlabeled_rows_dropped:
+        del full_data
+        full_data = _load_data(
+            data_loader, all_eras, allow_shared_views=bool(getattr(model, "read_only_inputs", False))
+        )
     if getattr(model, "accepts_era", False):
         preds = model.predict(full_data.X, era=full_data.era)
     else:
@@ -455,9 +563,9 @@ def fit_full_history_model(
                 "train_eras": len(all_eras),
                 "val_eras": len(all_eras),
                 "train_rows": int(total_rows),
-                "val_rows": int(total_rows),
+                "val_rows": len(predictions),
                 "train_rows_unlabeled_dropped": int(unlabeled_rows_dropped),
-                "val_rows_unlabeled_dropped": int(unlabeled_rows_dropped),
+                "val_rows_unlabeled_dropped": 0 if id_col == "numerai_ticker" else int(unlabeled_rows_dropped),
             }
         ],
     }
@@ -542,9 +650,10 @@ def _build_labeled_target_mask(y: pd.Series) -> pd.Series:
     if finite_mask.all():
         return mask
 
-    invalid_index = numeric_targets.index[~finite_mask]
-    mask.loc[invalid_index] = False
-    return mask
+    positions = np.flatnonzero(mask.to_numpy())
+    result = mask.to_numpy(copy=True)
+    result[positions[~finite_mask]] = False
+    return pd.Series(result, index=y.index)
 
 
 def _unlabeled_rows_error(*, target_col: str, split: str, fold_idx: int | None) -> str:

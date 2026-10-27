@@ -1,7 +1,7 @@
 <!-- Read the research loop's state, journal and documents. USAGE: <ResearchPanel experimentId={id} source={source} /> -->
 <script lang="ts">
 	import { createApi, type ExperimentResearch, type ResearchEntry } from '$lib/api/client';
-	import type { SourceContext } from '$lib/source';
+	import { withSourceHref, type SourceContext } from '$lib/source';
 	import { startVisiblePolling } from '$lib/polling';
 	import MarkdownDoc from './MarkdownDoc.svelte';
 
@@ -9,12 +9,16 @@
 	// Source and request lifecycle
 	// ----------------------------------------------------------------------- //
 
-	let { experimentId, source }: { experimentId: string; source: SourceContext } = $props();
+	let { experimentId, source, documentPath = null }: { experimentId: string; source: SourceContext; documentPath?: string | null } = $props();
 	let researchSource = $state('current');
 	let research = $state<ExperimentResearch | null>(null);
 	let error = $state<string | null>(null);
 	let selectedRound = $state<number | null>(null);
 	let selectedDocument = $state('agentic_research/PROGRAM.md');
+	$effect(() => {
+		selectedDocument = documentPath ?? 'agentic_research/PROGRAM.md';
+		selectedRound = null;
+	});
 
 	$effect(() => {
 		const id = experimentId;
@@ -59,6 +63,10 @@
 	let snapshot = $derived(research?.sources.find((item) => item.id === researchSource)?.kind === 'snapshot');
 	let controllerState = $derived(research?.state);
 	let holdout = $derived(research?.holdout);
+	let prepared = $derived(
+		!controllerState && !research?.primary_metric && !research?.entries.length &&
+		research?.documents.includes('agentic_research/PROGRAM.md')
+	);
 
 	function score(value: number | null | undefined): string {
 		return value == null || !Number.isFinite(value) ? '—' : value.toFixed(6);
@@ -97,8 +105,8 @@
 	<div class="shrink-0 border-b border-border px-5 py-4">
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<div>
-				<h2 class="text-base font-semibold">Research history</h2>
-				<p class="mt-1 text-xs text-muted-foreground">Decisions and results from the research loop’s saved artifacts.</p>
+				<h2 class="text-base font-semibold">Research workspace</h2>
+				<p class="mt-1 text-xs text-muted-foreground">Program, configs, validation evidence, and research outcomes for this experiment.</p>
 			</div>
 			{#if research}
 				<label class="flex items-center gap-2 text-xs text-muted-foreground">
@@ -116,7 +124,7 @@
 		{:else if research && !controllerState && research.sources.length > 1}
 			<p class="mt-3 text-xs text-muted-foreground">Saved research history is available in the artifact source selector.</p>
 		{/if}
-		{#if research}
+		{#if research?.available}
 			<p class="mt-2 break-all font-mono text-[11px] text-muted-foreground">{research.artifact_root}</p>
 		{/if}
 	</div>
@@ -133,18 +141,19 @@
 				{#each research.warnings as warning}<p>{warning}</p>{/each}
 			</div>
 		{/if}
-		{#if !research.available}
+		{#if !research.available && research.documents.length === 0}
 			<p class="p-5 text-sm text-muted-foreground">No agentic research artifacts are available for this experiment.</p>
 		{:else}
+			{#if research.available || controllerState || research.entries.length}
 			<div class="grid shrink-0 grid-cols-2 gap-x-6 gap-y-4 border-b border-border px-5 py-4 lg:grid-cols-4">
 				<div>
 					<p class="text-xs text-muted-foreground">Controller</p>
-					<p class="mt-1 text-sm font-medium capitalize">{controllerState ? readable(controllerState.status) : 'State not available'}</p>
-					<p class="mt-1 text-xs text-muted-foreground">{controllerState?.stop_reason ? readable(controllerState.stop_reason) : controllerState?.last_checkpoint ? readable(controllerState.last_checkpoint) : 'No saved controller state'}</p>
+					<p class="mt-1 text-sm font-medium capitalize">{controllerState ? readable(controllerState.status) : prepared ? 'Prepared · not started' : 'State not available'}</p>
+					<p class="mt-1 text-xs text-muted-foreground">{prepared ? 'Awaiting an authorized pilot run.' : controllerState?.stop_reason ? readable(controllerState.stop_reason) : controllerState?.last_checkpoint ? readable(controllerState.last_checkpoint) : 'No saved controller state'}</p>
 				</div>
 				<div>
 					<p class="text-xs text-muted-foreground">Training slots used</p>
-					<p class="mt-1 text-sm font-medium tabular-nums">{controllerState?.consumed_rounds ?? '—'} / {research.budget_rounds ?? '—'}</p>
+					<p class="mt-1 text-sm font-medium tabular-nums">{controllerState?.consumed_rounds ?? (prepared ? 0 : '—')} / {research.budget_rounds ?? '—'}</p>
 					<p class="mt-1 text-xs text-muted-foreground">Finish decisions do not consume a slot.</p>
 				</div>
 				<div>
@@ -158,6 +167,9 @@
 					{#if controllerState?.recommendation?.unavailable}<p class="mt-1 text-xs text-amber-300">The recommendation is marked unavailable.</p>{/if}
 				</div>
 			</div>
+			{:else}
+				<p class="border-b border-border px-5 py-3 text-xs text-muted-foreground">No automated research history recorded. Browse this experiment’s report, configs, and validation artifacts below.</p>
+			{/if}
 			{#if controllerState?.pending_round}
 				<p role="status" class="border-b border-border px-5 py-3 text-sm">Pending {controllerState.pending_round.round_label} · {readable(controllerState.pending_round.action)} · reserved {controllerState.pending_round.reserved_at ?? 'at an unknown time'}</p>
 			{/if}
@@ -165,9 +177,10 @@
 
 			<div class="grid shrink-0 grid-cols-1 lg:flex-1 lg:min-h-0 lg:grid-cols-[minmax(320px,0.85fr)_minmax(0,1.15fr)]">
 				<div class="border-b border-border lg:min-h-0 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+					{#if research.available || controllerState || research.entries.length}
 					<div class="flex items-center justify-between gap-3 border-b border-border px-5 py-3">
 						<h3 class="text-sm font-medium">Rounds <span class="ml-1 text-muted-foreground tabular-nums">{rounds.length}</span></h3>
-						<span class="text-[11px] text-muted-foreground">{research.primary_metric ?? 'Objective not recorded'}</span>
+						<span class="text-[11px] text-muted-foreground">{research.primary_metric ?? (prepared ? 'Objective freezes at startup' : 'Objective not recorded')}</span>
 					</div>
 					{#each rounds as round (round.number)}
 						{@const latest = round.entries[round.entries.length - 1]}
@@ -188,16 +201,22 @@
 					{:else}
 						<p class="px-5 py-6 text-sm text-muted-foreground">No journal outcomes recorded in this source yet.</p>
 					{/each}
+					{/if}
+					{#if holdout || research.holdout_plan || research.available}
 					<div class="border-b border-border px-5 py-4">
 						<h3 class="text-sm font-medium">Holdout</h3>
 						{#if holdout?.enabled && holdout.sealed}
 							<div class="mt-2 flex items-baseline gap-3"><span class="text-xl font-medium tabular-nums">{score(holdout.holdout_primary_mean)}</span><span class="text-xs text-muted-foreground">Sealed · {holdout.holdout_n_eras ?? '—'} eras</span></div>
 							<p class="mt-2 text-xs text-muted-foreground">Final evaluation, separate from search scores.</p>
 							{#if holdout.holdout_eras.length}<p class="mt-1 text-xs text-muted-foreground">Eras {holdout.holdout_eras[0]}–{holdout.holdout_eras[holdout.holdout_eras.length - 1]}</p>{/if}
+						{:else if research.holdout_plan}
+							<p class="mt-2 text-xs text-muted-foreground">{research.holdout_plan.holdout_n_eras} dates held out · {research.holdout_plan.era_gap}-date gap</p>
+							<p class="mt-1 text-xs text-muted-foreground">{research.holdout_plan.frozen ? 'Partition frozen; no sealed score available.' : 'Planned partition; dates freeze at research startup.'}</p>
 						{:else}
 							<p class="mt-2 text-xs text-muted-foreground">{holdout && !holdout.enabled ? 'Holdout disabled in this record.' : 'No sealed holdout result recorded.'}</p>
 						{/if}
 					</div>
+					{/if}
 					<div class="px-5 py-4">
 						<h3 class="mb-2 text-sm font-medium">Artifacts</h3>
 						{#each research.documents as document (document)}
@@ -225,6 +244,8 @@
 					{#if selectedDocument}
 						{#key `${experimentId}:${source.source_kind}:${source.source_id}:${researchSource}:${selectedDocument}:${controllerState?.updated_at}:${research.entries.length}`}
 							<MarkdownDoc label={selectedDocument.replace('agentic_research/', '')} borderless readOnly untrusted readOnlyMessage=""
+								linkCurrentPath={selectedDocument}
+								experimentHref={researchSource === 'current' ? withSourceHref(`/experiments/${encodeURIComponent(experimentId)}`, source) : null}
 								load={async (signal) => {
 									const result = await createApi(globalThis.fetch, signal).getExperimentResearchDocument(experimentId, selectedDocument, researchSource, source);
 									return selectedDocument.endsWith('.md') ? result : { ...result, content: asCode(result.content) };

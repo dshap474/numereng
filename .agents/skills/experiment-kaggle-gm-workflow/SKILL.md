@@ -1,5 +1,5 @@
 ---
-name: experiment-kaggle-gm-workflow
+name: numereng::experiment-kaggle-gm-workflow
 description: End-to-end Kaggle Grandmaster workflow for building tournament-ready Numerai models. 7-phase process from EDA through submission.
 user-invocable: true
 ---

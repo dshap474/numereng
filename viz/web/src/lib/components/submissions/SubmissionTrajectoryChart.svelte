@@ -8,6 +8,7 @@
 	page must distinguish resolved from resolving (estimated) points without adding a dependency.
 -->
 <script lang="ts">
+	import type { Snippet } from 'svelte';
 	import type { SubmissionRound } from '$lib/api/client';
 	import {
 		DASH,
@@ -27,9 +28,10 @@
 		rounds: SubmissionRound[];
 		metric: LiveRoundMetricKey;
 		label: string;
+		actions?: Snippet;
 	}
 
-	let { rounds, metric, label }: Props = $props();
+	let { rounds, metric, label, actions }: Props = $props();
 
 	const WIDTH = 640;
 	const HEIGHT = 180;
@@ -93,11 +95,14 @@
 <!-- ------------------------------------------------------------------------ -->
 
 <div class="rounded-md border border-white/8 bg-white/[0.02] px-3 py-3">
-	<div class="flex items-baseline justify-between gap-3">
+	<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
 		<p class="text-[11px] uppercase tracking-[0.16em] text-muted-foreground">{label} trajectory</p>
-		<p class="font-mono text-[11px] text-muted-foreground">
-			{points.length} scored {points.length === 1 ? 'round' : 'rounds'}
-		</p>
+		<div class="flex items-center gap-3">
+			<p class="font-mono text-[11px] text-muted-foreground">
+				{points.length} scored {points.length === 1 ? 'round' : 'rounds'}
+			</p>
+			{@render actions?.()}
+		</div>
 	</div>
 
 	{#if points.length === 0}

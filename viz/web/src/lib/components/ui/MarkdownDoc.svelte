@@ -17,6 +17,7 @@
 		borderless = false,
 		linkSurface = null,
 		linkCurrentPath = null,
+		experimentHref = null,
 		variant = 'default',
 		experimentContext = null,
 		readOnly = false,
@@ -32,6 +33,7 @@
 		borderless?: boolean;
 		linkSurface?: MarkdownSurface | null;
 		linkCurrentPath?: string | null;
+		experimentHref?: string | null;
 		variant?: 'default' | 'experiment';
 		experimentContext?: ExperimentDocContext | null;
 		readOnly?: boolean;
@@ -58,6 +60,7 @@
 			return renderMarkdown(markdownBody, {
 				surface: linkSurface,
 				currentPath: linkCurrentPath ?? label,
+				experimentHref,
 				untrusted
 			});
 		} catch {

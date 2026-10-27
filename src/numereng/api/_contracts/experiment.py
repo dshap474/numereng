@@ -142,7 +142,7 @@ class ExperimentScoreRoundResponse(BaseModel):
 class ExperimentPromoteRequest(WorkspaceBoundRequest):
     experiment_id: str
     run_id: str | None = None
-    metric: str = "bmc_last_200_eras.mean"
+    metric: str = "auto"
 
 
 class ExperimentPromoteResponse(BaseModel):
@@ -155,12 +155,13 @@ class ExperimentPromoteResponse(BaseModel):
 
 class ExperimentReportRequest(WorkspaceBoundRequest):
     experiment_id: str
-    metric: str = "bmc_last_200_eras.mean"
+    metric: str = "auto"
     limit: int = Field(default=10, ge=1)
 
 
 class ExperimentReportRowResponse(BaseModel):
     run_id: str
+    evaluation_kind: str = "out_of_sample"
     status: str | None = None
     created_at: str | None = None
     metric_value: float | None = None
@@ -171,6 +172,11 @@ class ExperimentReportRowResponse(BaseModel):
     bmc_mean: float | None = None
     bmc_last_200_eras_mean: float | None = None
     is_champion: bool = False
+    ncorr_mean: float | None = None
+    nmmc_mean: float | None = None
+    neutral_benchmark_contribution_mean: float | None = None
+    neutral_benchmark_contribution_last_200_dates_mean: float | None = None
+    scoring_contract: str | None = None
 
 
 class ExperimentReportResponse(BaseModel):

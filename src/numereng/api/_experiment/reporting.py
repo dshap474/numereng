@@ -44,6 +44,12 @@ def experiment_report(request: ExperimentReportRequest) -> ExperimentReportRespo
                 bmc_mean=row.bmc_mean,
                 bmc_last_200_eras_mean=row.bmc_last_200_eras_mean,
                 is_champion=row.is_champion,
+                ncorr_mean=row.ncorr_mean,
+                nmmc_mean=row.nmmc_mean,
+                neutral_benchmark_contribution_mean=row.neutral_benchmark_contribution_mean,
+                neutral_benchmark_contribution_last_200_dates_mean=row.neutral_benchmark_contribution_last_200_dates_mean,
+                scoring_contract=row.scoring_contract,
+                evaluation_kind=row.evaluation_kind,
             )
             for row in report.rows
         ],

@@ -137,13 +137,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args=args[1:],
             )
 
-        if args and args[0] == "remote":
-            return _dispatch_command(
-                module_name="numereng.cli.commands.remote",
-                handler_name="handle_remote_command",
-                args=args[1:],
-            )
-
         if args and args[0] == "viz":
             return _dispatch_command(
                 module_name="numereng.cli.commands.viz",

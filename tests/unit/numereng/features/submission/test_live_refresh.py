@@ -16,6 +16,13 @@ class _FakeRefreshClient:
     def get_models(self) -> dict[str, str]:
         return {"model_a": "model-1"}
 
+    def model_finance(self, *, model_name: str) -> dict[str, Any]:
+        return {
+            "stakeValue": "0",
+            "stakeValues": [{"time": "2026-09-30T12:00:00Z", "value": "0"}],
+            "latestReturns": None,
+        }
+
     def list_datasets(self, round_num: int | None = None) -> list[str]:
         raise AssertionError("live refresh should not list datasets")
 
@@ -58,6 +65,7 @@ class _FakeRefreshClient:
                 "roundResolved": False,
                 "roundPayoutFactor": "0.092335072311476494",
                 "atRisk": "0E-18",
+                "payout": "-0.15",
                 "corrMultiplier": 0.75,
                 "mmcMultiplier": 2.25,
                 "submissionScores": [
@@ -72,6 +80,7 @@ class _FakeRefreshClient:
                 "roundOpenTime": "2026-03-30T12:24:12+00:00",
                 "roundResolveTime": "2026-04-30T20:00:00+00:00",
                 "roundResolved": True,
+                "payout": "0.2",
                 "submissionScores": [{"displayName": "canon_bmc", "value": 0.0012}],
             },
         ]
@@ -107,9 +116,14 @@ def test_refresh_submission_snapshots_writes_live_rounds_and_metadata(tmp_path: 
     assert frame.loc[0, "corr20_percentile"] == 0.72
     assert frame.loc[0, "fnc"] == 0.0068
     assert frame.loc[0, "fnc_percentile"] == 0.78
+    assert frame.loc[0, "payout_nmr"] == -0.15
+    assert frame.loc[1, "payout_nmr"] == 0.2
 
     metadata = json.loads((submission_dir / "submission.json").read_text(encoding="utf-8"))
     assert metadata["source"] == {"experiment_id": "exp-1"}
+    assert metadata["finance"]["stake_nmr"] == 0
+    assert metadata["finance"]["returns"]["oneDay"] is None
+    assert metadata["finance"]["stake_history"] == [{"date": "2026-09-30", "value": 0}]
     assert metadata["model_id"] == "model-1"
     assert metadata["status"] == "live_scores_available"
     assert metadata["refresh"]["source"] == "numerai.round_model_performances_v2"
@@ -130,3 +144,48 @@ def test_refresh_submission_snapshots_skips_missing_account_model(tmp_path: Path
     assert results[0].warning == "model_not_found_in_numerai_account"
     assert client.calls == []
     assert not (submission_dir / "live_rounds.parquet").exists()
+
+
+def test_finance_failure_preserves_previous_snapshot_and_refreshes_scores(tmp_path: Path) -> None:
+    class UnavailableFinance(_FakeRefreshClient):
+        def model_finance(self, *, model_name: str) -> dict[str, Any]:
+            raise RuntimeError("unavailable")
+
+    directory = tmp_path / ".numereng" / "submissions" / "model_a"
+    directory.mkdir(parents=True)
+    saved = {"stake_nmr": 12.5, "pulled_at": "2026-09-01", "stake_history": []}
+    (directory / "submission.json").write_text(json.dumps({"finance": saved}))
+    result = refresh_submission_snapshots(workspace_root=tmp_path, client=UnavailableFinance())[0]
+    metadata = json.loads((directory / "submission.json").read_text())
+    assert result.round_count == 2
+    assert result.warning == "finance_refresh_failed:RuntimeError"
+    assert metadata["finance"] == saved
+    assert metadata["finance_refresh_warning"] == result.warning
+
+
+def test_round_snapshot_preserves_zero_missing_and_modern_payout_fields(tmp_path: Path) -> None:
+    class ModernRounds(_FakeRefreshClient):
+        def round_model_performances_v2(self, *, model_id: str) -> list[dict[str, Any]]:
+            return [
+                {
+                    "roundNumber": 1,
+                    "roundCloseStakingTime": "2026-09-01T18:00:00Z",
+                    "payout": "0",
+                    "payoutMultipliers": [
+                        {"displayName": "corr60", "multiplier": 0},
+                        {"displayName": "mmc60", "multiplier": 3},
+                    ],
+                },
+                {"roundNumber": 2},
+            ]
+
+    directory = tmp_path / ".numereng" / "submissions" / "model_a"
+    directory.mkdir(parents=True)
+    (directory / "submission.json").write_text("{}")
+    refresh_submission_snapshots(workspace_root=tmp_path, client=ModernRounds())
+    frame = pd.read_parquet(directory / "live_rounds.parquet")
+    assert frame.loc[0, "payout_nmr"] == 0
+    assert pd.isna(frame.loc[1, "payout_nmr"])
+    assert frame.loc[0, "corr_multiplier"] == 0
+    assert frame.loc[0, "mmc_multiplier"] == 3
+    assert frame.loc[0, "close_date"] == "2026-09-01"

@@ -1,4 +1,7 @@
-"""HPO orchestration service built on top of training + store features."""
+"""HPO orchestration service built on top of training + store features.
+
+USAGE: create_study(store_root=".numereng", request=request)
+"""
 
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ from typing import Any
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.config.hpo.contracts import canonicalize_hpo_sampler_payload, canonicalize_hpo_study_payload
 from numereng.config.training import TrainingConfigLoaderError, ensure_json_config_path, load_training_config_json
 from numereng.features.feature_neutralization import (
@@ -55,13 +59,22 @@ from numereng.features.training.repo import DEFAULT_DATASETS_DIR
 from numereng.features.training.run_lock import RUN_LOCK_FILENAME
 from numereng.features.training.service import resolve_benchmark_source
 
+# --------------------------------------------------------------------------- #
+# Objective contracts and errors
+# --------------------------------------------------------------------------- #
+
 _SAFE_ID = re.compile(r"^[\w\-.]+$")
 _DEFAULT_HPO_METRIC = "bmc_last_200_eras.mean"
 _LEGACY_POST_FOLD_OBJECTIVE_METRIC = "post_fold_champion_objective"
 _POST_FOLD_CORR_WEIGHT = 0.25
 _POST_FOLD_BMC_WEIGHT = 2.25
 _CORE_SCORING_METRIC_PREFIXES = ("bmc", "corr", "cwmm", "mmc")
-_CORE_SCORING_METRIC_ROOTS = {"avg_corr_with_benchmark", "max_drawdown"}
+_UNITY_METRIC_ROOTS = {
+    f"{metric}{window}"
+    for metric in ("ncorr", "nmmc", "neutral_benchmark_contribution")
+    for window in ("", "_last_200_dates")
+}
+_CORE_SCORING_METRIC_ROOTS = {"avg_corr_with_benchmark", "max_drawdown"} | _UNITY_METRIC_ROOTS
 _FULL_SCORING_METRIC_PREFIXES = ("feature_exposure", "feature_neutral", "fnc")
 _HPO_METRIC_ALIASES = {
     "avg_corr_with_benchmark": (
@@ -92,6 +105,11 @@ class HpoExecutionError(HpoError):
     """Raised when trials/studies fail to execute."""
 
 
+# --------------------------------------------------------------------------- #
+# Study lifecycle
+# --------------------------------------------------------------------------- #
+
+
 def create_study(
     *,
     store_root: str | Path = ".numereng",
@@ -114,6 +132,15 @@ def create_study(
         base_config = load_training_config_json(config_path)
     except TrainingConfigLoaderError as exc:
         raise HpoValidationError(str(exc)) from exc
+
+    data = base_config.get("data")
+    if isinstance(data, dict) and is_unity(str(data.get("data_version", ""))):
+        if _metric_root(request.objective.metric) not in _UNITY_METRIC_ROOTS:
+            raise HpoValidationError(
+                "hpo_unity_metric_required:use_neutral_benchmark_contribution_last_200_dates.mean_or_an_explicit_neutral_metric"
+            )
+        if request.objective.neutralization.enabled:
+            raise HpoValidationError("hpo_unity_prediction_neutralization_not_supported")
 
     try:
         param_specs = resolve_search_space(raw_search_space=request.search_space)
@@ -1002,11 +1029,15 @@ def _extract_metric_value_with_auto_scoring(
     return _extract_metric_value(results_path=training_result.results_path, metric=metric)
 
 
-def _auto_scoring_stage_for_metric(metric: str) -> CanonicalScoringStage | None:
+def _metric_root(metric: str) -> str:
     root = metric.strip()
     while root.startswith("metrics."):
         root = root.removeprefix("metrics.")
-    root = root.split(".", maxsplit=1)[0]
+    return root.split(".", maxsplit=1)[0]
+
+
+def _auto_scoring_stage_for_metric(metric: str) -> CanonicalScoringStage | None:
+    root = _metric_root(metric)
     if root.startswith(_FULL_SCORING_METRIC_PREFIXES):
         return "post_training_full"
     if root in _CORE_SCORING_METRIC_ROOTS or root.startswith(_CORE_SCORING_METRIC_PREFIXES):

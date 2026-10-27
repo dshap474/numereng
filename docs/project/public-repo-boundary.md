@@ -22,7 +22,7 @@ Non-contract surfaces:
 | `docs/numerai/` | Keep in repo, exclude from build artifacts | Repo-local docs reader depends on a synced upstream mirror | Official docs mirror from `https://github.com/numerai/docs`; mirrored docs remain upstream Numerai content; governed by `docs/numerai/SYNC_POLICY.md`; `docs/numerai/forum/` remains local-only generated output |
 | `vendor/example-scripts`, `vendor/numerai-cli`, `vendor/numerai-predict`, `vendor/numerai-tools`, `vendor/numerapi`, `vendor/numerblox`, `vendor/opensignals` | Keep in repo, exclude from build artifacts | Local operator research and compatibility references | Each retained vendor root currently carries an upstream `LICENSE*` file and should stay source-faithful |
 | `docs/assets/*.png` | Keep in repo | First-party screenshots for the README and docs | Treat as maintained repo docs assets |
-| `.agents/` and `.claude/` | Tracked | Agent skills library (`.agents/skills/`, packaged subset in `SHIPPED.txt`) and the `.claude/skills` symlink into it | Audit as normal tracked content; `.claude/settings.local.json` stays gitignored |
+| `.agents/` and `.claude/` | Tracked | Agent skills library (`.agents/skills/`, packaged subset in `src/numereng/assets/shipped_skills/SHIPPED.txt`) and the `.claude/skills` symlink into it | Audit as normal tracked content; `.claude/settings.local.json` stays gitignored |
 
 ## Local-Only Surfaces
 

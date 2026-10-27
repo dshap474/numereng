@@ -39,6 +39,7 @@ export interface SubmissionRound {
 	state?: string | null;
 	status?: string | null;
 	open_date?: string | null;
+	open_time?: string | null;
 	close_date?: string | null;
 	resolve_date?: string | null;
 	mmc20?: number | null;
@@ -49,6 +50,11 @@ export interface SubmissionRound {
 	corr?: number | null;
 	bmc?: number | null;
 	fnc?: number | null;
+	payout_nmr?: number | null;
+	at_risk_nmr?: number | null;
+	payout_factor?: number | null;
+	corr_multiplier?: number | null;
+	mmc_multiplier?: number | null;
 	is_estimate?: boolean | null;
 	[key: string]: unknown;
 }
@@ -102,6 +108,20 @@ export interface SubmissionItem {
 
 export interface SubmissionDetail extends SubmissionItem {
 	rounds: SubmissionRound[];
+	finance?: {
+		stake_nmr: number | null;
+		stake_history: { date: string | null; value: number | null }[];
+		returns: { oneDay: number | null; threeMonths: number | null; oneYear: number | null; allTime: number | null };
+		pulled_at: string;
+		source: string;
+	} | null;
+	finance_refresh_warning?: string | null;
+}
+
+export interface SubmissionPredictionCorrelations {
+	artifact: string | null;
+	source_generated_at: string | null;
+	pairs: { model_a: string; model_b: string; eras: number; common_rows: number; first_era: string; last_era: string; pearson_mean: number; spearman_mean: number; current_uploads_match: boolean }[];
 }
 
 export interface SubmissionListResponse {
@@ -329,6 +349,10 @@ export interface ExperimentOverviewResponse {
 }
 
 export interface ExperimentRun {
+	fnc_feature_count?: number | null;
+	evaluation_profile?: string | null;
+	data_version?: string | null;
+	scoring_contract?: string | null;
 	run_id: string;
 	experiment_id: string;
 	status: string;
@@ -388,6 +412,7 @@ interface ResearchCandidate {
 }
 
 export interface ExperimentResearch {
+	holdout_plan?: { holdout_n_eras: number; era_gap: number; frozen: boolean; sealed: boolean } | null;
 	experiment_id: string;
 	source: string;
 	sources: Array<{ id: string; label: string; kind: 'current' | 'snapshot' }>;
@@ -490,6 +515,8 @@ export interface FoldSnapshotRow {
 }
 
 export interface ScoringDashboardMeta {
+	benchmark_column?: string | null;
+	scoring_contract?: string;
 	target_col?: string | null;
 	payout_target_col?: string | null;
 	available_metric_keys: string[];
@@ -543,6 +570,7 @@ export type RunBundleSection =
 	| 'diagnostics_sources';
 
 export interface ExperimentConfigSummary {
+	data_version?: string | null;
 	run_id?: string | null;
 	backend?: string | null;
 	tier?: string | null;
@@ -930,6 +958,27 @@ function cachedGet<T>(
 // API client
 // --------------------------------------------------------------------------- //
 
+// --------------------------------------------------------------------------- //
+// Shared allocation replay contracts
+// --------------------------------------------------------------------------- //
+export type AllocatorInfo = { name: string; label: string; kind: string };
+export type AllocationRequest = {
+    models: string[]; allocator: string; metric: string; regime: string; upload: string;
+    lookback: number; period: string; initial_capital: number; round_budget: number;
+    parameters: Record<string, unknown>;
+    comparison_allocator?: string | null; comparison_parameters?: Record<string, unknown>;
+};
+export type ReplayPoint = { round: number; week: string; equal: number; strategy: number; equalTotal: number; strategyTotal: number };
+export type AllocationReplay = {
+    allocator?: string; comparison?: Omit<AllocationReplay, 'undated' | 'input_sha256' | 'comparison'>;
+    points: ReplayPoint[];
+    weeks: { week: string; weights: { name: string; signal: number; equal: number; strategy: number }[];
+        turnover: number | null; evaluated: number; skipped: number }[];
+    equalTotal: number; strategyTotal: number; skipped: number; undated: number;
+    as_of: string; allocator_sha256: string; input_sha256: string;
+    capital: { equal: { idle: number; locked: number; positions: number }; strategy: { idle: number; locked: number; positions: number } };
+};
+
 export function createApi(fetchImpl: FetchFn = globalThis.fetch, signal?: AbortSignal) {
 	const fetchFn: FetchFn = signal
 		? (input, init) => fetchImpl(input, { ...init, signal: init?.signal ?? signal })
@@ -969,8 +1018,21 @@ export function createApi(fetchImpl: FetchFn = globalThis.fetch, signal?: AbortS
 		listSubmissions: () => get<SubmissionListResponse>('/submissions', fetchFn),
 		getSubmissionCalibration: () =>
 			get<SubmissionCalibrationResponse>('/submissions/calibration', fetchFn),
+        listAllocators: () => get<{ allocators: AllocatorInfo[] }>('/submissions/allocators', fetchFn, signal),
+        getAllocationReplay: async (request: AllocationRequest): Promise<AllocationReplay> => {
+            const response = await fetchFn(`${BASE}/submissions/allocation-replay`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+                body: JSON.stringify(request)
+            });
+            if (!response.ok) {
+                const error = await response.json().catch(() => null);
+                throw new Error(typeof error?.detail === 'string' ? error.detail : `Replay request failed (${response.status})`);
+            }
+            return response.json();
+        },
+		getSubmissionCorrelations: () => get<SubmissionPredictionCorrelations>('/submissions/correlations', fetchFn, signal),
 		getSubmission: (modelName: string) =>
-			get<SubmissionDetail>(`/submissions/${encodeURIComponent(modelName)}`, fetchFn),
+			get<SubmissionDetail>(`/submissions/${encodeURIComponent(modelName)}`, fetchFn, signal),
 		getExperimentsOverview: (params?: { include_remote?: boolean }) =>
 			get<ExperimentOverviewResponse>(
 				`/experiments/overview${query({ include_remote: params?.include_remote })}`,

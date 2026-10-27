@@ -12,6 +12,7 @@ from numereng.features.holdout import EraFilter
 
 CanonicalScoringStage = Literal[
     "all",
+    "fnc",
     "run_metric_series",
     "post_fold",
     "post_training_core",
@@ -73,6 +74,7 @@ class ResolvedScoringPolicy:
     fnc_feature_set: str
     fnc_target_policy: str
     benchmark_min_overlap_ratio: float
+    scoring_contract: str = "classic-v5-v1"
 
 
 _DEFAULT_SCORING_POLICY = ResolvedScoringPolicy(

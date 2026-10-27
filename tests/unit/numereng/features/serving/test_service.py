@@ -1,3 +1,8 @@
+"""Verify serving package lifecycle, artifact gates and isolated smoke probes.
+
+USAGE: uv run pytest tests/unit/numereng/features/serving/test_service.py
+"""
+
 from __future__ import annotations
 
 import json
@@ -33,7 +38,12 @@ class _FakeServingClient:
 
     def list_datasets(self, round_num: int | None = None) -> list[str]:
         _ = round_num
-        return ["v5.3/live.parquet", "v5.3/live_benchmark_models.parquet"]
+        return [
+            "v5.3/live.parquet",
+            "v5.3/live_benchmark_models.parquet",
+            "v6.0/live.parquet",
+            "v6.0/live_benchmark_models.parquet",
+        ]
 
     def get_current_round(self) -> int | None:
         return 777
@@ -909,19 +919,29 @@ def test_inspect_package_accepts_custom_module_artifact_with_resolvable_benchmar
     assert result.deployment_classification == "artifact_backed_live_ready"
 
 
-def test_inspect_package_warns_when_artifact_data_version_mismatches_package(tmp_path: Path) -> None:
+@pytest.mark.parametrize("package_version", ["v5.3", "v6.0"])
+def test_inspect_package_warns_when_artifact_data_version_mismatches_package(
+    tmp_path: Path, package_version: str
+) -> None:
     run_id = _write_run_backed_component(tmp_path, run_id="run-lgbm", data_version="v5.1")
     create_submission_package(
         workspace_root=tmp_path,
         experiment_id="exp-1",
         package_id="pkg-1",
         components=(ServingComponentSpec(component_id="lgbm", weight=1.0, run_id=run_id),),
-        data_version="v5.3",
+        data_version=package_version,
     )
 
     result = inspect_package(workspace_root=tmp_path, experiment_id="exp-1", package_id="pkg-1")
 
-    assert "serving_package_component_data_version_mismatch" in result.warnings
+    if package_version == "v6.0":
+        assert not result.local_live_compatible
+        assert not result.model_upload_compatible
+        assert "serving_package_component_scoring_contract_mismatch" in result.local_live_blockers
+        assert "serving_package_component_scoring_contract_mismatch" in result.model_upload_blockers
+    else:
+        assert result.local_live_compatible
+        assert "serving_package_component_data_version_mismatch" in result.warnings
 
 
 def test_build_submission_pickle_rejects_local_only_package(tmp_path: Path) -> None:
@@ -1174,3 +1194,38 @@ def test_pickle_smoke_command_stays_short_regardless_of_payload_size(tmp_path: P
     assert "predictor(frame, benchmark)" in (probe_dir / "probe.py").read_text(encoding="utf-8")
     assert json.loads((probe_dir / "payload.json").read_text(encoding="utf-8"))["feature_cols"] == feature_cols
     assert (probe_dir / "requirements.txt").read_text(encoding="utf-8").splitlines() == requirements
+
+
+# --------------------------------------------------------------------------- #
+# Real smoke fixture regression: two member ranks may cancel on two rows
+# --------------------------------------------------------------------------- #
+
+
+def test_pickle_smoke_uses_varied_rows_for_rank_blends(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    import cloudpickle
+
+    def predict(frame, benchmark=None):
+        values = (frame.feature_a.rank(pct=True) + (-frame.feature_b).rank(pct=True)) / 2
+        if values.nunique() == 1:
+            raise ValueError("constant_rank_blend")
+        return pd.DataFrame({"prediction": values}, index=frame.index)
+
+    with pytest.raises(ValueError, match="constant_rank_blend"):
+        predict(pd.DataFrame({"feature_a": [0.0, 1.0], "feature_b": [0.0, 1.0]}))
+    pickle_path = tmp_path / "model.pkl"
+    pickle_path.write_bytes(cloudpickle.dumps(predict))
+    command = serving_service_module._pickle_smoke_command(
+        uvx="unused",
+        python_version=None,
+        requirements=(),
+        probe_dir=tmp_path / "probe",
+        pickle_path=pickle_path,
+        feature_cols=["feature_a", "feature_b"],
+        id_cols=["id"],
+        era_cols=["era"],
+        benchmark_cols=["benchmark"],
+    )
+    subprocess.run([sys.executable, *command[-2:]], check=True, capture_output=True, text=True)

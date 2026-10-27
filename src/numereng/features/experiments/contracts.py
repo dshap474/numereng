@@ -82,6 +82,12 @@ class ExperimentReportRow:
     bmc_last_200_eras_mean: float | None
     is_champion: bool
     fnc_mean: float | None = None
+    ncorr_mean: float | None = None
+    nmmc_mean: float | None = None
+    neutral_benchmark_contribution_mean: float | None = None
+    neutral_benchmark_contribution_last_200_dates_mean: float | None = None
+    scoring_contract: str | None = None
+    evaluation_kind: str = "out_of_sample"
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,104 @@
+--- a/include/LightGBM/cuda/cuda_row_data.hpp
++++ b/include/LightGBM/cuda/cuda_row_data.hpp
+@@ -81,7 +81,7 @@
+   void DivideCUDAFeatureGroups(const Dataset* train_data, TrainingShareStates* share_state);
+
+   template <typename BIN_TYPE>
+-  void GetDenseDataPartitioned(const BIN_TYPE* row_wise_data, std::vector<BIN_TYPE>* partitioned_data);
++  void InitDenseData(const BIN_TYPE* row_wise_data, size_t total_size, BIN_TYPE** cuda_data);
+
+   template <typename BIN_TYPE, typename ROW_PTR_TYPE>
+   void GetSparseDataPartitioned(const BIN_TYPE* row_wise_data,
+--- a/src/io/cuda/cuda_row_data.cpp
++++ b/src/io/cuda/cuda_row_data.cpp
+@@ -79,9 +79,7 @@
+   const void* host_data = train_share_state->GetRowWiseData(&bit_type_, &total_size, &is_sparse_, &host_row_ptr, &row_ptr_bit_type_);
+   if (bit_type_ == 8) {
+     if (!is_sparse_) {
+-      std::vector<uint8_t> partitioned_data;
+-      GetDenseDataPartitioned<uint8_t>(reinterpret_cast<const uint8_t*>(host_data), &partitioned_data);
+-      InitCUDAMemoryFromHostMemory<uint8_t>(&cuda_data_uint8_t_, partitioned_data.data(), total_size, __FILE__, __LINE__);
++      InitDenseData<uint8_t>(reinterpret_cast<const uint8_t*>(host_data), total_size, &cuda_data_uint8_t_);
+     } else {
+       if (row_ptr_bit_type_ == 16) {
+         InitSparseData<uint8_t, uint16_t>(
+@@ -110,9 +108,7 @@
+     }
+   } else if (bit_type_ == 16) {
+     if (!is_sparse_) {
+-      std::vector<uint16_t> partitioned_data;
+-      GetDenseDataPartitioned<uint16_t>(reinterpret_cast<const uint16_t*>(host_data), &partitioned_data);
+-      InitCUDAMemoryFromHostMemory<uint16_t>(&cuda_data_uint16_t_, partitioned_data.data(), total_size, __FILE__, __LINE__);
++      InitDenseData<uint16_t>(reinterpret_cast<const uint16_t*>(host_data), total_size, &cuda_data_uint16_t_);
+     } else {
+       if (row_ptr_bit_type_ == 16) {
+         InitSparseData<uint16_t, uint16_t>(
+@@ -141,9 +137,7 @@
+     }
+   } else if (bit_type_ == 32) {
+     if (!is_sparse_) {
+-      std::vector<uint32_t> partitioned_data;
+-      GetDenseDataPartitioned<uint32_t>(reinterpret_cast<const uint32_t*>(host_data), &partitioned_data);
+-      InitCUDAMemoryFromHostMemory<uint32_t>(&cuda_data_uint32_t_, partitioned_data.data(), total_size, __FILE__, __LINE__);
++      InitDenseData<uint32_t>(reinterpret_cast<const uint32_t*>(host_data), total_size, &cuda_data_uint32_t_);
+     } else {
+       if (row_ptr_bit_type_ == 16) {
+         InitSparseData<uint32_t, uint16_t>(
+@@ -330,29 +324,36 @@
+ }
+
+ template <typename BIN_TYPE>
+-void CUDARowData::GetDenseDataPartitioned(const BIN_TYPE* row_wise_data, std::vector<BIN_TYPE>* partitioned_data) {
++void CUDARowData::InitDenseData(const BIN_TYPE* row_wise_data, size_t total_size, BIN_TYPE** cuda_data) {
+   const int num_total_columns = feature_partition_column_index_offsets_.back();
+-  partitioned_data->resize(static_cast<size_t>(num_total_columns) * static_cast<size_t>(num_data_), 0);
+-  BIN_TYPE* out_data = partitioned_data->data();
+-  Threading::For<data_size_t>(0, num_data_, 512,
+-    [this, num_total_columns, row_wise_data, out_data] (int /*thread_index*/, data_size_t start, data_size_t end) {
+-      for (size_t i = 0; i < feature_partition_column_index_offsets_.size() - 1; ++i) {
+-        const int num_prev_columns = static_cast<int>(feature_partition_column_index_offsets_[i]);
+-        const size_t offset = static_cast<size_t>(num_data_) * static_cast<size_t>(num_prev_columns);
+-        const int partition_column_start = feature_partition_column_index_offsets_[i];
+-        const int partition_column_end = feature_partition_column_index_offsets_[i + 1];
+-        const int num_columns_in_cur_partition = partition_column_end - partition_column_start;
+-        for (data_size_t data_index = start; data_index < end; ++data_index) {
+-          const size_t data_offset = offset + static_cast<size_t>(data_index) * num_columns_in_cur_partition;
+-          const size_t read_data_offset = static_cast<size_t>(data_index) * num_total_columns;
+-          for (int column_index = 0; column_index < num_columns_in_cur_partition; ++column_index) {
+-            const size_t true_column_index = read_data_offset + column_index + partition_column_start;
+-            const BIN_TYPE bin = row_wise_data[true_column_index];
+-            out_data[data_offset + column_index] = bin;
++  CHECK_EQ(total_size, static_cast<size_t>(num_total_columns) * static_cast<size_t>(num_data_));
++  AllocateCUDAMemory<BIN_TYPE>(cuda_data, total_size, __FILE__, __LINE__);
++  // Preserve the partition-major GPU layout without a full-sized host copy.
++  const data_size_t batch_rows = 8192;
++  std::vector<BIN_TYPE> buffer(static_cast<size_t>(std::min(batch_rows, num_data_)) * max_num_column_per_partition_);
++  Log::Debug("CUDA dense upload: rows=%d columns=%d bin_bytes=%zu device_bytes=%zu host_staging_bytes=%zu",
++    num_data_, num_total_columns, sizeof(BIN_TYPE), total_size * sizeof(BIN_TYPE), buffer.size() * sizeof(BIN_TYPE));
++  for (size_t partition = 0; partition + 1 < feature_partition_column_index_offsets_.size(); ++partition) {
++    const int column_start = feature_partition_column_index_offsets_[partition];
++    const int width = feature_partition_column_index_offsets_[partition + 1] - column_start;
++    const size_t partition_offset = static_cast<size_t>(num_data_) * column_start;
++    for (data_size_t row_start = 0; row_start < num_data_;) {
++      const data_size_t rows = std::min(batch_rows, num_data_ - row_start);
++      Threading::For<data_size_t>(0, rows, 512,
++        [row_wise_data, &buffer, row_start, num_total_columns, column_start, width]
++        (int /*thread_index*/, data_size_t start, data_size_t end) {
++          for (data_size_t row = start; row < end; ++row) {
++            const BIN_TYPE* source = row_wise_data + static_cast<size_t>(row_start + row) * num_total_columns + column_start;
++            std::copy_n(source, width, buffer.data() + static_cast<size_t>(row) * width);
+           }
+-        }
+-      }
+-    });
++        });
++      CopyFromHostToCUDADevice<BIN_TYPE>(
++        *cuda_data + partition_offset + static_cast<size_t>(row_start) * width,
++        buffer.data(), static_cast<size_t>(rows) * width, __FILE__, __LINE__);
++      // The synchronous copy completes before this staging buffer is reused.
++      row_start += rows;
++    }
++  }
+ }
+
+ template <typename BIN_TYPE, typename DATA_PTR_TYPE>

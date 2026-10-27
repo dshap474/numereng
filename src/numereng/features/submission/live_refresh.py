@@ -1,4 +1,7 @@
-"""Refresh local submitted-model live score snapshots from Numerai."""
+"""Refresh saved scores, payouts, and stake history with read-only Numerai queries.
+
+USAGE: numereng submissions refresh --model <model>
+"""
 
 from __future__ import annotations
 
@@ -93,6 +96,12 @@ def refresh_submission_snapshots(
 
         pulled_at = datetime.now(UTC).isoformat()
         records = [_normalize_round(row, pulled_at=pulled_at) for row in rows]
+        finance: dict[str, Any] | None = None
+        finance_warning: str | None = None
+        try:
+            finance = _normalize_finance(resolved_client.model_finance(model_name=model_name), pulled_at=pulled_at)
+        except Exception as exc:
+            finance_warning = f"finance_refresh_failed:{type(exc).__name__}"
         scored_count = sum(_has_score(row) for row in records)
         resolved_count = sum(row.get("state") == "resolved" for row in records)
         resolved_scored_count = sum(row.get("state") == "resolved" and _has_score(row) for row in records)
@@ -103,6 +112,9 @@ def refresh_submission_snapshots(
             submission_dir.mkdir(parents=True, exist_ok=True)
             _write_parquet_atomic(pd.DataFrame.from_records(records), live_rounds_path)
             metadata = _read_metadata(submission_path)
+            if finance is not None:
+                metadata["finance"] = finance
+            metadata["finance_refresh_warning"] = finance_warning
             metadata["model_name"] = model_name
             metadata["model_id"] = model_id
             metadata["status"] = "live_scores_available" if scored_count else "awaiting_live_scores"
@@ -131,6 +143,7 @@ def refresh_submission_snapshots(
                 resolved_scored_round_count=resolved_scored_count,
                 latest_scored_round=latest_scored_round,
                 latest_resolved_round=latest_resolved_round,
+                warning=finance_warning,
             )
         )
     return results
@@ -215,18 +228,35 @@ def _normalize_round(row: dict[str, Any], *, pulled_at: str) -> dict[str, Any]:
     scores = _score_map(row)
     resolved = bool(row.get("roundResolved"))
     open_date = _date_prefix(row.get("roundOpenTime"))
-    close_date = _date_prefix(row.get("roundCloseTime")) or open_date
+    close_date = _date_prefix(row.get("roundCloseTime") or row.get("roundCloseStakingTime")) or open_date
+    multipliers = {
+        item.get("displayName"): item.get("multiplier")
+        for item in row.get("payoutMultipliers") or []
+        if isinstance(item, dict)
+    }
+    open_time = row.get("roundOpenTime")
     return {
         "round": row.get("roundNumber"),
         "round_number": row.get("roundNumber"),
         "state": "resolved" if resolved else "resolving",
         "open_date": open_date,
+        "open_time": open_time.isoformat() if isinstance(open_time, datetime) else open_time,
         "close_date": close_date,
         "resolve_date": _date_prefix(row.get("roundResolveTime")),
+        "score_date": _date_prefix(row.get("roundScoreTime")),
+        "payout_nmr": _to_float_or_none(row.get("payout")),
         "payout_factor": _to_float_or_none(row.get("roundPayoutFactor")),
         "at_risk_nmr": _to_float_or_none(row.get("atRisk")),
-        "corr_multiplier": _to_float_or_none(row.get("corrMultiplier")),
-        "mmc_multiplier": _to_float_or_none(row.get("mmcMultiplier")),
+        "corr_multiplier": _to_float_or_none(
+            row.get("corrMultiplier")
+            if row.get("corrMultiplier") is not None
+            else _first_present(multipliers, "corr60", "v2_corr20")
+        ),
+        "mmc_multiplier": _to_float_or_none(
+            row.get("mmcMultiplier")
+            if row.get("mmcMultiplier") is not None
+            else _first_present(multipliers, "mmc60", "mmc")
+        ),
         "bmc": _first_present(scores, "bmc", "canon_bmc"),
         "bmc_percentile": _first_present(scores, "bmc_percentile", "canon_bmc_percentile"),
         "mmc": _first_present(scores, "mmc", "canon_mmc"),
@@ -251,9 +281,30 @@ def _normalize_round(row: dict[str, Any], *, pulled_at: str) -> dict[str, Any]:
         "corr60_percentile": _first_present(scores, "corr60_percentile", "canon_corr60_percentile"),
         "season_score": scores.get("season_score"),
         "season_score_percentile": scores.get("season_score_percentile"),
+        "cwmm": _first_present(scores, "corr_w_meta_model", "cwmm"),
+        "mcwnm": scores.get("mcwnm"),
+        "apcwnm": scores.get("apcwnm"),
         "source": "numerai.round_model_performances_v2",
         "pulled_at": pulled_at,
         "is_estimate": not resolved,
+    }
+
+
+def _normalize_finance(profile: dict[str, Any], *, pulled_at: str) -> dict[str, Any]:
+    """Preserve unavailable amounts as null and date-stamped public observations."""
+    return {
+        "stake_nmr": _to_float_or_none(profile.get("stakeValue")),
+        "stake_history": [
+            {"date": _date_prefix(row.get("time")), "value": _to_float_or_none(row.get("value"))}
+            for row in profile.get("stakeValues") or []
+            if isinstance(row, dict)
+        ],
+        "returns": {
+            key: _to_float_or_none((profile.get("latestReturns") or {}).get(key))
+            for key in ("oneDay", "threeMonths", "oneYear", "allTime")
+        },
+        "pulled_at": pulled_at,
+        "source": "numerai.v3UserProfile",
     }
 
 

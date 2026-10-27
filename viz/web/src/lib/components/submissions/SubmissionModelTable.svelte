@@ -4,11 +4,9 @@
 	USAGE:
 		<SubmissionModelTable items={sortedItems} selected={selectedModel} onSelect={(name) => (selectedModel = name)} />
 
-	Read-only: clicking a row selects the model for the detail panel and, when the snapshot
-	records a source experiment, navigates to that experiment page.
+	Read-only: clicking a row selects the model for the detail panel.
 -->
 <script lang="ts">
-	import { goto } from '$app/navigation';
 	import type { SubmissionItem } from '$lib/api/client';
 	import Select from '$lib/components/ui/Select.svelte';
 	import {
@@ -63,16 +61,8 @@
 	// Row navigation
 	// ----------------------------------------------------------------------- //
 
-	function sourceHref(item: SubmissionItem): string | null {
-		const experimentId = item.summary.source_experiment_id;
-		return experimentId ? `/experiments/${encodeURIComponent(experimentId)}` : null;
-	}
-
-	// Selection updates first so the back button returns to a sane detail panel.
 	function activateRow(item: SubmissionItem): void {
 		onSelect(item.model_name);
-		const href = sourceHref(item);
-		if (href) void goto(href);
 	}
 
 	function onRowKeydown(event: KeyboardEvent, item: SubmissionItem): void {
@@ -95,7 +85,7 @@
 		<div>
 			<h2 class="text-base font-semibold text-foreground">Models <span class="ml-1.5 text-sm font-normal tabular-nums text-muted-foreground">{totals.models}</span></h2>
 			<p class="mt-1 flex flex-wrap gap-x-3 text-xs text-muted-foreground">
-				<span class="tabular-nums">{totals.resolved} resolved rounds</span>
+				<span class="tabular-nums">{totals.resolved} resolved model-rounds</span>
 				<span class="tabular-nums">{totals.resolving} resolving</span>
 				{#if totals.missingMetadata > 0}
 					<span class="text-amber-300/90">{totals.missingMetadata} without upload metadata</span>
@@ -105,20 +95,20 @@
 		<label class="flex items-center gap-2 text-xs text-muted-foreground">
 			Sort
 			<div class="w-32">
-				<Select options={sortOptions} bind:value={() => sortKey, (value) => onSortChange(value as SubmissionSortKey)} size="xs" ariaLabel="Sort submitted models" />
+				<Select options={sortOptions} bind:value={() => sortKey, (value) => onSortChange(value as SubmissionSortKey)} size="sm" ariaLabel="Sort submitted models" />
 			</div>
 		</label>
 	</div>
 
-	<div class="min-h-0 flex-1 overflow-auto">
+	<div class="max-h-[28rem] min-h-0 flex-1 overflow-auto xl:max-h-none">
 		<table class="w-full min-w-[36rem] table-fixed text-left text-sm">
 			<thead
 				class="sticky top-0 z-10 bg-card text-[11px] uppercase tracking-[0.16em] text-muted-foreground shadow-[inset_0_-1px_0_rgba(255,255,255,0.08)]"
 			>
 				<tr>
-					<th class="w-[34%] px-5 py-3 font-medium">Model</th>
-					<th class="w-[16%] px-3 py-3 font-medium">Live Since</th>
-					<th class="w-[14%] px-3 py-3 text-right font-medium">Rounds</th>
+					<th class="w-[38%] px-5 py-3 font-medium">Model</th>
+					<th class="w-[15%] px-3 py-3 font-medium whitespace-nowrap">Live Since</th>
+					<th class="w-[11%] px-3 py-3 text-right font-medium">Rounds</th>
 					<th class="w-[18%] px-3 py-3 text-right font-medium">MMC20</th>
 					<th class="w-[18%] px-5 py-3 text-right font-medium">CORR20</th>
 				</tr>
@@ -126,20 +116,17 @@
 			<tbody class="divide-y divide-white/6">
 				{#each items as item (item.model_name)}
 					<tr
-						class="border-l-2 transition-colors hover:bg-white/[0.04] {sourceHref(item)
-							? 'cursor-pointer'
-							: 'cursor-default'} {selected === item.model_name ? 'bg-white/[0.045]' : ''} {rowTone(item)}"
-						role={sourceHref(item) ? 'link' : 'button'}
+						class="cursor-pointer border-l-2 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-white/30 {selected === item.model_name ? 'bg-white/[0.07] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.08)]' : 'hover:bg-white/[0.035]'} {rowTone(item)}"
+						role="button"
+						aria-pressed={selected === item.model_name}
 						tabindex="0"
-						title={sourceHref(item)
-							? `Open source experiment ${item.summary.source_experiment_id}`
-							: 'No source experiment recorded on this machine'}
+						title={`View ${item.model_name} live scores`}
 						onclick={() => activateRow(item)}
 						onkeydown={(event) => onRowKeydown(event, item)}
 					>
 						<td class="px-5 py-3">
-							<div class="flex items-center gap-2">
-								<span class="truncate font-mono text-sm font-semibold text-foreground" title={item.model_name}>
+							<div class="flex flex-wrap items-center gap-2">
+								<span class="font-mono text-sm font-semibold text-foreground" title={item.model_name}>
 									{item.model_name}
 								</span>
 								{#if item.summary.data_version}
@@ -157,10 +144,12 @@
 									>
 								{/if}
 							</div>
-							<div class="mt-1">
-								<span class="rounded bg-white/[0.05] px-1.5 py-0.5 text-[11px] text-muted-foreground">
-									{formatStatusLabel(item.summary.status ?? item.summary.refresh_status ?? item.summary.role)}
-								</span>
+							<div class="mt-1 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+								{#if item.summary.source_package_id ?? item.summary.source_experiment_id}
+									<span class="min-w-0 truncate font-mono" title={item.summary.source_package_id ?? item.summary.source_experiment_id}>{item.summary.source_package_id ?? item.summary.source_experiment_id}</span>
+									<span aria-hidden="true" class="text-white/20">·</span>
+								{/if}
+								<span class="shrink-0">{formatStatusLabel(item.summary.status ?? item.summary.refresh_status ?? item.summary.role)}</span>
 							</div>
 						</td>
 						<td class="truncate px-3 py-3 font-mono text-xs text-muted-foreground">

@@ -150,7 +150,7 @@ def initialize_run_lifecycle(conn: sqlite3.Connection, session: LocalRunTelemetr
             session.host,
             "initializing",
             "[]",
-            0.0,
+            None if session.job_type == "scoring" else 0.0,
             "Queued",
             0,
             None,
@@ -697,6 +697,9 @@ def _rewrite_terminal_run_manifest(
     terminal_reason: str,
     terminal_detail: dict[str, Any],
 ) -> None:
+    # Scoring has its own terminal outcome; it must not invalidate a trained model.
+    if record.job_type == "scoring":
+        return
     manifest_path = Path(record.run_dir) / "run.json"
     if not manifest_path.is_file():
         return

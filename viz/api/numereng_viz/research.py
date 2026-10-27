@@ -12,6 +12,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 
+from numereng.features import holdout as holdout_contract
+
 # --------------------------------------------------------------------------- #
 # Read-only artifact contract
 # --------------------------------------------------------------------------- #
@@ -145,6 +147,7 @@ def _source_root(experiment_dir: Path, source: str) -> tuple[Path, list[dict[str
 def _documents(root: Path) -> list[str]:
     paths = [
         "agentic_research/PROGRAM.md",
+        "EXPERIMENT.md",
         "agentic_research/SCOUT.md",
         "agentic_research/state.json",
         "agentic_research/journal.jsonl",
@@ -156,6 +159,10 @@ def _documents(root: Path) -> list[str]:
         if ROUND_MEMO.fullmatch(path.name):
             paths.append(path.relative_to(root).as_posix())
     paths.extend(path.relative_to(root).as_posix() for path in sorted((root / "configs").glob("*.json")))
+    # Display compact experiment-local receipts, without walking package fixtures
+    # or pulling another archived experiment's evidence into the current source.
+    for pattern in ("*.json", "*/*.json", "*/artifacts/scoring/manifest.json"):
+        paths.extend(path.relative_to(root).as_posix() for path in sorted((root / "analysis").glob(pattern)))
     return [
         path for path in paths if (root / path).is_file() and (root / path).resolve().is_relative_to(root.resolve())
     ]
@@ -191,6 +198,18 @@ def read_research(experiment_dir: Path, *, source: str = "current") -> dict[str,
     evaluation = metadata.get("agentic_research_evaluation")
     evaluation = evaluation if isinstance(evaluation, dict) else {}
     budget = metadata.get("agentic_research_budget_rounds")
+    holdout_plan = None
+    try:
+        spec = holdout_contract.spec_from_metadata(metadata.get(holdout_contract.METADATA_KEY))
+        if spec is not None:
+            holdout_plan = {
+                "holdout_n_eras": spec.holdout_n_eras,
+                "era_gap": spec.era_gap,
+                "frozen": spec.is_frozen,
+                "sealed": spec.sealed,
+            }
+    except holdout_contract.HoldoutError:
+        warnings.append("The saved holdout plan is invalid.")
     state = read_object("agentic_research/state.json", ResearchState)
     holdout = read_object("agentic_research/closeout/holdout_result.json", HoldoutResult)
     if holdout and not holdout["sealed"]:
@@ -225,6 +244,7 @@ def read_research(experiment_dir: Path, *, source: str = "current") -> dict[str,
         "payout_target": evaluation.get("payout_target") if isinstance(evaluation.get("payout_target"), str) else None,
         "entries": entries,
         "holdout": holdout,
+        "holdout_plan": holdout_plan,
         "documents": documents,
         "warnings": warnings,
     }

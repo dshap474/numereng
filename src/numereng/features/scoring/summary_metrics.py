@@ -6,7 +6,15 @@ import math
 from numbers import Integral, Real
 from typing import Any
 
+UNITY_RUN_METRIC_NAMES: tuple[str, ...] = tuple(
+    f"{metric}{window}_{stat}"
+    for metric in ("neutral_benchmark_contribution", "ncorr", "nmmc")
+    for window in ("", "_last_200_dates")
+    for stat in ("mean", "std", "sharpe", "max_drawdown", "n_dates")
+)
+
 SHARED_RUN_METRIC_NAMES: tuple[str, ...] = (
+    *UNITY_RUN_METRIC_NAMES,
     "bmc_last_200_eras_mean",
     "bmc_mean",
     "corr_sharpe",
@@ -19,6 +27,13 @@ SHARED_RUN_METRIC_NAMES: tuple[str, ...] = (
 )
 
 _SHARED_RUN_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "ncorr_mean": ("ncorr_mean", "ncorr.mean"),
+    "ncorr_sharpe": ("ncorr_sharpe", "ncorr.sharpe"),
+    "nmmc_mean": ("nmmc_mean", "nmmc.mean"),
+    "neutral_benchmark_contribution_mean": (
+        "neutral_benchmark_contribution_mean",
+        "neutral_benchmark_contribution.mean",
+    ),
     "bmc_last_200_eras_mean": (
         "bmc_last_200_eras_mean",
         "bmc_ender20_last_200_eras.mean",
@@ -32,6 +47,12 @@ _SHARED_RUN_METRIC_ALIASES: dict[str, tuple[str, ...]] = {
     "fnc_mean": ("fnc_mean", "fnc.mean"),
     "max_drawdown": ("max_drawdown", "corr.max_drawdown"),
 }
+
+for _metric in ("neutral_benchmark_contribution", "ncorr", "nmmc"):
+    for _window in ("", "_last_200_dates"):
+        for _stat in ("mean", "std", "sharpe", "max_drawdown", "n_dates"):
+            _key = f"{_metric}{_window}_{_stat}"
+            _SHARED_RUN_METRIC_ALIASES[_key] = (_key, f"{_metric}{_window}.{_stat}")
 
 
 def expand_shared_metric_query_names(metric_names: list[str]) -> list[str]:

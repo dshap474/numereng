@@ -1,6 +1,6 @@
 ---
-name: experiment-ops
-description: "Use for the concrete numereng experiment contract: layout, configs, templates, scoring artifacts, remote pullback, and current CLI/API entrypoints."
+name: numereng::experiment-ops
+description: "Use for the concrete numereng experiment contract: layout, configs, templates, scoring artifacts, and current CLI/API entrypoints."
 user-invocable: true
 argument-hint: "<experiment operation intent> (e.g., create experiment, training config schema, pull scoring artifacts)"
 ---
@@ -32,7 +32,6 @@ Valid command families:
 numereng experiment create|list|details|archive|unarchive|train|promote|report|pack ...
 numereng experiment score-round --id <id> --round <rN> --stage <post_training_core|post_training_full>
 numereng run train ...
-numereng remote experiment pull --target <target_id> --experiment-id <id> --mode <scoring|full>
 numereng ensemble build|list|details ...
 numereng hpo create ...
 numereng store init|index|rebuild|doctor ...
@@ -119,31 +118,16 @@ Schema source of truth:
 
 For completed scored experiments, hand off to `experiment-finalize`; it verifies artifacts, updates the final narrative, and renders the pack table.
 
-## Remote Pullback
+## Full-feature Windows CPU LightGBM
 
-If training ran on a remote target such as the GPU PC, finished-run pullback is a standard closeout step. Pullback is manual; it does not happen automatically.
+For full-feature LGBM CV on the Windows PC, use the guarded repo command in
+`docs/numereng/windows-full-feature-lgbm.md`: `uv run python scripts/lgbm_cpu/train.py --config <experiment-config> --preflight`, then the same command without `--preflight` for an authorized run. Preserve any experiment-specific `--score-era-start` and `--score-era-end` arguments.
 
-Use scoring mode for metrics/reporting artifacts only:
-
-```bash
-numereng remote experiment pull --target <target_id> --experiment-id <id> --mode scoring
-```
-
-Use full mode only when prediction parquets are needed for submit, ensemble, package, or local rescore work:
-
-```bash
-numereng remote experiment pull --target <target_id> --experiment-id <id> --mode full
-```
-
-Remote pullback contract:
-
-- only `FINISHED` remote runs are materialized locally
-- pulled runs become canonical local runs under `.numereng/runs/<run_id>/`
-- the local experiment manifest is reconciled so viz and local reporting see the run history
-- rerunning the same pull is idempotent; already-materialized runs are treated as no-ops
-- active or incomplete remote runs remain remote-only until they finish and a later pull runs
-
-Treat an experiment as fully available for local viz, reporting, packing, and research-memory ingestion only after the needed pullback has succeeded.
+This workflow builds datasets with four threads, trains with twelve, keeps completed
+folds on disk until assembly, and enforces a 22 GiB aggregate committed-memory cap.
+The ordinary unwrapped training command does not supply these safeguards. Read the
+runbook before launching; capacity for a larger recipe or a full-history fit is not
+established by a small fixture or an earlier smaller fold.
 
 ## Run Output Contract
 

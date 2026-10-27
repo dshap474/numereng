@@ -222,3 +222,23 @@ def test_numerai_client_crypto_tournament(monkeypatch: pytest.MonkeyPatch) -> No
 def test_numerai_client_invalid_tournament() -> None:
     with pytest.raises(NumeraiClientError, match="numerai_tournament_not_supported"):
         NumeraiClient(tournament="invalid", show_progress_bars=False)  # ty: ignore[invalid-argument-type]
+
+
+def test_submitted_model_queries_read_payouts_and_finance(monkeypatch: pytest.MonkeyPatch) -> None:
+    class SnapshotAPI(_SuccessfulNumerAPI):
+        tournament_id = 8
+
+        def raw_query(self, query: str, variables: dict[str, Any], authorization: bool = False) -> dict[str, Any]:
+            assert authorization is False
+            assert variables["tournament"] == 8
+            if "v2RoundModelPerformances" in query:
+                assert variables["modelId"] == "model-1"
+                return {"data": {"v2RoundModelPerformances": [{"roundNumber": 12, "payout": "0"}]}}
+            assert "v3UserProfile" in query
+            assert variables["modelName"] == "main"
+            return {"data": {"v3UserProfile": {"stakeValue": None, "stakeValues": []}}}
+
+    monkeypatch.setattr(numerai_client_module, "NumerAPI", SnapshotAPI)
+    client = NumeraiClient(show_progress_bars=False)
+    assert client.round_model_performances_v2(model_id="model-1") == [{"roundNumber": 12, "payout": "0"}]
+    assert client.model_finance(model_name="main") == {"stakeValue": None, "stakeValues": []}

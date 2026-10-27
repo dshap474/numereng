@@ -5,12 +5,13 @@ from __future__ import annotations
 from importlib.util import find_spec
 from pathlib import Path
 
+from numereng.config.datasets import scoring_contract
 from numereng.features.serving.contracts import (
     ServingComponentInspection,
     ServingInspectionResult,
     SubmissionPackageRecord,
 )
-from numereng.features.serving.hosted import hosted_component_blockers
+from numereng.features.serving.hosted import hosted_component_blockers, hosted_neutralization_blockers
 from numereng.features.serving.repo import source_config_path, utc_now_iso
 from numereng.features.serving.runtime import (
     ServingUnsupportedConfigError,
@@ -37,8 +38,7 @@ def inspect_submission_package(
         package_model_blockers.append("serving_tournament_not_supported")
     if not package.data_version.startswith("v"):
         warnings.append("serving_data_version_unrecognized")
-    if package.neutralization is not None and package.neutralization.enabled:
-        package_model_blockers.append("serving_model_upload_neutralization_not_supported")
+    package_model_blockers.extend(hosted_neutralization_blockers(package.neutralization))
 
     for component in package.components:
         local_blockers: list[str] = []
@@ -47,10 +47,8 @@ def inspect_submission_package(
         component_warnings: list[str] = []
         artifact_backed = component.run_id is not None
         artifact_ready = False
-        artifact_checked = False
         loaded_artifact = None
         if artifact_backed:
-            artifact_checked = True
             try:
                 loaded_artifact = load_run_backed_component(workspace_root=workspace_root, component=component)
             except Exception as exc:
@@ -74,7 +72,10 @@ def inspect_submission_package(
                         data_version=package.data_version,
                     )
                 )
-                if package.data_version != loaded_artifact.data_version:
+                if scoring_contract(package.data_version) != scoring_contract(loaded_artifact.data_version):
+                    local_blockers.append("serving_package_component_scoring_contract_mismatch")
+                    model_blockers.append("serving_package_component_scoring_contract_mismatch")
+                elif package.data_version != loaded_artifact.data_version:
                     component_warnings.append("serving_package_component_data_version_mismatch")
 
                 component_reports.append(
@@ -136,15 +137,12 @@ def inspect_submission_package(
         # Hosted capability is a property of the fitted artifact, not of the config, so
         # this config-only branch adds no upload verdict beyond the artifact blocker
         # below; it can never reach `model_upload_compatible` without `artifact_ready`.
-        if plan.data_key.data_version != package.data_version:
+        if scoring_contract(plan.data_key.data_version) != scoring_contract(package.data_version):
+            local_blockers.append("serving_package_component_scoring_contract_mismatch")
+            model_blockers.append("serving_package_component_scoring_contract_mismatch")
+        elif plan.data_key.data_version != package.data_version:
             component_warnings.append("serving_package_component_data_version_mismatch")
-        if artifact_backed:
-            if not artifact_checked:
-                artifact_blockers.append("serving_model_artifact_not_checked")
-                model_blockers.append("serving_model_upload_requires_persisted_model_artifact")
-            if package.data_version != plan.data_key.data_version:
-                component_warnings.append("serving_package_component_data_version_mismatch")
-        else:
+        if not artifact_backed:
             artifact_blockers.append("serving_component_config_backed_only")
             model_blockers.append("serving_model_upload_requires_persisted_model_artifact")
 

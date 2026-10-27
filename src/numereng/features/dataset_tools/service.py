@@ -10,6 +10,7 @@ import pandas as pd
 import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
 
+from numereng.config.datasets import is_unity
 from numereng.features.dataset_tools.contracts import (
     BuildDownsampledFullRequest,
     BuildDownsampledFullResult,
@@ -98,44 +99,6 @@ def _open_writer(path: Path, table: pa.Table) -> pq.ParquetWriter:
         )
     except Exception as exc:
         raise DatasetToolsExecutionError(f"parquet_write_failed:{path}") from exc
-
-
-def _write_full_dataset_streaming(
-    *,
-    train_path: Path,
-    validation_path: Path,
-    full_path: Path,
-) -> int:
-    writer: pq.ParquetWriter | None = None
-    rows_written = 0
-
-    try:
-        for source_path, only_validation_rows in ((train_path, False), (validation_path, True)):
-            for frame in _iter_parquet_batches(source_path):
-                batch = frame
-                if only_validation_rows and "data_type" in batch.columns:
-                    batch = batch[batch["data_type"] == "validation"].copy()
-                batch = batch.drop(columns=["data_type"], errors="ignore")
-                if batch.index.name and batch.index.name not in batch.columns:
-                    batch = batch.reset_index()
-                if batch.empty:
-                    continue
-                table = pa.Table.from_pandas(batch, preserve_index=False)
-                if writer is None:
-                    writer = _open_writer(full_path, table)
-                writer.write_table(table)
-                rows_written += int(len(batch))
-    except Exception as exc:
-        if writer is not None:
-            writer.close()
-        if full_path.exists():
-            full_path.unlink(missing_ok=True)
-        raise DatasetToolsExecutionError(f"parquet_write_failed:{full_path}") from exc
-
-    if writer is None:
-        raise DatasetToolsExecutionError(f"parquet_write_failed:{full_path}")
-    writer.close()
-    return rows_written
 
 
 def _era_sort_key(value: object) -> int:
@@ -340,6 +303,8 @@ def build_downsampled_full(
 ) -> BuildDownsampledFullResult:
     """Build downsampled full datasets using canonical split sources."""
 
+    if is_unity(request.data_version):
+        raise DatasetToolsValidationError("unity_downsampled_dataset_unavailable")
     data_dir = Path(request.data_dir).expanduser().resolve()
     version_dir = (data_dir / request.data_version).resolve()
     version_dir.mkdir(parents=True, exist_ok=True)

@@ -1,4 +1,5 @@
-name: "skill:NumeraiResearch"
+name: "numereng::NumeraiResearch"
 
 interface:
-  display_name: "skill:NumeraiResearch"
+  display_name: "numereng::NumeraiResearch"
+  default_prompt: "Use $numereng::numerai-research to investigate Numerai modeling ideas using academic research and tournament community sources."

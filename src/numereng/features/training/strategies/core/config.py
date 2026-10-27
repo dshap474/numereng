@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from numereng.config.datasets import is_unity, target_horizon_days
 from numereng.features.training.errors import TrainingConfigError
 from numereng.features.training.strategies.core.protocol import TrainingProfile
 
@@ -21,15 +22,24 @@ def as_config_mapping(value: object, *, field: str) -> dict[str, object]:
 
 def infer_target_horizon(data_config: dict[str, object]) -> Literal["20d", "60d"]:
     """Resolve target horizon from explicit config or target name."""
+    target_col = str(data_config.get("target_col", "target"))
+    days = target_horizon_days(target_col)
     explicit_horizon = data_config.get("target_horizon")
     if explicit_horizon is not None:
-        return _coerce_target_horizon(explicit_horizon)
-
-    target_col = str(data_config.get("target_col", "target"))
-    if "60" in target_col:
+        horizon = _coerce_target_horizon(explicit_horizon)
+        if days in {20, 60} and horizon != f"{days}d":
+            raise TrainingConfigError("training_target_horizon_mismatch")
+        return horizon
+    if target_col == "target":
+        return "60d" if is_unity(str(data_config.get("data_version", "v5.3"))) else "20d"
+    if days == 60:
         return "60d"
-    if "20" in target_col or target_col == "target":
+    if days == 20:
         return "20d"
+    if days is not None:
+        raise TrainingConfigError(
+            f"training_engine_target_horizon_unsupported:{days}d:target_horizon_required:choose_20d_or_60d"
+        )
     raise TrainingConfigError("training_engine_target_horizon_ambiguous")
 
 
@@ -60,33 +70,6 @@ def parse_legacy_training_engine_mode(value: object) -> TrainingProfile:
     if mode == "custom":
         raise TrainingConfigError("training_profile_legacy_custom_not_supported")
     raise TrainingConfigError(f"training_engine_unknown:{mode}")
-
-
-def parse_training_engine_mode(value: object) -> TrainingProfile:
-    """Backward-compatible alias for legacy callers."""
-    return parse_legacy_training_engine_mode(value)
-
-
-def coerce_optional_positive_int(value: object, *, field: str) -> int | None:
-    """Coerce optional positive integer config values."""
-    if value is None:
-        return None
-
-    if isinstance(value, bool):
-        raise TrainingConfigError(f"training_engine_invalid_integer:{field}")
-    if isinstance(value, int):
-        parsed = value
-    elif isinstance(value, str):
-        try:
-            parsed = int(value)
-        except ValueError as exc:
-            raise TrainingConfigError(f"training_engine_invalid_integer:{field}") from exc
-    else:
-        raise TrainingConfigError(f"training_engine_invalid_integer:{field}")
-
-    if parsed < 1:
-        raise TrainingConfigError(f"training_engine_invalid_integer:{field}")
-    return parsed
 
 
 def _coerce_target_horizon(value: object) -> Literal["20d", "60d"]:

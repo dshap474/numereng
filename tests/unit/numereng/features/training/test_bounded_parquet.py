@@ -105,7 +105,12 @@ def test_fold_matches_legacy_for_small_batches_and_column_groups(
     columns = [name for name in _columns() if include_id or name != "id"]
     expected = _legacy_fold(paths, columns, eras)
     actual = load_fold_data_lazy(
-        paths, columns=columns, eras=[*eras], era_col="era", id_col="id" if include_id else None
+        paths,
+        columns=columns,
+        eras=[*eras],
+        era_col="era",
+        id_col="id" if include_id else None,
+        keep_validation_nulls=True,
     )
     assert_frame_equal(actual, expected, check_exact=True)
 
@@ -204,3 +209,30 @@ def test_materialized_batch_is_independent_of_the_source_frame() -> None:
     batch.X.iloc[0, 0] = 4
     assert frame["feature_1"].tolist() == [1, 2, 3]
     assert batch.y.tolist() == [0.2, 0.3]
+
+
+# --------------------------------------------------------------------------- #
+# Opt-in disk-backed storage retains values, views, and temporary-file lifetime
+# --------------------------------------------------------------------------- #
+
+
+def test_disk_backed_features_match_memory_and_live_until_last_view(tmp_path: Path) -> None:
+    import gc
+
+    sources = _write_sources(tmp_path, indexed=False)
+    columns = ["id", "era", "target", "feature_0", "feature_1", "feature_float"]
+    specs = [(sources[0], False), (sources[1], True)]
+    expected = reader.read_training_parquet(specs, columns=columns, era_col="era")
+    directory = tmp_path / "mapped"
+    actual = reader.read_training_parquet(specs, columns=columns, era_col="era", feature_storage_dir=directory)
+    assert_frame_equal(actual, expected)
+    paths = list(directory.glob("features-*.dat"))
+    assert paths
+    view = actual["feature_0"].to_numpy(copy=False)
+    del actual
+    gc.collect()
+    np.testing.assert_array_equal(view, expected.feature_0.to_numpy())
+    assert list(directory.glob("features-*.dat"))
+    del view
+    gc.collect()
+    assert not list(directory.glob("features-*.dat"))

@@ -172,6 +172,11 @@ def write_round_markdown(
     extra_lines: list[str] | None = None,
 ) -> None:
     round_label = str(entry.get("round_label"))
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    primary_metric = evaluation.get("primary_metric") if isinstance(evaluation, dict) else None
+    metric_field = (
+        primary_metric.replace(".", "_") if isinstance(primary_metric, str) else ar_types.PRIMARY_METRIC_FIELD
+    )
     lines = [memo.rstrip() if memo and memo.strip() else f"# {round_label} Research State"]
     lines.extend(
         (
@@ -185,7 +190,7 @@ def write_round_markdown(
             f"- config: {_value(entry.get('config'))}",
             f"- run_id: {_value(entry.get('run_id'))}",
             f"- seed: {_value(entry.get('seed'))}",
-            f"- {ar_types.PRIMARY_METRIC_FIELD}: {_value(entry.get('metric'))}",
+            f"- {metric_field}: {_value(entry.get('metric'))}",
             f"- champion: {'yes' if entry.get('is_champion') else 'no'}",
             f"- wall: {_value(entry.get('wall_seconds'))}",
         )

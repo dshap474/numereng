@@ -1,0 +1,3 @@
+interface:
+  display_name: "numereng::ResearchMemoryUpdate"
+  default_prompt: "Use $numereng::research-memory-update to fold a closed-out numereng experiment into research memory."

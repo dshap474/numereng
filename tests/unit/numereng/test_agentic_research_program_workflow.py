@@ -257,7 +257,7 @@ def _install_seams(monkeypatch: pytest.MonkeyPatch, store_root: Path) -> _Seams:
 
     monkeypatch.setattr(research_module, "_safe_report", fake_report)
     monkeypatch.setattr(research_module, "train_experiment", fake_train)
-    monkeypatch.setattr(research_module, "score_experiment_round", fake_score)
+    monkeypatch.setattr(research_module, "score_run_batch", fake_score)
     monkeypatch.setattr(research_module, "_call_research_llm", fake_llm)
     monkeypatch.setattr(research_module, "index_run", lambda **_: None)
     monkeypatch.setattr(research_module, "freeze_experiment_holdout", lambda **_: None)
@@ -664,7 +664,7 @@ def test_unscored_run_is_not_completed_ranked(tmp_path: Path, monkeypatch: pytes
             run_ids=("run-base",),
         )
 
-    monkeypatch.setattr(research_module, "score_experiment_round", score_then_recover)
+    monkeypatch.setattr(research_module, "score_run_batch", score_then_recover)
     result = research_module.run_research(
         store_root=store_root, experiment_id=EXPERIMENT_ID, config=source, budget_rounds=3, max_rounds=1
     )

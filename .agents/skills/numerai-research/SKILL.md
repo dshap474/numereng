@@ -1,5 +1,5 @@
 ---
-name: numerai-research
+name: numereng::numerai-research
 description: Numerai-focused research combining academic papers and tournament community insights
 user-invocable: true
 argument-hint: <research query> (e.g., "tabular ML ensembling for Numerai Classic")

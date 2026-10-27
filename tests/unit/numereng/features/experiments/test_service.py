@@ -245,7 +245,7 @@ def test_train_experiment_wraps_index_errors(monkeypatch: pytest.MonkeyPatch, tm
         )
 
 
-def test_train_experiment_round_post_training_scoring_triggers_round_batch(
+def test_train_experiment_round_post_training_scoring_scores_new_run(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -277,12 +277,12 @@ def test_train_experiment_round_post_training_scoring_triggers_round_batch(
     monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
     scored_rounds: list[tuple[str, str]] = []
 
-    def fake_score_round(*, store_root: str | Path, experiment_id: str, round: str, stage: str) -> object:
-        _ = (store_root, experiment_id)
-        scored_rounds.append((round, stage))
+    def fake_score_round(*, store_root: str | Path, run_ids: tuple[str, ...], stage: str) -> object:
+        _ = store_root
+        scored_rounds.append((run_ids[0], stage))
         return object()
 
-    monkeypatch.setattr(service_module, "score_experiment_round", fake_score_round)
+    monkeypatch.setattr(service_module, "score_run_batch", fake_score_round)
 
     result = service_module.train_experiment(
         store_root=store_root,
@@ -291,7 +291,7 @@ def test_train_experiment_round_post_training_scoring_triggers_round_batch(
     )
 
     assert result.run_id == "run-123"
-    assert scored_rounds == [("r2", "post_training_full")]
+    assert scored_rounds == [("run-123", "post_training_full")]
 
 
 def test_train_experiment_round_post_training_scoring_requires_round_config(
@@ -393,7 +393,7 @@ def test_train_experiment_round_batch_failure_is_recorded_and_training_succeeds(
     monkeypatch.setattr(service_module, "index_run", lambda **kwargs: None)
     monkeypatch.setattr(
         service_module,
-        "score_experiment_round",
+        "score_run_batch",
         lambda **kwargs: (_ for _ in ()).throw(RuntimeError("batch boom")),
     )
 

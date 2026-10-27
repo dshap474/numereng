@@ -1,4 +1,7 @@
-"""Experiment-aware ensemble selection workflow."""
+"""Experiment-aware ensemble selection workflow for legacy scoring.
+
+USAGE: select_ensemble(store_root=".numereng", request=request)
+"""
 
 from __future__ import annotations
 
@@ -13,6 +16,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.features.ensemble import panel
 from numereng.features.ensemble.contracts import (
     EnsembleSelectionRequest,
@@ -33,6 +37,10 @@ from numereng.features.store import resolve_store_root, resolve_workspace_layout
 from numereng.features.training.client import TrainingDataClient, create_training_data_client
 from numereng.features.training.repo import resolve_active_benchmark_predictions_path
 from numereng.platform.parquet import write_parquet
+
+# --------------------------------------------------------------------------- #
+# Selection contracts
+# --------------------------------------------------------------------------- #
 
 _SAFE_ID = re.compile(r"^[\w\-.]+$")
 _ACTIVE_BENCHMARK_ALIAS = "active_benchmark"
@@ -398,13 +406,17 @@ def _load_run_record(*, store_root: Path, run_id: str, experiment_id: str) -> _R
     if not manifest_path.is_file():
         raise EnsembleSelectionExecutionError(f"ensemble_select_run_manifest_missing:{run_id}")
     manifest = _read_json(manifest_path)
+    data = manifest.get("data", {})
+    if isinstance(data, dict) and is_unity(str(data.get("version", ""))):
+        raise EnsembleSelectionValidationError(
+            f"ensemble_select_unity_not_supported:{run_id}:requires_dated_neutral_scoring"
+        )
     predictions_rel = manifest.get("artifacts", {}).get("predictions")
     if not isinstance(predictions_rel, str):
         raise EnsembleSelectionExecutionError(f"ensemble_select_run_predictions_missing:{run_id}")
     predictions_path = (run_dir / predictions_rel).resolve()
     if not predictions_path.is_file():
         raise EnsembleSelectionExecutionError(f"ensemble_select_run_predictions_not_found:{run_id}")
-    data = manifest.get("data", {})
     training = manifest.get("training", {})
     training_data = training.get("data", {}) if isinstance(training, dict) else {}
     metrics_summary = manifest.get("metrics_summary")

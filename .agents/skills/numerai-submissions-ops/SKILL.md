@@ -1,5 +1,5 @@
 ---
-name: numerai-submissions-ops
+name: numereng::numerai-submissions-ops
 description: Manage numereng submitted-model snapshots under .numereng/submissions. Use when Droid needs to inspect or refresh an individual submitted model's identity, upload provenance, live-round parquet, submission metadata, or dashboard visibility. Use numerai-live-calibration-sync instead for local-versus-live calibration analysis or research-memory integration.
 ---
 

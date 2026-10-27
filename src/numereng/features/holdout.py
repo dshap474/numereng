@@ -97,7 +97,8 @@ class EraFilter:
                 prediction_row_keys(frame, era_col=era_col, id_col=self.id_col),
                 index=frame.index,
             )
-            mask &= keys.isin(self.row_keys)
+            # Reuse the frozen lookup instead of rebuilding it for every scored era.
+            mask &= keys.map(self.row_keys.__contains__)
         return frame.loc[mask]
 
 

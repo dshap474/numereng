@@ -40,7 +40,7 @@ Repo-local extension roots:
 
 - `src/numereng/features/models/custom_models/` for custom model wrappers
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md` for literal agentic research intent
-- `.agents/skills/` for agent skills; tracked, with the packaged subset listed in `.agents/skills/SHIPPED.txt`
+- `.agents/skills/` for agent skills; tracked, with the packaged subset listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`
 
 Repo-local runtime state:
 
@@ -62,7 +62,7 @@ Repo-local runtime state:
 - Use [Hyperparameter Optimization](workflows/optimization.md) for Optuna studies.
 - Use [Ensembles](workflows/ensembles.md) when blending scored runs.
 - Use [Serving & Model Uploads](workflows/serving.md) and [Submissions](workflows/submission.md) when you are ready to ship.
-- Use [Remote Operations](workflows/remote-ops.md) or [Cloud Training](workflows/cloud-training.md) when local compute is not enough.
+- Use [Cloud Training](workflows/cloud-training.md) when local compute is not enough.
 - Use [Store Operations](workflows/store-ops.md) and [Dashboard & Monitor](workflows/dashboard.md) to inspect and maintain the workspace.
 
 ## Read Next

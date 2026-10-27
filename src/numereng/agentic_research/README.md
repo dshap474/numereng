@@ -55,6 +55,21 @@ horizon, scoring target, dataset scope, benchmark, embargo, split policy, and ho
 Unsupported values are rejected before training. The configured transport is preflighted for an
 actual no-tool/proposal-only mode; unsupported backends fail closed without silent substitution.
 
+## Research model backend
+
+`src/numereng/config/openrouter/active-model.py` selects `claude-code`, `droid-exec`,
+or `codex-exec`. The current selection is Claude Code, `claude-opus-5-5`, with
+`medium` effort and no model rotation. Claude Code uses the existing `claude` login;
+check it with `claude auth status`.
+
+The Claude transport invokes `claude -p --model claude-opus-5-5 --effort medium`,
+disables every built-in tool, supplies an empty strict MCP configuration, and uses
+safe mode to suppress customizations such as hooks and project instructions. It
+does not persist a Claude session. Decisions use the existing JSON parser and
+validation; closeout receives plain Markdown. CLI capability preflight does not
+prove authentication, so verify a real no-tool call before launching a budgeted run.
+Changing this setting does not replenish an exhausted experiment budget.
+
 ## Comparable evidence
 
 Startup uses already-present dataset and feature metadata; it never downloads data. It enumerates

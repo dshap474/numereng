@@ -186,7 +186,12 @@ def get_experiment_holdout(*, store_root: str | Path = ".numereng", experiment_i
 
 
 def freeze_experiment_holdout(
-    *, store_root: str | Path = ".numereng", experiment_id: str, run_id: str
+    *,
+    store_root: str | Path = ".numereng",
+    experiment_id: str,
+    run_id: str,
+    predictions_path: Path | None = None,
+    era_col: str | None = None,
 ) -> holdout.HoldoutSpec | None:
     """Lazily pin the holdout eras + fingerprint from one trained run's predictions.
 
@@ -203,8 +208,20 @@ def freeze_experiment_holdout(
     if spec is None or spec.is_frozen:
         return spec
 
-    predictions_path = _resolve_run_predictions_path(root=root, run_id=run_id)
-    era_order = holdout.read_prediction_era_order(predictions_path)
+    _ensure_experiment_mutable(manifest)
+    if predictions_path is None:
+        predictions_path = _resolve_run_predictions_path(root=root, run_id=run_id)
+    run_manifest = _load_json_mapping(root / "runs" / run_id / "run.json")
+    data = _as_mapping(run_manifest.get("data"))
+    from numereng.config.datasets import is_unity
+
+    if era_col is None:
+        resolved = _load_json_mapping(root / "runs" / run_id / "resolved.json")
+        config_data = _as_mapping(resolved.get("data"))
+        era_col = _as_str(config_data.get("era_col")) or (
+            "date" if is_unity(str(data.get("data_version") or data.get("version") or "")) else "era"
+        )
+    era_order = holdout.read_prediction_era_order(predictions_path, era_col=era_col)
     frozen = holdout.build_spec(era_order=era_order, holdout_n_eras=spec.holdout_n_eras, era_gap=spec.era_gap)
     _persist_holdout_spec(root=root, manifest_path=manifest_path, manifest=manifest, spec=frozen)
     return frozen
@@ -365,10 +382,9 @@ def train_experiment(
         if requested_stage is None or resolved_round is None:
             raise ExperimentValidationError(f"experiment_round_post_training_scoring_invalid:{config_resolved.name}")
         try:
-            score_experiment_round(
+            score_run_batch(
+                run_ids=(result.run_id,),
                 store_root=root,
-                experiment_id=safe_experiment_id,
-                round=resolved_round,
                 stage=cast(Literal["post_training_core", "post_training_full"], requested_stage),
             )
         except Exception as exc:
@@ -427,12 +443,15 @@ def score_experiment_round(
     if not run_ids:
         raise ExperimentRunNotFoundError(f"experiment_round_has_no_completed_runs:{safe_experiment_id}:{safe_round}")
 
+    # Legacy/manual experiment workflows can reach explicit scoring before first train.
+    freeze_experiment_holdout(store_root=root, experiment_id=safe_experiment_id, run_id=run_ids[0])
     score_run_batch(
         run_ids=run_ids,
         store_root=root,
         stage=stage,
     )
 
+    manifest = _load_manifest(manifest_path)
     manifest["updated_at"] = _utc_now_iso()
     _save_manifest(manifest_path, manifest)
     _index_experiment_manifest(root, manifest)
@@ -449,7 +468,7 @@ def promote_experiment(
     store_root: str | Path = ".numereng",
     experiment_id: str,
     run_id: str | None = None,
-    metric: str = _DEFAULT_PROMOTION_METRIC,
+    metric: str = "auto",
 ) -> ExperimentPromotionResult:
     """Promote one experiment run to champion by explicit run or metric."""
 
@@ -462,6 +481,7 @@ def promote_experiment(
     run_ids = _normalize_run_ids(manifest.get("runs"))
     if not run_ids:
         raise ExperimentRunNotFoundError(f"experiment_has_no_runs:{safe_experiment_id}")
+    metric = _resolve_versioned_metric(root, run_ids, metric)
 
     selected_run_id: str
     selected_value: float | None = None
@@ -497,7 +517,7 @@ def report_experiment(
     *,
     store_root: str | Path = ".numereng",
     experiment_id: str,
-    metric: str = _DEFAULT_PROMOTION_METRIC,
+    metric: str = "auto",
     limit: int = 10,
 ) -> ExperimentReport:
     """Generate one ranked report from experiment run metrics."""
@@ -511,6 +531,8 @@ def report_experiment(
     manifest = _load_manifest(manifest_path)
     run_ids = _normalize_run_ids(manifest.get("runs"))
     champion_run_id = _as_str(manifest.get("champion_run_id"))
+
+    metric = _resolve_versioned_metric(root, run_ids, metric)
 
     rows: list[ExperimentReportRow] = []
     for run_id in run_ids:
@@ -528,11 +550,20 @@ def report_experiment(
             bmc_mean=_extract_metric(metrics, "bmc.mean"),
             bmc_last_200_eras_mean=_extract_metric(metrics, "bmc_last_200_eras.mean"),
             is_champion=(champion_run_id == run_id),
+            ncorr_mean=_extract_metric(metrics, "ncorr.mean"),
+            nmmc_mean=_extract_metric(metrics, "nmmc.mean"),
+            neutral_benchmark_contribution_mean=_extract_metric(metrics, "neutral_benchmark_contribution.mean"),
+            neutral_benchmark_contribution_last_200_dates_mean=_extract_metric(
+                metrics, "neutral_benchmark_contribution_last_200_dates.mean"
+            ),
+            scoring_contract=_run_scoring_identity(root, run_id)[1],
+            evaluation_kind=_run_evaluation_kind(root, run_id),
         )
         rows.append(row)
 
     rows.sort(
         key=lambda item: (
+            item.evaluation_kind == "in_sample",
             item.metric_value is None,
             -(item.metric_value if item.metric_value is not None else float("-inf")),
             item.run_id,
@@ -908,7 +939,9 @@ def _record_round_batch_scoring_failure(
     results_training = _as_mapping(results.get("training"))
     existing_results_scoring = _as_mapping(results_training.get("scoring"))
     if _as_str(existing_results_scoring.get("status")) != "succeeded":
+        saved_metrics = _load_json_mapping(metrics_path)
         results["metrics"] = {
+            **{key: value for key, value in saved_metrics.items() if key == "fnc" or key.startswith("fnc_")},
             "status": "failed",
             "reason": "experiment_round_batch_failed",
             "error": error_message,
@@ -945,9 +978,9 @@ def _failed_round_batch_scoring_payload(
     error_message: str,
 ) -> dict[str, object]:
     payload: dict[str, object] = {
+        **existing_payload,
         "status": "failed",
         "requested_stage": requested_stage,
-        "refreshed_stages": [],
         "reason": "experiment_round_batch_failed",
         "error": error_message,
     }
@@ -1452,9 +1485,53 @@ def _index_experiment_manifest(root: Path, manifest: dict[str, object]) -> None:
         raise ExperimentError("experiment_store_index_failed") from exc
 
 
+def _run_scoring_identity(root: Path, run_id: str) -> tuple[str, str]:
+    from numereng.config.datasets import scoring_contract
+
+    manifest = _load_json_mapping(root / "runs" / run_id / "run.json")
+    data = manifest.get("data")
+    data = data if isinstance(data, dict) else {}
+    version = str(data.get("data_version") or data.get("version") or "v5.3")
+    provenance = _load_json_mapping(root / "runs" / run_id / "score_provenance.json")
+    return version, str(provenance.get("scoring_contract") or scoring_contract(version))
+
+
+def _run_evaluation_kind(root: Path, run_id: str) -> str:
+    """Identify refit diagnostics even when older provenance omitted its label."""
+    run_dir = root / "runs" / run_id
+    manifest = _load_json_mapping(run_dir / "run.json")
+    training = _as_mapping(manifest.get("training"))
+    engine = _as_mapping(training.get("engine"))
+    if (
+        manifest.get("engine") == "full_history_refit"
+        or training.get("engine") == "full_history_refit"
+        or engine.get("profile") == "full_history_refit"
+        or engine.get("mode") == "full_history_refit"
+    ):
+        return "in_sample"
+    provenance = _load_json_mapping(run_dir / "score_provenance.json")
+    fnc = _as_mapping(provenance.get("fnc"))
+    return str(provenance.get("evaluation_kind") or fnc.get("evaluation_kind") or "out_of_sample")
+
+
+def _resolve_versioned_metric(root: Path, run_ids: list[str], metric: str) -> str:
+    """Never rank incompatible score contracts in a shared experiment table."""
+    identities = {_run_scoring_identity(root, run_id) for run_id in run_ids}
+    if len(identities) > 1:
+        raise ExperimentValidationError("experiment_mixed_scoring_contracts")
+    unity = any(contract == "classic-unity-v1" for _, contract in identities)
+    if metric == "auto":
+        return "neutral_benchmark_contribution_last_200_dates.mean" if unity else _DEFAULT_PROMOTION_METRIC
+    if unity and metric.startswith(("bmc", "corr.", "mmc.", "fnc.")):
+        raise ExperimentValidationError("experiment_unity_requires_neutral_metric")
+    return metric
+
+
 def _select_best_run(*, root: Path, run_ids: list[str], metric: str) -> tuple[str, float] | None:
     best: tuple[str, float] | None = None
     for run_id in run_ids:
+        if _run_evaluation_kind(root, run_id) == "in_sample":
+            continue
         value = _extract_metric_for_run(root=root, run_id=run_id, metric=metric)
         if value is None:
             continue
@@ -1574,6 +1651,8 @@ def _render_target_metrics_table(*, root: Path, run_ids: list[str], champion_run
         score_provenance = _load_json_mapping(run_dir / "score_provenance.json")
         normalized = normalize_shared_run_metrics(run_metrics, score_provenance=score_provenance)
         target_name = _target_name_from_run_manifest(run_manifest, run_id=run_id)
+        if _run_evaluation_kind(root, run_id) == "in_sample":
+            target_name += " (in-sample)"
         grouped_metrics[target_name].append(normalized)
 
     for target_name in sorted(grouped_metrics):

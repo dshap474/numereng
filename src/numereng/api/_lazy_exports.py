@@ -26,6 +26,8 @@ ROOT_CONTRACT_EXPORT_EXCLUDES = (
 
 # === Lazy export map - stable attribute name -> (module, attribute) ===
 LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "score_benchmark": ("numereng.api._run.benchmark", "score_benchmark"),
+    "BenchmarkScoreRequest": ("numereng.api._run.benchmark", "BenchmarkScoreRequest"),
     "baseline_build": ("numereng.api._baseline", "baseline_build"),
     "dataset_tools_build_downsampled_full": (
         "numereng.api._dataset_tools",
@@ -75,19 +77,6 @@ LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "serve_package_sync_diagnostics": ("numereng.api._serving", "serve_package_sync_diagnostics"),
     "serve_pickle_build": ("numereng.api._serving", "serve_pickle_build"),
     "serve_pickle_upload": ("numereng.api._serving", "serve_pickle_upload"),
-    "remote_bootstrap_viz": ("numereng.api._remote", "remote_bootstrap_viz"),
-    "remote_config_push": ("numereng.api._remote", "remote_config_push"),
-    "remote_doctor": ("numereng.api._remote", "remote_doctor"),
-    "remote_experiment_fetch": ("numereng.api._remote", "remote_experiment_fetch"),
-    "remote_experiment_launch": ("numereng.api._remote", "remote_experiment_launch"),
-    "remote_experiment_maintain": ("numereng.api._remote", "remote_experiment_maintain"),
-    "remote_experiment_pull": ("numereng.api._remote", "remote_experiment_pull"),
-    "remote_experiment_status": ("numereng.api._remote", "remote_experiment_status"),
-    "remote_experiment_stop": ("numereng.api._remote", "remote_experiment_stop"),
-    "remote_experiment_sync": ("numereng.api._remote", "remote_experiment_sync"),
-    "remote_list_targets": ("numereng.api._remote", "remote_list_targets"),
-    "remote_repo_sync": ("numereng.api._remote", "remote_repo_sync"),
-    "remote_train_launch": ("numereng.api._remote", "remote_train_launch"),
     "cancel_run": ("numereng.api._run", "cancel_run"),
     "get_run_lifecycle": ("numereng.api._run", "get_run_lifecycle"),
     "run_training": ("numereng.api._run", "run_training"),

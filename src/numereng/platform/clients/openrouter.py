@@ -1,4 +1,7 @@
-"""Loader for the repository-local active-model settings (`config/openrouter/active-model.py`)."""
+"""Load repository-local headless research model settings.
+
+USAGE: config = load_openrouter_config()
+"""
 
 from __future__ import annotations
 
@@ -9,10 +12,14 @@ from typing import Literal, cast
 
 from numereng.platform.errors import OpenRouterClientError
 
+# --------------------------------------------------------------------------- #
+# Supported transports and configuration
+# --------------------------------------------------------------------------- #
+
 _ACTIVE_MODEL_PATH = Path(__file__).resolve().parents[2] / "config" / "openrouter" / "active-model.py"
-# The two headless CLI backends the research loop dispatches to. There is no HTTP transport.
-OpenRouterModelSource = Literal["codex-exec", "droid-exec"]
-MODEL_SOURCES = ("codex-exec", "droid-exec")
+# Headless CLI backends; there is no HTTP transport.
+OpenRouterModelSource = Literal["codex-exec", "droid-exec", "claude-code"]
+MODEL_SOURCES = ("codex-exec", "droid-exec", "claude-code")
 ModelReasoningEffort = Literal["low", "medium", "high", "xhigh"]
 
 
@@ -40,6 +47,11 @@ class OpenRouterConfig:
             active_model_reasoning_effort=effort,
             active_model_rotation=self.active_model_rotation,
         )
+
+
+# --------------------------------------------------------------------------- #
+# Configuration loading
+# --------------------------------------------------------------------------- #
 
 
 def load_openrouter_config() -> OpenRouterConfig:

@@ -116,7 +116,7 @@ def test_baseline_changed_during_training_is_rejected_before_score(tmp_path, mon
 
     monkeypatch.setattr(loop, "train_experiment", train)
     monkeypatch.setattr(loop, "freeze_experiment_holdout", lambda **_: None)
-    monkeypatch.setattr(loop, "score_experiment_round", lambda **_: pytest.fail("changed input reached scoring"))
+    monkeypatch.setattr(loop, "score_run_batch", lambda **_: pytest.fail("changed input reached scoring"))
     with pytest.raises(ar_types.AgenticResearchValidationError, match="model_baseline_identity_mismatch"):
         loop._train_and_score(store, experiment, {}, "r002", source, seed_key="42")
 

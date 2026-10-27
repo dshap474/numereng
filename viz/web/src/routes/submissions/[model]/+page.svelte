@@ -9,6 +9,7 @@
 	or calls Numerai.
 -->
 <script lang="ts">
+	import { invalidateAll } from '$app/navigation';
 	import type { SubmissionDetail } from '$lib/api/client';
 	import SubmissionDetailPanel from '$lib/components/submissions/SubmissionDetailPanel.svelte';
 	import { formatStatusLabel } from '$lib/components/submissions/format';
@@ -24,6 +25,7 @@
 		data: {
 			modelName: string;
 			detail: SubmissionDetail | null;
+			error?: string | null;
 		};
 	} = $props();
 
@@ -76,7 +78,9 @@
 		{/if}
 	</header>
 
-	{#if !detail}
+	{#if data.error}
+		<p role="alert" class="px-8 py-5 text-sm text-red-300">{data.error} <button class="underline underline-offset-2" onclick={() => invalidateAll()}>Retry</button></p>
+	{:else if !detail}
 		<div class="px-8 pb-8">
 			<AccentCard paddingClass="px-5 py-5" roundedClass="rounded-lg">
 				<div class="flex flex-col gap-2">
@@ -92,7 +96,7 @@
 		</div>
 	{:else}
 		<div class="flex flex-1 flex-col border-t-[1.5px] border-white/12">
-			<SubmissionDetailPanel item={detail} {detail} loading={false} />
+			<SubmissionDetailPanel item={detail} {detail} loading={false} showHeader={false} />
 		</div>
 	{/if}
 </div>

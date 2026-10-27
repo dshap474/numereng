@@ -8,12 +8,16 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
+from numereng.config.datasets import is_unity
+from numereng.features.scoring.dated import DatedReader, iter_dates
 from numereng.features.serving.contracts import SubmissionPackageRecord
 from numereng.features.serving.repo import run_model_manifest_path
 from numereng.features.serving.runtime import ServingUnsupportedConfigError
 from numereng.features.serving.service import build_submission_pickle
+from numereng.features.store import resolve_workspace_layout
 from numereng.features.training.errors import TrainingDataError
 from numereng.features.training.repo import (
     resolve_data_version_root,
@@ -63,23 +67,64 @@ def materialize_pickle_validation_predictions(
         client=client,
     )
     predictor = pd.read_pickle(built.pickle_path)
+    components = getattr(predictor, "_components", ())
+    if not is_unity(package.data_version) and any(item.get("benchmark_model_col") for item in components):
+        raise ServingUnsupportedConfigError("serving_package_pickle_classic_benchmark_unsupported")
     feature_cols = _pickle_feature_columns(
         predictor=predictor,
         workspace_root=workspace_root,
         package=package,
     )
-    requested_columns = ["id", "era", "data_type", *scoring_target_cols, *feature_cols]
+    unity = is_unity(package.data_version)
+    id_col, era_col = ("numerai_ticker", "date") if unity else ("id", "era")
+    requested_columns = [id_col, era_col, "data_type", *scoring_target_cols, *feature_cols]
+    benchmark_reader = None
+    if unity:
+        components = getattr(predictor, "_components", ())
+        benchmark_cols = sorted(
+            {str(item["benchmark_model_col"]) for item in components if item.get("benchmark_model_col")}
+        )
+        if benchmark_cols:
+            benchmark_path = ensure_validation_dataset_path(
+                client=client,
+                data_root=resolve_workspace_layout(workspace_root).store_root / "datasets",
+                data_version=package.data_version,
+                dataset="validation_benchmark_models",
+            )
+            benchmark_reader = DatedReader((benchmark_path,), benchmark_cols)
+        available = import_module("pyarrow.parquet").read_schema(validation_path).names
+        if "data_type" not in available:
+            requested_columns.remove("data_type")
+        chunks = (frame for _, frame in iter_dates((validation_path,), requested_columns))
+    else:
+        chunks = _iter_validation_row_groups(validation_path=validation_path, columns=requested_columns)
 
     outputs: list[pd.DataFrame] = []
-    for chunk in _iter_validation_row_groups(validation_path=validation_path, columns=requested_columns):
+    for chunk in chunks:
         live = _filter_validation_rows(chunk)
         if live.empty:
             continue
-        submission = predictor(live[["id", "era", *feature_cols]].copy(), None)
+        inputs = live[[id_col, era_col, *feature_cols]].copy()
+        benchmark = benchmark_reader.get(str(live[era_col].iloc[0])) if benchmark_reader else None
+        if unity:
+            inputs = inputs.set_index(id_col, drop=False)
+        submission = predictor(inputs, benchmark)
         if "prediction" not in submission.columns:
             raise TrainingDataError("serving_package_pickle_predictions_invalid")
-        batch = live[["id", "era"]].copy()
-        batch["prediction"] = submission["prediction"].to_numpy(dtype=float)
+        if unity:
+            expected = pd.Index(inputs[id_col])
+            if (
+                submission.index.has_duplicates
+                or len(submission) != len(expected)
+                or not expected.isin(submission.index).all()
+            ):
+                raise TrainingDataError("serving_package_pickle_prediction_identity_mismatch")
+            submission = submission.loc[expected]
+        values = submission["prediction"].to_numpy(dtype=float)
+        if len(values) != len(live) or not np.isfinite(values).all():
+            raise TrainingDataError("serving_package_pickle_predictions_invalid")
+        batch = live[[id_col, era_col]].copy()
+        batch["prediction"] = values
         for target_col in scoring_target_cols:
             if target_col in live.columns:
                 batch[target_col] = live[target_col].to_numpy()
@@ -96,13 +141,23 @@ def _pickle_feature_columns(
     workspace_root: str | Path,
     package: SubmissionPackageRecord,
 ) -> list[str]:
+    neutralizer_cols = (
+        set(package.neutralization.neutralizer_cols or ())
+        if package.neutralization and package.neutralization.enabled
+        else set()
+    )
     components = getattr(predictor, "_components", None)
-    if isinstance(components, list) and components:
+    if isinstance(components, (list, tuple)) and components:
         feature_cols = sorted(
-            {str(col) for item in components if isinstance(item, dict) for col in item.get("feature_cols", ())}
+            {
+                str(col)
+                for item in components
+                if isinstance(item, dict)
+                for col in item.get("feature_cols", ())
+                if col != item.get("baseline_col")
+            }
         )
-        if feature_cols:
-            return feature_cols
+        return sorted(set(feature_cols) | neutralizer_cols)
 
     feature_cols: set[str] = set()
     for component in package.components:
@@ -117,7 +172,7 @@ def _pickle_feature_columns(
 
     if not feature_cols:
         raise ServingUnsupportedConfigError("serving_package_pickle_feature_columns_unavailable")
-    return sorted(feature_cols)
+    return sorted(feature_cols | neutralizer_cols)
 
 
 def _iter_validation_row_groups(*, validation_path: Path, columns: list[str]) -> Iterator[pd.DataFrame]:

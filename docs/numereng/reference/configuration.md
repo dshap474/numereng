@@ -60,7 +60,7 @@ Minimal example:
 
 Important fields:
 
-- `data_version` default `v5.2`
+- `data_version` default `v5.3`
 - `dataset_variant` required: `non_downsampled|downsampled`
 - `feature_set` default `small`
 - `target_col` default `target`
@@ -87,14 +87,22 @@ Benchmark source clarification:
   benchmark scoring artifact
 - see [Baselines & Active Benchmark](../workflows/baselines.md)
 
+Unity (`v6`) overrides:
+
+- Identity columns are `date` and `numerai_ticker`; generic `target` resolves to `target_jupiter_60`.
+- The default benchmark is `lgbm_jupiter_60` in `<data_version>/validation_benchmark_models.parquet`. The Classic `active` benchmark source is rejected, including incomplete override blocks that default to it.
+- Only `non_downsampled` is supported. Dataset-tools rejects Unity downsampling before creating directories or downloading inputs.
+- Legacy all-twos missing-value conversion is unsupported.
+
 Dataset path behavior:
 
 - `non_downsampled` defaults resolve under `.numereng/datasets/<data_version>/`
 - `non_downsampled` canonical storage is split-source only: `train.parquet` and `validation.parquet`
 - `downsampled` uses stored derived artifacts: `downsampled_full.parquet` and `downsampled_full_benchmark_models.parquet`
-- dataset row paths are package-managed from `data_version`, `dataset_variant`, training profile, and `dataset_scope`
+- Dataset row paths and scope are package-managed from `data_version`, `dataset_variant`, and training profile. `data.dataset_scope` remains accepted for config compatibility; the profile determines the effective scope.
 - `full_data_path` is removed from the public config contract
 - `dataset-tools build-downsampled-full` materializes only the downsampled derived artifacts
+- Validation sources retain `data_type=validation` rows plus `data_type=test` rows with a non-null selected training target. This includes mature short-horizon Unity labels without adding immature Jupiter60 dates; metadata, era enumeration and feature reads use the same population.
 
 ## `model`
 
@@ -132,9 +140,11 @@ Current behavior:
 
 - `purged_walk_forward` uses a fixed 156-era walk-forward window
 - embargo defaults come from the target horizon: `20d -> 8`, `60d -> 16`
+- Numeric target suffixes `_20` and `_60` determine the inferred horizon. An explicit contradictory horizon is rejected for Classic and Unity.
+- Other numeric suffixes (including Unity `_4`) require an explicit supported `target_horizon` (`20d` or `60d`); the engine does not implement a separate 4-day embargo schedule. `20d` provides a conservative supported choice for 4-day targets.
 - if `target_horizon` is omitted and `target_col` is ambiguous, training fails
 - `simple` requires split train/validation sources
-- `full_history_refit` is final-fit only and emits no validation metrics
+- `full_history_refit` is final-fit only; any scores are explicitly in-sample diagnostics, excluded from automatic champion selection
 
 ### `training.post_training_scoring`
 
@@ -148,11 +158,11 @@ Allowed values:
 
 Behavior:
 
-- `none` leaves post-training scoring deferred
-- `core` auto-materializes `post_training_core` after training
-- `full` auto-materializes inclusive `post_training_full` after training
+- Classic runs always collect FNC after training. `none` defers other post-training scoring; Unity keeps all post-training scoring deferred.
+- `core` materializes core scores, then independently attempts FNC for Classic. FNC failures never discard core metrics.
+- `full` materializes core and FNC in independent passes for Classic. Unity retains its inclusive full stage.
 - `round_core` and `round_full` are experiment-only policies that defer single-run
-  scoring and instead trigger one round batch pass after the run is linked into
+  core scoring (Classic still collects FNC) and trigger one round batch pass after the run is linked into
   the experiment manifest
 - CLI or API overrides take precedence over the config value
 
@@ -168,7 +178,9 @@ Important fields:
 
 ### `training.cache`
 
-Important fields:
+These fields remain accepted and recorded for config compatibility. They do not currently enable or disable training caches.
+
+Accepted fields:
 
 - `mode` must be `deterministic`
 - `cache_fold_specs`
@@ -266,7 +278,7 @@ Minimal example:
 - `model.x_groups` and `model.data_needed` are feature-only by default
 - `model.x_groups` rejects `era`, `id`, and benchmark aliases
 - training always uses the materialized loader and the materialized scorer
-- `training.post_training_scoring` defaults to `none`; `run train` only auto-scores when the resolved policy is `core` or `full`
+- `training.post_training_scoring` defaults to `none`; Classic still auto-collects FNC after training, while other metrics follow the resolved scoring policy.
 - `round_core` and `round_full` require `experiment train` with an `rN_*` config stem
 - canonical FNC neutralizes to `fncv3_features` and then correlates against the scoring target being evaluated
 - benchmark and meta-model joins require strict era alignment

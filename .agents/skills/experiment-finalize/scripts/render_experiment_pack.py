@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Render a finalized numereng experiment pack from run or ensemble artifacts."""
+"""Render a finalized numereng experiment pack from run or ensemble artifacts.
+
+USAGE: uv run python render_experiment_pack.py --experiment-id <id> --dry-run
+"""
 
 from __future__ import annotations
 
@@ -16,6 +19,13 @@ from typing import Any
 PACK_FILENAME = "EXPERIMENT.pack.md"
 BASE_PROMPT_PATH = Path(__file__).resolve().parents[1] / "references" / "base-prompt.md"
 FALLBACK_METRIC_COLUMNS: tuple[str, ...] = (
+    "neutral_benchmark_contribution_last_200_dates_mean",
+    "neutral_benchmark_contribution_mean",
+    "neutral_benchmark_contribution_sharpe",
+    "neutral_benchmark_contribution_max_drawdown",
+    "ncorr_mean",
+    "ncorr_sharpe",
+    "neutral_benchmark_contribution_n_dates",
     "bmc_last_200_eras_mean",
     "bmc_mean",
     "bmc_std",
@@ -115,10 +125,7 @@ def main() -> int:
     output_path = experiment_dir / PACK_FILENAME
     if args.dry_run:
         print(rendered)
-        print(
-            f"\n<!-- dry_run: output_path={output_path} rows={len(rows)} "
-            f"metric_columns={len(columns)} -->"
-        )
+        print(f"\n<!-- dry_run: output_path={output_path} rows={len(rows)} metric_columns={len(columns)} -->")
         return 0
 
     output_path.write_text(rendered, encoding="utf-8")
@@ -427,14 +434,34 @@ def resolve_ensemble_feature_set(*, store_root: Path, run_ids: list[str]) -> str
 
 
 def load_runops_metric_columns(workspace: Path) -> tuple[str, ...]:
+    """Read static string arrays and named spreads; reject executable expressions."""
     canonical_path = workspace / "viz" / "web" / "src" / "lib" / "metrics" / "canonical.ts"
     if not canonical_path.is_file():
         return FALLBACK_METRIC_COLUMNS
     text = canonical_path.read_text(encoding="utf-8")
-    match = re.search(r"RUNOPS_ALL_SCORING_METRICS\s*=\s*\[(.*?)\]\s+as const", text, flags=re.S)
-    if match is None:
+    arrays = dict(re.findall(r"export const (\w+)\s*=\s*\[([^\]]*)\]\s+as const", text, flags=re.S))
+    if "RUNOPS_ALL_SCORING_METRICS" not in arrays:
         return FALLBACK_METRIC_COLUMNS
-    columns = tuple(re.findall(r"'([^']+)'", match.group(1)))
+
+    def expand(name: str, parents: tuple[str, ...] = ()) -> list[str]:
+        if name in parents or name not in arrays:
+            raise PackError(f"runops_metric_catalog_invalid_reference:{name}")
+        columns: list[str] = []
+        for raw in arrays[name].split(","):
+            item = raw.strip()
+            if not item:
+                continue
+            literal = re.fullmatch(r"'([^']+)'", item)
+            spread = re.fullmatch(r"\.\.\.(\w+)", item)
+            if literal:
+                columns.append(literal.group(1))
+            elif spread:
+                columns.extend(expand(spread.group(1), (*parents, name)))
+            else:
+                raise PackError(f"runops_metric_catalog_unsupported_item:{item}")
+        return columns
+
+    columns = tuple(dict.fromkeys(expand("RUNOPS_ALL_SCORING_METRICS")))
     return columns or FALLBACK_METRIC_COLUMNS
 
 

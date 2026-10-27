@@ -1,6 +1,6 @@
-name: "skill::ExperimentFinalize"
+name: "numereng::ExperimentFinalize"
 
 interface:
-  display_name: "skill::ExperimentFinalize"
+  display_name: "numereng::ExperimentFinalize"
   short_description: "Finalize scored numereng experiment reports."
-  default_prompt: "Use $experiment-finalize to verify a completed numereng experiment, finalize EXPERIMENT.md, and render EXPERIMENT.pack.md with a Run Ops-style run table."
+  default_prompt: "Use $numereng::experiment-finalize to verify a completed numereng experiment, finalize EXPERIMENT.md, and render EXPERIMENT.pack.md with a Run Ops-style run table."

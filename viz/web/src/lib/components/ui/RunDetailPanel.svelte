@@ -15,7 +15,6 @@
 	} from '$lib/api/client';
 	import { ensureClientPerfObservers, mark, measure } from '$lib/perf';
 	import { isLocalSource, type SourceContext } from '$lib/source';
-	import { fmt } from '$lib/utils';
 
 	let {
 		runId,
@@ -143,6 +142,24 @@
 		return source?.source_label ?? source?.source_id ?? source?.source_kind ?? 'Remote source';
 	});
 
+	let classicFncStatus = $derived.by(() => {
+		const version = String(manifest?.data?.version ?? '');
+		if (!version || version.startsWith('v6') || version.includes('unity')) return null;
+		const training = manifest?.training as { engine?: string | { profile?: string }; scoring?: { status?: string; fnc?: { status?: string; reason?: string } } } | undefined;
+		const engine = typeof training?.engine === 'string' ? training.engine : training?.engine?.profile;
+		const inSample = engine === 'full_history_refit' || engine === 'full_history';
+		const fnc = training?.scoring?.fnc;
+		if (fnc?.status === 'unavailable') return 'FNC unavailable · Too few eligible rows or constant predictions';
+		if (fnc?.status === 'failed') return 'FNC unavailable · Scoring failed';
+		const value = metricsState.value?.fnc_mean ?? scoringDashboard?.feature_summary?.fnc_native_mean;
+		if (typeof value === 'number' && Number.isFinite(value)) {
+			return `FNC native target: ${value.toFixed(4)}${inSample ? ' · In-sample diagnostic' : ''}`;
+		}
+		if (training?.scoring?.status === 'failed') return 'FNC unavailable · Scoring failed';
+		if (headerStatus === 'RUNNING' || headerStatus === 'PENDING') return 'FNC pending · Calculated after training';
+		return 'FNC unavailable · No saved score';
+	});
+
 	let resourceStats = $derived.by(() => {
 		if (resources.length === 0) return null;
 		const cpu = resources.map((sample) => sample.cpu).filter((value): value is number => typeof value === 'number');
@@ -166,6 +183,9 @@
 	});
 
 	const performanceMetricOrder = [
+		'neutral_benchmark_contribution',
+		'ncorr',
+		'nmmc',
 		'corr_native',
 		'corr_ender20',
 		'bmc',
@@ -183,12 +203,20 @@
 	});
 	let scalarScorecardCards = $derived.by(() => {
 		const summary = scoringDashboard?.summary;
-		if (!summary) return [];
+		if (!scoringDashboard) return [];
 		const cards: Array<{
 			key: string;
 			label: string;
 			chips: Array<{ label: string; value: unknown }>;
 		}> = [];
+		for (const key of ['fnc_native', 'fnc_ender20']) {
+			const chips = metricSummaryChips(key);
+			if (chips.length && !availableMetricKeys().includes(key) && !shouldHideMetric(key)) {
+				cards.push({ key, label: metricDisplayLabel(key), chips });
+			}
+		}
+		const nbmc200 = metricSummaryChips('neutral_benchmark_contribution_last_200_dates');
+		if (nbmc200.length) cards.push({ key: 'nbmc200', label: 'Local NBMC200 · latest 200 eligible dates', chips: nbmc200 });
 		const bmcLast200Chips = metricSummaryChips('bmc_last_200_eras');
 		if (bmcLast200Chips.length > 0) {
 			cards.push({
@@ -197,7 +225,7 @@
 				chips: bmcLast200Chips
 			});
 		}
-		if (typeof summary.avg_corr_with_benchmark === 'number') {
+		if (typeof summary?.avg_corr_with_benchmark === 'number') {
 			cards.push({
 				key: 'avg_corr_with_benchmark',
 				label: 'Avg Corr with Benchmark',
@@ -208,9 +236,11 @@
 	});
 
 	const foldMetricCharts: Array<{
-		key: 'corr_native' | 'corr_ender20' | 'bmc';
+		key: 'neutral_benchmark_contribution' | 'ncorr' | 'corr_native' | 'corr_ender20' | 'bmc';
 		label: string;
 	}> = [
+		{ key: 'neutral_benchmark_contribution', label: 'Local NBMC Fold Mean' },
+		{ key: 'ncorr', label: 'NCORR Fold Mean' },
 		{ key: 'corr_native', label: 'CORR Native Fold Mean' },
 		{ key: 'corr_ender20', label: 'CORR Ender20 Fold Mean' },
 		{ key: 'bmc', label: 'BMC Fold Mean' }
@@ -224,7 +254,7 @@
 		const meta = scoringDashboard?.meta;
 		if (!meta) return false;
 		if (metricKey.startsWith('fnc_')) {
-			if (meta.omissions?.post_training_features === 'feature_neutral_metrics_disabled') {
+			if (meta.omissions?.post_training_features === 'feature_neutral_metrics_disabled' && !scoringDashboard?.feature_summary) {
 				return true;
 			}
 		}
@@ -240,13 +270,14 @@
 	let metricSeries = $derived.by(() => {
 		const grouped = new Map<string, Array<Record<string, string | number>>>();
 		for (const row of scoringDashboard?.series ?? []) {
+			if (typeof row.value !== 'number' || !Number.isFinite(row.value)) continue;
 			const key = `${row.metric_key}:${row.series_type}`;
 			let values = grouped.get(key);
 			if (!values) {
 				values = [];
 				grouped.set(key, values);
 			}
-			values.push({ era: row.era ?? values.length + 1, value: typeof row.value === 'number' ? row.value : 0 });
+			values.push({ era: row.era ?? values.length + 1, value: row.value });
 		}
 		return grouped;
 	});
@@ -255,14 +286,9 @@
 		return metricSeries.get(`${metricKey}:${seriesType}`) ?? [];
 	}
 
-	function foldMetricRows(metricKey: 'corr_native' | 'corr_ender20' | 'bmc'): Array<Record<string, string | number>> {
+	function foldMetricRows(metricKey: 'neutral_benchmark_contribution' | 'ncorr' | 'corr_native' | 'corr_ender20' | 'bmc'): Array<Record<string, string | number>> {
 		const rows = scoringDashboard?.fold_snapshots ?? [];
-		const valueKey =
-			metricKey === 'corr_native'
-				? 'corr_native_fold_mean'
-				: metricKey === 'corr_ender20'
-					? 'corr_ender20_fold_mean'
-					: 'bmc_fold_mean';
+		const valueKey = `${metricKey}_fold_mean`;
 		return rows
 			.filter((row) => typeof row[valueKey] === 'number')
 			.map((row) => ({
@@ -273,6 +299,9 @@
 
 	function metricDisplayLabel(metricKey: string): string {
 		const labels: Record<string, string> = {
+			ncorr: 'NCORR Jupiter60',
+			nmmc: 'NMMC',
+			neutral_benchmark_contribution: 'Local NBMC · Jupiter60',
 			corr_native: 'CORR Native',
 			corr_ender20: 'CORR Ender20',
 			bmc: 'BMC',
@@ -305,7 +334,7 @@
 		const row = metricSummaryRow(metricKey);
 		if (!row) return [];
 		const chips: Array<{ label: string; value: unknown }> = [];
-		for (const suffix of ['mean', 'std', 'sharpe', 'max_drawdown']) {
+		for (const suffix of ['mean', 'std', 'sharpe', 'max_drawdown', 'n_dates']) {
 			const key = `${metricKey}_${suffix}`;
 			if (key in row) {
 				chips.push({ label: suffix.replace('_', ' '), value: row[key] });
@@ -315,6 +344,13 @@
 			chips.push({ label: 'avg corr vs bench', value: row.avg_corr_with_benchmark });
 		}
 		return chips;
+	}
+
+	function formatScoreChip(chip: { label: string; value: unknown }, metricKey: string): string {
+		if (typeof chip.value !== 'number' || !Number.isFinite(chip.value)) return '—';
+		if (chip.label === 'n dates') return chip.value.toFixed(0);
+		const contribution = metricKey === 'nbmc200' || metricKey.startsWith('neutral_benchmark_contribution');
+		return chip.value.toFixed(contribution && (chip.label === 'mean' || chip.label === 'std') ? 6 : 4);
 	}
 
 	function statusClass(status?: string | null): string {
@@ -695,6 +731,9 @@
 
 	{#if mainTab === 'performance'}
 		<div class="space-y-5 transition-opacity duration-150 {performanceTransitioning ? 'opacity-90' : 'opacity-100'}">
+			{#if classicFncStatus && !showPerformancePlaceholder}
+				<p class="text-xs text-muted-foreground">{classicFncStatus}</p>
+			{/if}
 			{#if showPerformancePlaceholder}
 				<div class="bg-card border border-border rounded-lg p-6 text-center text-muted-foreground text-sm" aria-busy="true">
 					Loading performance charts...
@@ -738,7 +777,7 @@
 									<div class="flex flex-wrap gap-1.5">
 										{#each card.chips as chip (`${card.key}-${chip.label}`)}
 											<span class="rounded-full border border-border px-2 py-1 text-[11px] text-muted-foreground">
-												{chip.label}: {fmt(chip.value as number | null)}
+												{chip.label}: {formatScoreChip(chip, card.key)}
 											</span>
 										{/each}
 									</div>
@@ -753,13 +792,13 @@
 								<div class="flex items-start justify-between gap-3">
 									<div>
 										<h3 class="text-sm font-medium">{metricDisplayLabel(metricKey)}</h3>
-										<p class="text-[11px] text-muted-foreground">{metricRows(metricKey, 'per_era').length} eras</p>
+										<p class="text-[11px] text-muted-foreground">{metricRows(metricKey, 'per_era').length} {['neutral_benchmark_contribution', 'ncorr', 'nmmc'].includes(metricKey) ? 'dates' : 'eras'}</p>
 									</div>
 									{#if metricSummaryChips(metricKey).length > 0}
 										<div class="flex flex-wrap justify-end gap-1.5">
 											{#each metricSummaryChips(metricKey) as chip (`${metricKey}-${chip.label}`)}
 												<span class="rounded-full border border-border px-2 py-1 text-[11px] text-muted-foreground">
-													{chip.label}: {fmt(chip.value as number | null)}
+													{chip.label}: {formatScoreChip(chip, metricKey)}
 												</span>
 											{/each}
 										</div>
@@ -779,7 +818,7 @@
 											<CumulativeChart data={metricRows(metricKey, 'cumulative')} height="220px" />
 										</div>
 										<div class="rounded-md border border-border/60 p-2">
-											<p class="mb-2 text-[11px] uppercase tracking-wider text-muted-foreground">Per Era</p>
+											<p class="mb-2 text-[11px] uppercase tracking-wider text-muted-foreground">{['neutral_benchmark_contribution', 'ncorr', 'nmmc'].includes(metricKey) ? 'Per date' : 'Per era'}</p>
 											<PerEraChart data={metricRows(metricKey, 'per_era')} height="220px" />
 										</div>
 									{/await}

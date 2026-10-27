@@ -15,6 +15,7 @@ from pathlib import Path
 from numereng.agentic_research.engine import aggregate, boundary, memory
 from numereng.agentic_research.engine import types as ar_types
 from numereng.agentic_research.engine.boundary import ALLOWED_CHANGE_PATHS
+from numereng.config.datasets import is_unity
 from numereng.config.training import load_training_config_json
 from numereng.features.experiments import (
     ExperimentError,
@@ -34,7 +35,10 @@ def safe_report(*, root: Path, experiment_id: str) -> ExperimentReport | None:
         report = report_experiment(
             store_root=root, experiment_id=experiment_id, metric=primary_metric(experiment), limit=ar_types.REPORT_LIMIT
         )
-        if primary_metric(experiment) == ar_types.PRIMARY_METRIC:
+        evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+        if primary_metric(experiment) == ar_types.PRIMARY_METRIC or (
+            isinstance(evaluation, dict) and is_unity(str(evaluation.get("data_version", "")))
+        ):
             return report
         rows = []
         for row in report.rows:
@@ -117,6 +121,32 @@ def build_context(
         "scout_digest_updated_at": _scout_digest_updated_at(experiment),
         "last_error": ar_types.optional_str(state.get("last_error")),
     }
+    if isinstance(evaluation, dict) and is_unity(str(evaluation.get("data_version", ""))):
+        assembled["objective"] = {
+            "primary_metric": primary_metric(experiment),
+            "tie_break": "neutral_benchmark_contribution.mean"
+            if primary_metric(experiment) == "neutral_benchmark_contribution_last_200_dates.mean"
+            else None,
+            "sanity_checks": [
+                "ncorr_mean",
+                "ncorr_sharpe",
+                "neutral_benchmark_contribution_sharpe",
+                "neutral_benchmark_contribution_max_drawdown",
+                "nmmc_mean",
+            ],
+            "scoring_stage": ar_types.SCORING_STAGE,
+            "payout_target": "target_jupiter_60",
+            "report_fields": (
+                "Local NBMC is neutral contribution against the public benchmark, not live NBMC or NMMC. "
+                "NBMC200 requires 200 eligible dates in the frozen search partition. "
+                "Follow the frozen primary metric; review full-period contribution, NCORR and drawdown. "
+                "Missing metrics stay null; do not borrow holdout dates."
+            ),
+        }
+        for row in assembled["recipe_leaderboard"]:
+            row["metric_std"] = row.pop("bmc_std")
+            for seed in row["per_seed"]:
+                seed["metric"] = seed.pop("bmc")
     return _apply_size_guard(assembled)
 
 
@@ -153,6 +183,8 @@ def _evaluation_context(evaluation: object) -> dict[str, object] | None:
         return None
     keys = (
         "primary_metric",
+        "scoring_contract",
+        "population_policy",
         "payout_target",
         "scoring_targets",
         "required_embargo_eras",
@@ -329,6 +361,13 @@ def common_target_metric(
 ) -> float | None:
     """Read target-specific diagnostics without falling back to another training target."""
     evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    if isinstance(evaluation, dict) and is_unity(str(evaluation.get("data_version", ""))):
+        return (
+            metric_from_metrics(metrics, f"{metric}.mean")
+            if metric
+            in {"ncorr", "nmmc", "neutral_benchmark_contribution", "neutral_benchmark_contribution_last_200_dates"}
+            else None
+        )
     if not isinstance(evaluation, dict) or primary_metric(experiment) == ar_types.PRIMARY_METRIC:
         return metric_from_metrics(metrics, f"{metric}.mean")
     target = str(evaluation["payout_target"])

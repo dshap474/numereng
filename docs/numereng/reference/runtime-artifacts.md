@@ -43,9 +43,26 @@ Canonical files under `.numereng/runs/<run_id>/` include:
 - `metrics.json`
 - `score_provenance.json`
 - `artifacts/predictions/*.parquet`
+- `artifacts/checkpoints/manifest.json` (CV input identity and committed fold checksums/metadata)
+- `artifacts/checkpoints/fold_<index>.parquet` (completed CV folds, zero-based index)
 - `artifacts/scoring/*`
 - `artifacts/model/model.pkl`
 - `artifacts/model/manifest.json`
+
+Fold checkpoints are saved before fold scoring callbacks. Repeating the same
+unfinished training command reuses matching, intact checkpoints and then
+assembles the canonical prediction parquet. Temporary or uncommitted files are
+ignored. Checkpoints are not consumed as final predictions by serving or the
+dashboard. See [resuming interrupted CV](../workflows/training.md#resume-interrupted-cv-training)
+for identity checks and lock recovery rules. LightGBM identities also bind the SHA-256
+of the actual loaded native library; same-version CPU/CUDA builds cannot reuse
+each other's completed folds.
+Completed fold predictions are released from RAM during training and reloaded
+for final assembly; checkpoint integrity is checked again on each read.
+An explicitly reviewed implementation migration may record `identity_migrations`
+in the checkpoint manifest. Each record must identify the original manifest
+backup, exact source changes, validation evidence and unchanged fold checksums.
+Ordinary training never approves a migration or relaxes identity checks.
 
 ## Experiment Artifacts
 

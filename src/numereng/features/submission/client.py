@@ -18,6 +18,9 @@ class SubmissionClient(Protocol):
     def round_model_performances_v2(self, *, model_id: str) -> list[dict[str, object]]:
         """Return round-level performance rows for one model."""
 
+    def model_finance(self, *, model_name: str) -> dict[str, object]:
+        """Return read-only stake history and return summary for one model."""
+
     def list_datasets(self, round_num: int | None = None) -> list[str]:
         """Return available dataset names for the authenticated tournament."""
 

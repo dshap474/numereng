@@ -16,7 +16,6 @@
 * [Ensembles](workflows/ensembles.md)
 * [Serving & Model Uploads](workflows/serving.md)
 * [Submissions](workflows/submission.md)
-* [Remote Operations](workflows/remote-ops.md)
 * [Cloud Training](workflows/cloud-training.md)
 * [Store Operations](workflows/store-ops.md)
 * [Numerai Operations](workflows/numerai-ops.md)

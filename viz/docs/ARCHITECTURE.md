@@ -202,3 +202,21 @@ Useful next hardening steps:
 - add a browser test that simulates a slow overview response and verifies single-flight polling
 - expose poll latency in a lightweight debug panel or response header for mission-control troubleshooting
 - consider marking the current overview source age directly in the UI when the feed is holding
+
+### Allocation replay
+
+Portfolio's Allocation replay calls `POST /api/submissions/allocation-replay`.
+`VizService` reads selected saved submissions through `VizStoreAdapter`; the
+`allocation.py` adapter validates regime, upload and snapshot boundaries, then
+calls `numereng.features.allocation.replay`. No browser-supplied histories are
+trusted. `GET /api/submissions/allocators` lists the public equal-weight baseline
+and ignored local plugins. This POST computes a read-only result; it writes no
+store or staking state. Plugins are trusted local Python. The browser handles
+controls, plots and receipt export; timing, weights and principal accounting
+belong to the shared Python engine. See the allocation module README for limits.
+
+An optional comparison allocator runs inside the same allocation request, using
+the same mapped observations and replay configuration. Strategies have separate
+capital books, and evaluated round IDs must match before a response is returned.
+Metric identity is passed to allocator context so extensions can reject
+unsupported score types. Private strategy formulas stay in ignored plugins.

@@ -1,4 +1,4 @@
 interface:
-  display_name: "Submissions Ops"
+  display_name: "numereng::NumeraiSubmissionsOps"
   short_description: "Manage submitted-model snapshots and live rounds"
-  default_prompt: "Use $numerai-submissions-ops to inspect or refresh one submitted Numerai model snapshot under .numereng/submissions."
+  default_prompt: "Use $numereng::numerai-submissions-ops to inspect or refresh one submitted Numerai model snapshot under .numereng/submissions."

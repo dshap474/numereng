@@ -47,6 +47,9 @@ class _FakeSubmissionClient:
         _ = model_id
         return []
 
+    def model_finance(self, *, model_name: str) -> dict[str, object]:
+        raise AssertionError("submission flow should not read finance")
+
     def list_datasets(self, round_num: int | None = None) -> list[str]:
         _ = round_num
         return list(self._dataset_names)

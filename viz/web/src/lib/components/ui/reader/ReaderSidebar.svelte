@@ -7,13 +7,13 @@
 		description = '',
 		toolbar,
 		children
-	} = $props<{
+	}: {
 		kicker: string;
 		title: string;
 		description?: string;
 		toolbar?: Snippet;
 		children?: Snippet;
-	}>();
+	} = $props();
 </script>
 
 <div class="flex h-full flex-col">

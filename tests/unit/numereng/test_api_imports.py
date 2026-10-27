@@ -29,7 +29,6 @@ def test_api_import_does_not_require_agentic_research(monkeypatch) -> None:
 
         assert callable(api_module.store_doctor)
         assert callable(api_module.cloud_aws_train_submit)
-        assert callable(api_module.remote_train_launch)
     finally:
         if original_api_module is not None:
             sys.modules["numereng.api"] = original_api_module

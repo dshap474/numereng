@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Summarize run or ensemble experiment evidence for final report writing."""
+"""Summarize run or ensemble experiment evidence for final report writing.
+
+USAGE: uv run python summarize_experiment_evidence.py --experiment-id <id>
+"""
 
 from __future__ import annotations
 
@@ -13,6 +16,12 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+
+from numereng.config.datasets import scoring_contract
+
+# --------------------------------------------------------------------------- #
+# Artifact contract
+# --------------------------------------------------------------------------- #
 
 REQUIRED_RUN_FILES: tuple[str, ...] = (
     "run.json",
@@ -164,15 +173,30 @@ def load_run_evidence(*, store_root: Path, run_id: str) -> dict[str, Any]:
     full = read_summary_row(full_path, run_id=run_id) if full_path.is_file() else {}
     config = resolve_config_name(run_manifest)
     target = resolve_target(config, run_manifest)
+    resolved = load_mapping(run_dir / "resolved.json", "run_config_invalid")
+    params = resolved.get("model", {}).get("params", {})
+    seed = params.get("seed", params.get("random_state", resolve_seed(config)))
+    data = run_manifest.get("data", {})
     return {
         "run_id": run_id,
         "config": config,
         "model": resolve_model_name(run_manifest),
         "target": target,
         "horizon": resolve_horizon(target),
-        "seed": resolve_seed(config),
+        "seed": seed,
         "feature_set": resolve_feature_set(run_manifest),
         "status": status,
+        "scoring_contract": scoring_contract(str(data.get("version") or data.get("data_version") or "v5.3")),
+        **{
+            f"{root}_{stat}": number(core.get(f"{root}_{stat}"))
+            for root in (
+                "ncorr",
+                "neutral_benchmark_contribution",
+                "neutral_benchmark_contribution_last_200_dates",
+                "nmmc",
+            )
+            for stat in ("mean", "sharpe", "max_drawdown", "n_dates")
+        },
         "bmc_last_200_eras_mean": number(core.get("bmc_last_200_eras_mean")),
         "bmc_mean": number(core.get("bmc_mean")),
         "bmc_std": number(core.get("bmc_std")),
@@ -371,7 +395,68 @@ def resolve_ensemble_feature_set(*, store_root: Path, run_ids: list[str]) -> str
     return ",".join(values) if values else "-"
 
 
+# --------------------------------------------------------------------------- #
+# Versioned run evidence
+# --------------------------------------------------------------------------- #
+
+
+def build_unity_markdown(*, experiment_id: str, manifest: dict[str, Any], frame: pd.DataFrame) -> str:
+    """Keep Unity evidence separate from Classic metrics and unavailable windows."""
+    primary = "neutral_benchmark_contribution_last_200_dates_mean"
+    ranked = frame.sort_values([primary, "run_id"], ascending=[False, True], na_position="last")
+    eligible = ranked[ranked[primary].notna()]
+    candidate = (
+        f"- best_single_run_by_recent_200_proxy: `{eligible.iloc[0]['run_id']}`"
+        if not eligible.empty
+        else "- No recent-200 candidate ranking: the required metric is unavailable."
+    )
+    return "\n".join(
+        [
+            "# Experiment Evidence Brief",
+            "",
+            "## Metadata",
+            f"- experiment_id: `{experiment_id}`",
+            f"- name: `{manifest.get('name') or experiment_id}`",
+            f"- manifest_status: `{manifest.get('status') or 'unknown'}`",
+            f"- champion_run_id: `{manifest.get('champion_run_id') or 'none'}`",
+            "- scoring_contract: `classic-unity-v1`",
+            "",
+            "## Run Evidence",
+            "",
+            frame_table(
+                ranked,
+                [
+                    "run_id",
+                    "config",
+                    "target",
+                    "seed",
+                    "ncorr_mean",
+                    "ncorr_sharpe",
+                    "ncorr_max_drawdown",
+                    "ncorr_n_dates",
+                    "neutral_benchmark_contribution_mean",
+                    primary,
+                    "nmmc_mean",
+                ],
+            ),
+            "",
+            "## Interpretation",
+            "",
+            candidate,
+            "- Local neutral benchmark contribution is a proxy; it is not legacy BMC or live NMMC.",
+            "- Recent-200 metrics require 200 eligible dates. Missing values stay n/a.",
+            "- Compare only matching evaluation populations; a ranked row does not establish a champion.",
+            "",
+        ]
+    )
+
+
 def build_markdown(*, experiment_id: str, manifest: dict[str, Any], frame: pd.DataFrame) -> str:
+    contracts = set(frame["scoring_contract"])
+    if len(contracts) != 1:
+        raise EvidenceError("experiment_mixed_scoring_contracts")
+    if contracts == {"classic-unity-v1"}:
+        return build_unity_markdown(experiment_id=experiment_id, manifest=manifest, frame=frame)
     target_agg = aggregate_targets(frame)
     seed_agg = aggregate_seeds(frame)
     horizon_agg = aggregate_horizons(frame)

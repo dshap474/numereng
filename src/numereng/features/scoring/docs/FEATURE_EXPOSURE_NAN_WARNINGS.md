@@ -12,10 +12,11 @@ warning runs.
 
 ## Root Cause
 
-The warning source is:
+The historical warning came from local feature-exposure diagnostics. The current
+implementation is owned by:
 
-- `src/numereng/features/scoring/metrics.py`
-- `_feature_exposure_stats_for_frame(...)`
+- `per_era_feature_exposure(...)` in `src/numereng/features/scoring/metrics.py`
+- `feature_exposure_matrices(...)` in `src/numereng/features/scoring/_fastops.py`
 
 The previous implementation:
 
@@ -81,9 +82,10 @@ approach.
 
 ## Code Change
 
-The local hardening for this issue is intentionally narrow:
+The current implementation keeps this handling in `feature_exposure_matrices(...)`,
+called per era by `per_era_feature_exposure(...)`:
 
-- update `_feature_exposure_stats_for_frame(...)`
+- rank-normalize predictions and features
 - after rank-normalizing features, remove feature columns whose ranked
   per-era standard deviation is zero
 - compute exposure only on remaining valid feature columns

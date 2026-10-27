@@ -196,9 +196,18 @@ def _validate_model_cls(model_type: str, model_cls: Any) -> None:
         raise TrainingModelError(f"training_model_invalid_model_class:{model_type}")
 
 
-def supports_read_only_inputs(model_type: str, model_config: dict[str, Any] | None = None) -> bool:
-    """Inspect the model class without allocating an estimator or its backend."""
-    return bool(getattr(_resolve_model_class(model_type, model_config), "read_only_inputs", False))
+def prefers_lazy_fold_loading(model_type: str, model_config: dict[str, Any] | None = None) -> bool:
+    """Use lazy feature reads for CUDA and read-only custom models."""
+    model_cls = _resolve_model_class(model_type, model_config)
+    config = model_config or {}
+    params = config.get("params", {})
+    cuda = (
+        str(config.get("device", "")).strip().lower() == "cuda"
+        or str(params.get("device_type", "")).strip().lower() == "cuda"
+    )
+    return (model_type == "LGBMRegressor" and cuda) or (
+        model_cls not in _BUILTIN_MODELS.values() and bool(getattr(model_cls, "read_only_inputs", False))
+    )
 
 
 def resolve_research_seed_param(

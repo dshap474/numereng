@@ -16,7 +16,9 @@ from typing import Any
 
 from numereng.agentic_research.engine import memory
 from numereng.agentic_research.engine import types as ar_types
+from numereng.config.datasets import UNITY_PRIMARY_METRIC, is_unity, scoring_contract
 from numereng.config.training import TrainingConfig, load_training_config_json
+from numereng.config.training.contracts import DataConfig
 from numereng.features import holdout
 from numereng.features.experiments import (
     ExperimentError,
@@ -29,6 +31,8 @@ from numereng.features.scoring.metrics import (
     _target_metric_alias,
     filter_common_benchmark_rows,
 )
+from numereng.features.scoring.unity import UNITY_TARGET, unity_benchmark_paths
+from numereng.features.scoring.unity_population import filter_unity_benchmark_dates
 from numereng.features.training.cv import era_cv_splits
 from numereng.features.training.errors import TrainingError, TrainingModelError
 from numereng.features.training.model_factory import resolve_research_seed_param, validate_research_model_params
@@ -116,7 +120,6 @@ def materialize_config(
         _assert_catalog_choice(payload, experiment)
         _assert_model_identity_and_param_keys(payload, baseline_model, seed_path=seed_path)
     _derive_target_horizon(payload)
-    _assert_horizon_matches_target(payload)
     try:
         validated = TrainingConfig.model_validate(payload).model_dump(mode="python", exclude_none=True)
     except Exception as exc:
@@ -417,20 +420,6 @@ def existing_config_hashes(config_dir: Path) -> dict[str, str]:
     return hashes
 
 
-def _assert_horizon_matches_target(payload: dict[str, object]) -> None:
-    data = payload.get("data")
-    if not isinstance(data, dict):
-        return
-    horizon, target = data.get("target_horizon"), data.get("target_col")
-    if horizon is None or not isinstance(target, str):
-        return
-    expected = "20d" if target.endswith("_20") else "60d" if target.endswith("_60") else None
-    if expected is not None and horizon != expected:
-        raise ar_types.AgenticResearchValidationError(
-            f"agentic_research_horizon_target_mismatch:{target}:{horizon}:expected_{expected}"
-        )
-
-
 def _assign_dotted(payload: dict[str, object], parts: list[str], value: object) -> None:
     cursor = payload
     for part in parts[:-1]:
@@ -474,7 +463,11 @@ def contribution_metric_path(metric: str, target: str) -> str:
 
 
 def resolve_research_catalog(
-    payload: dict[str, object], *, data_root: Path | None = None, evaluation_target: str | None = None
+    payload: dict[str, object],
+    *,
+    data_root: Path | None = None,
+    evaluation_target: str | None = None,
+    frozen_primary_metric: str | None = None,
 ) -> dict[str, object]:
     """Resolve the finite catalog and one common, content-addressed ranking population."""
     seed_path = resolve_seed_path_from_config(payload)
@@ -483,6 +476,12 @@ def resolve_research_catalog(
     if not isinstance(data, dict):
         raise ar_types.AgenticResearchValidationError("agentic_research_data_config_missing")
     data_version = str(data.get("data_version") or "")
+    unity = is_unity(data_version)
+    if unity:
+        data = DataConfig.model_validate(data).model_dump(exclude_none=True)
+        payload = {**payload, "data": data}
+        if evaluation_target not in (None, UNITY_TARGET):
+            raise ar_types.AgenticResearchValidationError("agentic_research_unity_evaluation_requires_jupiter60")
     dataset_variant = str(data.get("dataset_variant") or "non_downsampled")
     era_col = str(data.get("era_col") or "era")
     root = data_root or DEFAULT_DATASETS_DIR
@@ -541,7 +540,11 @@ def resolve_research_catalog(
     targets = [name for name in columns if name == "target" or name.startswith("target_")]
     if not targets:
         raise ar_types.AgenticResearchValidationError("agentic_research_targets_empty")
-    payout = evaluation_target if evaluation_target is not None else DEFAULT_PAYOUT_TARGET_COL
+    payout = (
+        evaluation_target if evaluation_target is not None else (UNITY_TARGET if unity else DEFAULT_PAYOUT_TARGET_COL)
+    )
+    if unity:
+        targets = [target for target in targets if target != "target"]
     if payout not in columns and payout != "target":
         raise ar_types.AgenticResearchValidationError(f"agentic_research_payout_target_missing:{payout}")
     source_frame = _common_label_frame(
@@ -552,7 +555,7 @@ def resolve_research_catalog(
     admitted: list[dict[str, object]] = []
     for target in targets:
         try:
-            horizon = infer_target_horizon({"target_col": target, "target_horizon": None})
+            horizon = infer_target_horizon({**data, "target_col": target, "target_horizon": None})
         except Exception as exc:
             exclusions.append({"target": target, "reason": f"horizon_unresolved:{exc}"})
             continue
@@ -575,7 +578,9 @@ def resolve_research_catalog(
         "embargo_eras": required_embargo,
     }
     admitted_targets = [str(item["target"]) for item in admitted]
-    common = source_frame.dropna(subset=admitted_targets)
+    # Unity predicts every row of a date. Each training target filters only its
+    # fitting labels; evaluation maturity is determined solely by Jupiter60.
+    common = source_frame if unity else source_frame.dropna(subset=admitted_targets)
     common_eras = sorted({str(value) for value in common[era_col].tolist()}, key=_era_sort_key)
     if not common_eras:
         raise ar_types.AgenticResearchValidationError("agentic_research_evaluation_coverage_missing")
@@ -613,6 +618,11 @@ def resolve_research_catalog(
             id_col=str(data.get("id_col") or "id"),
             baselines_dir=baselines_dir,
         )
+        if unity:
+            before = common.groupby(era_col).size()
+            after = attachment.frame.groupby(era_col).size()
+            if not after.eq(before.reindex(after.index)).all():
+                raise ar_types.AgenticResearchValidationError("agentic_research_unity_partial_baseline_date")
         common = attachment.frame
         available_model_eras = set(common[era_col].astype(str))
         usable_splits = []
@@ -628,6 +638,12 @@ def resolve_research_catalog(
     if not evaluation_eras:
         raise ar_types.AgenticResearchValidationError("agentic_research_common_split_empty")
     common = common[common[era_col].astype(str).isin(evaluation_eras)]
+    if unity:
+        import numpy as np
+
+        mature = np.isfinite(common[payout].to_numpy(dtype=float))
+        mature_counts = common.loc[mature].groupby(era_col).size()
+        common = common.loc[common[era_col].isin(mature_counts[mature_counts >= 2].index)]
     id_col = str(data.get("id_col") or "id")
     common_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
     if len(common_keys) != len(set(common_keys)):
@@ -637,9 +653,16 @@ def resolve_research_catalog(
     # Derive CV windows from label availability first; benchmark coverage only narrows scoring rows.
     try:
         source = resolve_benchmark_source(data_config=data, data_root=root)
-        common, benchmark_coverage = filter_common_benchmark_rows(
-            common, source=source, era_col=era_col, id_col=id_col, data_root=root
-        )
+        if unity:
+            common, benchmark_coverage = filter_unity_benchmark_dates(
+                common,
+                paths=unity_benchmark_paths(version_root, source.predictions_path, source.pred_col),
+                column=source.pred_col,
+            )
+        else:
+            common, benchmark_coverage = filter_common_benchmark_rows(
+                common, source=source, era_col=era_col, id_col=id_col, data_root=root
+            )
     except TrainingError as exc:
         raise ar_types.AgenticResearchValidationError(f"agentic_research_benchmark_coverage_invalid:{exc}") from exc
     if common.empty:
@@ -651,11 +674,12 @@ def resolve_research_catalog(
     common_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
     population_fingerprint = holdout.population_fingerprint(common_keys)
     identity = {
-        "primary_metric": contribution_metric_path("bmc_last_200_eras", payout),
+        "primary_metric": frozen_primary_metric
+        or (UNITY_PRIMARY_METRIC if unity else contribution_metric_path("bmc_last_200_eras", payout)),
         "payout_target": payout if payout in columns else targets[0],
         "scoring_targets": [payout if payout in columns else targets[0]],
         "required_embargo_eras": required_embargo,
-        "last_n_eras": min(200, len(evaluation_eras)),
+        "last_n_eras": len(ranking_eras),
         "population_eras": evaluation_eras,
         "search_eras": evaluation_eras,
         "evaluation_eras": ranking_eras,
@@ -679,6 +703,14 @@ def resolve_research_catalog(
         "target_horizons": horizons,
         "target_exclusions": exclusions,
     }
+    if unity:
+        identity["scoring_contract"] = scoring_contract(data_version)
+        identity["population_policy"] = "complete_dates_then_jupiter60_maturity"
+        sidecars = [version_root / f"{split}_neutralizer.parquet" for split in ("train", "validation")]
+        sidecars.extend(unity_benchmark_paths(version_root, source.predictions_path, source.pred_col))
+        if data.get("meta_model_data_path"):
+            sidecars.append(Path(str(data["meta_model_data_path"])).expanduser().resolve())
+        identity["scoring_source_fingerprints"] = {str(path.resolve()): _file_sha256(path) for path in sidecars}
     if model_baseline is not None:
         identity["model_baseline"] = model_baseline
         identity["model_baseline_source"] = model_baseline_source
@@ -713,8 +745,11 @@ def refresh_evaluation_partition(evaluation: dict[str, object], spec: holdout.Ho
     if not search:
         raise ar_types.AgenticResearchValidationError("agentic_research_search_population_empty_after_holdout")
     evaluation["search_eras"] = search
-    evaluation["evaluation_eras"] = search[-200:]
-    evaluation["last_n_eras"] = len(search[-200:])
+    ranking = search if evaluation.get("primary_metric") == "ncorr.mean" else search[-200:]
+    if evaluation.get("primary_metric") == UNITY_PRIMARY_METRIC and len(ranking) < 200:
+        raise ar_types.AgenticResearchValidationError("agentic_research_nbmc200_requires_200_search_dates")
+    evaluation["evaluation_eras"] = ranking
+    evaluation["last_n_eras"] = len(ranking)
     evaluation["holdout_fingerprint"] = spec.fingerprint if spec is not None else None
     evaluation["fingerprint"] = config_sha256(
         {
@@ -725,6 +760,14 @@ def refresh_evaluation_partition(evaluation: dict[str, object], spec: holdout.Ho
             "benchmark": evaluation.get("benchmark"),
             "model_baseline": evaluation.get("model_baseline"),
             "split": evaluation.get("split_policy"),
+            **(
+                {
+                    "scoring_contract": evaluation["scoring_contract"],
+                    "scoring_sources": evaluation.get("scoring_source_fingerprints"),
+                }
+                if "scoring_contract" in evaluation
+                else {}
+            ),
             **(
                 {
                     "evaluation_target": evaluation.get("payout_target"),
@@ -826,7 +869,7 @@ def _derive_target_horizon(payload: dict[str, object]) -> None:
     target = data.get("target_col")
     if not isinstance(target, str) or not target:
         return
-    data["target_horizon"] = infer_target_horizon({"target_col": target, "target_horizon": None})
+    data["target_horizon"] = infer_target_horizon({**data, "target_col": target, "target_horizon": None})
 
 
 def _apply_program_evaluation(payload: dict[str, object], experiment: ExperimentRecord) -> None:

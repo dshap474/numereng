@@ -1,4 +1,5 @@
-name: "skill:StoreOps"
+name: "numereng::UtilityStoreOps"
 
 interface:
-  display_name: "skill:StoreOps"
+  display_name: "numereng::UtilityStoreOps"
+  default_prompt: "Use $numereng::utility-store-ops to inspect or maintain the numereng store using its safety gates."

@@ -604,12 +604,15 @@ def _build_neutralizer_frame(
     live_features: pd.DataFrame,
     neutralizer_cols: tuple[str, ...] | None,
 ) -> pd.DataFrame:
-    frame = _ensure_id_and_era_columns(live_features.copy(), id_col="id", era_col="era")
+    features = live_features
+    if {"date", "numerai_ticker"}.issubset(features.columns) and "id" not in features.columns:
+        features = features.rename(columns={"date": "era", "numerai_ticker": "id"})
+    frame = _ensure_id_and_era_columns(features.copy(), id_col="id", era_col="era")
     if neutralizer_cols is None:
         selected = tuple(
             str(col)
             for col in frame.columns
-            if col not in {"era", "id", "data_type"} and str(col).startswith("feature_")
+            if col not in {"era", "id", "data_type", "feature_country"} and str(col).startswith("feature_")
         )
         if not selected:
             selected = tuple(str(col) for col in frame.columns if col not in {"era", "id", "data_type"})
@@ -620,7 +623,9 @@ def _build_neutralizer_frame(
         raise ServingRuntimeError("serving_neutralizer_columns_missing:" + ",".join(missing[:5]))
     payload = frame[["era", "id", *selected]].copy()
     for col in selected:
-        payload[col] = pd.to_numeric(payload[col], errors="coerce").fillna(0.0)
+        payload[col] = pd.to_numeric(payload[col], errors="coerce")
+    if not np.isfinite(payload[list(selected)].to_numpy(dtype=float)).all():
+        raise ServingRuntimeError("serving_neutralization_nonfinite_input")
     return payload
 
 

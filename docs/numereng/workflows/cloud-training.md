@@ -72,5 +72,4 @@ Durable run provenance still belongs under `.numereng/runs/<run_id>/run.json`.
 
 ## Read Next
 
-- [Remote Operations](remote-ops.md)
 - [Runtime Artifacts & Paths](../reference/runtime-artifacts.md)

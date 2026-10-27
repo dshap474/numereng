@@ -3199,9 +3199,14 @@ def _materialize_run_scoring_artifacts(run_dir: Path) -> bool:
         scoring_manifest_path = (run_dir / scoring_manifest_ref).resolve()
     else:
         scoring_manifest_path = (run_dir / "artifacts" / "scoring" / "manifest.json").resolve()
-    if scoring_manifest_path.is_file():
-        return False
     try:
+        if scoring_manifest_path.is_file():
+            from numereng.features.scoring.unity_summary_upgrade import upgrade_unity_summaries
+
+            updated = upgrade_unity_summaries(run_dir, scoring_manifest_path)
+            if updated:
+                index_run(run_id=run_id, store_root=run_dir.parent.parent)
+            return updated
         _score_run_for_materialize(run_id=run_id, store_root=run_dir.parent.parent)
     except Exception as exc:
         raise StoreError(f"store_viz_artifact_materialize_failed:{run_id}") from exc

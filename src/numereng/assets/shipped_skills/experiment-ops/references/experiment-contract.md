@@ -31,7 +31,6 @@ surface.
 
 - `numereng experiment create|list|details|train|promote|report|pack ...`
 - `numereng run train ...`
-- `numereng remote experiment pull --target <target_id> --experiment-id <id> --mode <scoring|full>`
 - `numereng ensemble build|list|details ...`
 - `numereng hpo create ...`
 - `numereng store init|index|rebuild|doctor ...`
@@ -60,20 +59,3 @@ At minimum:
   `requested_stage`, and `refreshed_stages`
 - artifact paths declared in `run.json` should exist
 - the manifest and store should agree on the run set unless drift is being investigated
-
-## Remote Pullback Closeout
-
-When an experiment was trained on a remote target, finished runs are not available in the local
-canonical run store until they are pulled back explicitly.
-
-Use:
-
-- `numereng remote experiment pull --target <target_id> --experiment-id <id> --mode <scoring|full>`
-
-Contract:
-
-- pullback is manual
-- only `FINISHED` remote runs materialize locally
-- successful pullback writes canonical local run dirs under `.numereng/runs/<run_id>/`
-- rerunning the same pull is idempotent and should no-op for already materialized runs
-- use `--mode scoring` for metrics/reporting artifacts and `--mode full` only when prediction parquets are needed

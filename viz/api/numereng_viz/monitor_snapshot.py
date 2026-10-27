@@ -19,7 +19,6 @@ from typing import Any
 from urllib.parse import urlencode
 
 from numereng.features.cloud.aws import CloudAwsManagedService
-from numereng.features.remote_ops.bootstrap_state import load_viz_bootstrap_state
 from numereng.features.store.layout import resolve_cloud_run_state_path
 from numereng.features.telemetry import reconcile_run_lifecycles
 from numereng.platform import load_remote_targets
@@ -279,31 +278,22 @@ class RemoteSnapshotCoordinator:
         targets = load_remote_targets()
         if not targets:
             return []
-        bootstrap_state = load_viz_bootstrap_state(store_root=self._store_root)
-        bootstrap_by_target_id = {
-            item.target.id: item for item in (bootstrap_state.targets if bootstrap_state is not None else ())
-        }
-
         max_workers = min(len(targets), 4)
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = {
-                executor.submit(self._fetch_one, target, bootstrap_by_target_id.get(target.id)): target
-                for target in targets
-            }
+            futures = {executor.submit(self._fetch_one, target): target for target in targets}
             snapshots: list[dict[str, Any]] = []
             for future, target in futures.items():
-                bootstrap = bootstrap_by_target_id.get(target.id)
                 try:
                     snapshot = future.result()
                 except Exception as exc:  # pragma: no cover - defensive
                     logger.warning("Remote snapshot fetch failed for %s: %s", target.id, exc)
-                    snapshot = self._cached_snapshot(target, bootstrap=bootstrap)
+                    snapshot = self._cached_snapshot(target)
                 if snapshot is None:
-                    snapshot = _empty_remote_snapshot(target=target, state="unavailable", bootstrap=bootstrap)
+                    snapshot = _empty_remote_snapshot(target=target, state="unavailable")
                 snapshots.append(snapshot)
             return snapshots
 
-    def _fetch_one(self, target: SshRemoteTargetProfile, bootstrap: Any) -> dict[str, Any] | None:
+    def _fetch_one(self, target: SshRemoteTargetProfile) -> dict[str, Any] | None:
         command = self._ssh_command(target)
         result = subprocess.run(
             command,
@@ -314,19 +304,19 @@ class RemoteSnapshotCoordinator:
         )
         if result.returncode != 0:
             logger.warning("Remote snapshot command failed for %s: %s", target.id, result.stderr.strip())
-            return self._cached_snapshot(target, bootstrap=bootstrap)
+            return self._cached_snapshot(target)
 
         raw = _extract_json_object(result.stdout)
         if raw is None:
             logger.warning("Remote snapshot did not return JSON for %s", target.id)
-            return self._cached_snapshot(target, bootstrap=bootstrap)
+            return self._cached_snapshot(target)
 
-        snapshot = _retag_remote_snapshot(raw, target=target, state="live", bootstrap=bootstrap)
+        snapshot = _retag_remote_snapshot(raw, target=target, state="live")
         with self._lock:
             self._cache[target.id] = (time.monotonic(), copy.deepcopy(snapshot))
         return snapshot
 
-    def _cached_snapshot(self, target: SshRemoteTargetProfile, *, bootstrap: Any) -> dict[str, Any] | None:
+    def _cached_snapshot(self, target: SshRemoteTargetProfile) -> dict[str, Any] | None:
         with self._lock:
             cached = self._cache.get(target.id)
             if cached is None:
@@ -335,7 +325,7 @@ class RemoteSnapshotCoordinator:
             if (time.monotonic() - fetched_at) > self._cache_ttl_seconds:
                 self._cache.pop(target.id, None)
                 return None
-            return _retag_remote_snapshot(snapshot, target=target, state="cached", bootstrap=bootstrap)
+            return _retag_remote_snapshot(snapshot, target=target, state="cached")
 
     def _ssh_command(self, target: SshRemoteTargetProfile) -> list[str]:
         return build_ssh_command(target, build_monitor_snapshot_command(target))
@@ -995,10 +985,9 @@ def _retag_remote_snapshot(
     *,
     target: SshRemoteTargetProfile,
     state: str,
-    bootstrap: Any = None,
 ) -> dict[str, Any]:
     result = copy.deepcopy(snapshot)
-    result["source"] = _remote_source(target=target, state=state, bootstrap=bootstrap)
+    result["source"] = _remote_source(target=target, state=state)
     for item in result.get("experiments", []):
         item["source_kind"] = "ssh"
         item["source_id"] = target.id
@@ -1031,8 +1020,8 @@ def _retag_remote_snapshot(
     return result
 
 
-def _remote_source(*, target: SshRemoteTargetProfile, state: str, bootstrap: Any) -> dict[str, Any]:
-    source = {
+def _remote_source(*, target: SshRemoteTargetProfile, state: str) -> dict[str, Any]:
+    return {
         "kind": "ssh",
         "id": target.id,
         "label": target.label,
@@ -1040,12 +1029,6 @@ def _remote_source(*, target: SshRemoteTargetProfile, state: str, bootstrap: Any
         "store_root": target.store_root,
         "state": state,
     }
-    if bootstrap is None:
-        return source
-    source["bootstrap_status"] = getattr(bootstrap, "bootstrap_status", None)
-    source["last_bootstrap_at"] = getattr(bootstrap, "last_bootstrap_at", None)
-    source["last_bootstrap_error"] = getattr(bootstrap, "last_bootstrap_error", None)
-    return source
 
 
 def _detail_href(*, experiment_id: str, source_kind: str, source_id: str) -> str:
@@ -1055,10 +1038,10 @@ def _detail_href(*, experiment_id: str, source_kind: str, source_id: str) -> str
     return f"/experiments/{experiment_id}?{params}"
 
 
-def _empty_remote_snapshot(*, target: SshRemoteTargetProfile, state: str, bootstrap: Any) -> dict[str, Any]:
+def _empty_remote_snapshot(*, target: SshRemoteTargetProfile, state: str) -> dict[str, Any]:
     return {
         "generated_at": _utc_now_iso(),
-        "source": _remote_source(target=target, state=state, bootstrap=bootstrap),
+        "source": _remote_source(target=target, state=state),
         "summary": {
             "total_experiments": 0,
             "active_experiments": 0,

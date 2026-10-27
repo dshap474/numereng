@@ -1,17 +1,19 @@
 # Runtime store (always local, never committed)
 /.numereng/
-/.local/
-/.cache/
+
+# Private workspace surfaces (local-only in public clones)
+AGENTS.local.md
+src/numereng/features/models/custom_models/*
+!src/numereng/features/models/custom_models/template_model.py
+!src/numereng/features/models/custom_models/ft_transformer.py
+src/numereng/features/allocation/custom_allocators/*
+!src/numereng/features/allocation/custom_allocators/template_allocator.py
+src/numereng/agentic_research/programs/*
 
 # Local extension roots (never committed)
 /custom_models/
 /research_programs/
-AGENTS.local.md
 CLAUDE.local.md
-src/numereng/features/models/custom_models/*
-!src/numereng/features/models/custom_models/template_model.py
-src/numereng/agentic_research/programs/*
-# Retired global prompt directory; new runs use experiment-local PROGRAM.md.
 
 
 # Data directories (downloaded and generated files)
@@ -107,6 +109,6 @@ dev/
 !.github/ISSUE_TEMPLATE/*.md
 .omx/
 
-# Private overlay repo and its helper (local-only Numerai work; see .private/README.md)
+# Legacy local-only overlay repo
 .git-private/
 .private/

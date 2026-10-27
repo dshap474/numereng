@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from numereng.config.datasets import is_unity, target_horizon_days
 
 TrainingProfile = Literal["simple", "purged_walk_forward", "full_history_refit"]
 TrainingEngineMode = Literal["official", "custom", "full_history"]
@@ -64,6 +66,43 @@ class DataConfig(_StrictConfigModel):
     embargo_eras: int | None = Field(default=None, ge=0)
     baselines_dir: str | None = None
     dataset_scope: DatasetScope = "train_only"
+
+    @model_validator(mode="before")
+    @classmethod
+    def _unity_defaults(cls, value: object) -> object:
+        if not isinstance(value, dict):
+            return value
+        data = dict(cast(dict[str, object], value))
+        if not is_unity(str(data.get("data_version", "v5.3"))):
+            return value
+        data.setdefault("era_col", "date")
+        data.setdefault("id_col", "numerai_ticker")
+        if data.get("target_col", "target") == "target":
+            data["target_col"] = "target_jupiter_60"
+        data.setdefault(
+            "benchmark_source",
+            {
+                "source": "path",
+                "predictions_path": f"{data['data_version']}/validation_benchmark_models.parquet",
+                "pred_col": "lgbm_jupiter_60",
+                "name": "lgbm_jupiter_60",
+            },
+        )
+        return data
+
+    @model_validator(mode="after")
+    def _validate_dataset_contract(self) -> DataConfig:
+        if is_unity(self.data_version):
+            if (self.era_col, self.id_col) != ("date", "numerai_ticker"):
+                raise ValueError("unity_requires_date_and_numerai_ticker")
+            if self.dataset_variant != "non_downsampled":
+                raise ValueError("unity_downsampled_dataset_unavailable")
+            if self.benchmark_source.source == "active":
+                raise ValueError("unity_active_benchmark_unsupported")
+        days = target_horizon_days(self.target_col)
+        if days in {20, 60} and self.target_horizon is not None and self.target_horizon != f"{days}d":
+            raise ValueError("training_target_horizon_mismatch")
+        return self
 
 
 class PreprocessingConfig(_StrictConfigModel):
@@ -195,6 +234,12 @@ class TrainingConfig(_StrictConfigModel):
     training: TrainingSectionConfig
     preprocessing: PreprocessingConfig = Field(default_factory=PreprocessingConfig)
     output: OutputConfig = Field(default_factory=OutputConfig)
+
+    @model_validator(mode="after")
+    def _validate_unity_preprocessing(self) -> TrainingConfig:
+        if is_unity(self.data.data_version) and self.preprocessing.nan_missing_all_twos:
+            raise ValueError("unity_legacy_all_twos_missing_conversion_unsupported")
+        return self
 
 
 __all__ = [

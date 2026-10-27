@@ -1,0 +1,43 @@
+--- a/src/io/cuda/cuda_row_data.cpp
++++ b/src/io/cuda/cuda_row_data.cpp
+@@ -177,6 +177,8 @@
+ }
+ 
+ void CUDARowData::DivideCUDAFeatureGroups(const Dataset* train_data, TrainingShareStates* share_state) {
++  // Match NUM_THREADS_PER_BLOCK in cuda_histogram_constructor.hpp: one x-thread per column.
++  const int max_num_column_per_partition = 504;
+   const uint32_t max_num_bin_per_partition = shared_hist_size_ / 2;
+   const std::vector<uint32_t>& column_hist_offsets = share_state->column_hist_offsets();
+   std::vector<int> feature_group_num_feature_offsets;
+@@ -210,6 +212,15 @@
+       const uint32_t column_feature_hist_end = column_hist_offsets[column_index + 1];
+       const uint32_t num_bin_in_dense_group = column_feature_hist_end - column_feature_hist_start;
+ 
++      // Flush a full partition before adding another column, including large-bin columns.
++      if (column_index - feature_partition_column_index_offsets_.back() >= max_num_column_per_partition) {
++        feature_partition_column_index_offsets_.emplace_back(column_index);
++        start_hist_offset = column_feature_hist_start;
++        partition_hist_offsets_.emplace_back(start_hist_offset);
++        small_bin_partitions_.emplace_back(num_feature_partitions_);
++        ++num_feature_partitions_;
++      }
++
+       // if one column has too many bins, use a separate partition for that column
+       if (num_bin_in_dense_group > max_num_bin_per_partition) {
+         feature_partition_column_index_offsets_.emplace_back(column_index + 1);
+@@ -247,6 +258,15 @@
+         const uint32_t column_feature_hist_start = column_hist_offsets[column_index];
+         const uint32_t column_feature_hist_end = column_hist_offsets[column_index + 1];
+         const uint32_t num_bin_in_dense_group = column_feature_hist_end - column_feature_hist_start;
++
++        // Flush a full partition before adding another column, including large-bin columns.
++        if (column_index - feature_partition_column_index_offsets_.back() >= max_num_column_per_partition) {
++          feature_partition_column_index_offsets_.emplace_back(column_index);
++          start_hist_offset = column_feature_hist_start;
++          partition_hist_offsets_.emplace_back(start_hist_offset);
++          small_bin_partitions_.emplace_back(num_feature_partitions_);
++          ++num_feature_partitions_;
++        }
+ 
+         // if one column has too many bins, use a separate partition for that column
+         if (num_bin_in_dense_group > max_num_bin_per_partition) {

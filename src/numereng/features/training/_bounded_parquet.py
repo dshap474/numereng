@@ -14,6 +14,10 @@ semantics. Reading small column groups trades throughput for bounded decoder RAM
 from __future__ import annotations
 
 import json
+import mmap
+import shutil
+import tempfile
+import weakref
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +46,8 @@ class _Source:
     predicate: Any
     dtypes: dict[str, np.dtype[Any]]
     index_columns: list[str]
+    target_col: str | None
+    keep_validation_nulls: bool
     metadata: pd.DataFrame | None = None
     row_mask: np.ndarray | None = None
 
@@ -53,6 +59,7 @@ def _source(
     eras: Sequence[object] | None,
     era_col: str,
     keep_validation_nulls: bool,
+    target_col: str | None,
 ) -> _Source:
     parquet = pq.ParquetFile(path)
     schema = parquet.schema_arrow
@@ -86,13 +93,28 @@ def _source(
         predicate = ds.field(era_col).isin(list(eras))
     if validation_only and "data_type" in schema.names:
         validation_filter = ds.field("data_type") == "validation"
+        if target_col is not None:
+            if target_col not in schema.names:
+                raise TrainingDataError(f"training_data_columns_missing:{target_col}")
+            validation_filter = validation_filter | (
+                (ds.field("data_type") == "test") & ~ds.field(target_col).is_null(nan_is_null=True)
+            )
         if keep_validation_nulls:
             validation_filter = validation_filter | ds.field("data_type").is_null()
         predicate = validation_filter if predicate is None else predicate & validation_filter
 
     pandas_metadata = json.loads((schema.metadata or {}).get(b"pandas", b"{}"))
     index_columns = [name for name in pandas_metadata.get("index_columns", []) if isinstance(name, str)]
-    return _Source(path, ds.dataset(path, format="parquet"), validation_only, predicate, dtypes, index_columns)
+    return _Source(
+        path,
+        ds.dataset(path, format="parquet"),
+        validation_only,
+        predicate,
+        dtypes,
+        index_columns,
+        target_col,
+        keep_validation_nulls,
+    )
 
 
 def _scanner(source: _Source, columns: list[str], *, predicate: Any) -> Any:
@@ -118,8 +140,8 @@ def _read_metadata(
     projected = [name for name in columns if name in available and name not in feature_columns]
     if include_index:
         projected = list(dict.fromkeys([*projected, *source.index_columns]))
-    if source.validation_only and "data_type" in available and "data_type" not in projected:
-        projected.append("data_type")
+    if source.validation_only and "data_type" in available:
+        projected = list(dict.fromkeys([*projected, "data_type", *([source.target_col] if source.target_col else [])]))
     # A projected metadata column also carries the row count/RangeIndex when
     # callers request only features from a file without a physical index.
     if not projected:
@@ -129,7 +151,12 @@ def _read_metadata(
     predicate = None if filter_after_read else source.predicate
     frame = _scanner(source, projected, predicate=predicate).to_table().to_pandas()
     if filter_after_read:
-        frame = frame.loc[frame["data_type"] == "validation"]
+        mask = frame["data_type"].eq("validation")
+        if source.target_col is not None:
+            mask = mask | (frame["data_type"].eq("test") & frame[source.target_col].notna())
+        if source.keep_validation_nulls:
+            mask = mask | frame["data_type"].isna()
+        frame = frame.loc[mask]
     # Constructing from Series with copy=False avoids consolidating/copying the
     # numeric columns. The source frame is owned by this read, not by a caller.
     keep = [name for name in columns if name in frame.columns and name not in feature_columns]
@@ -176,6 +203,34 @@ def _fill_features(
             if expected_rows and source.row_mask is not None and scanned_rows != len(source.row_mask):
                 raise TrainingDataError(f"training_data_rows_changed_during_read:{source.path}")
             source_offset += expected_rows
+        if isinstance(storage, np.memmap):
+            storage.flush()
+            if hasattr(mmap, "MADV_DONTNEED"):
+                storage._mmap.madvise(mmap.MADV_DONTNEED)
+
+
+def _remove_feature_storage(mapping: mmap.mmap, path: Path) -> None:
+    """Close the mapping before unlinking its owned temporary file on Windows."""
+    mapping.close()
+    path.unlink(missing_ok=True)
+
+
+def _feature_storage(shape: tuple[int, int], dtype: np.dtype[Any], directory: Path | None) -> np.ndarray:
+    if directory is None or not all(shape):
+        return np.empty(shape, dtype=dtype)
+    directory.mkdir(parents=True, exist_ok=True)
+    size = int(np.prod(shape)) * dtype.itemsize
+    if shutil.disk_usage(directory).free < size + 2**30:
+        raise TrainingDataError("training_feature_storage_insufficient_disk")
+    with tempfile.NamedTemporaryFile(dir=directory, prefix="features-", suffix=".dat", delete=False) as handle:
+        path = Path(handle.name)
+    try:
+        storage = np.memmap(path, mode="w+", shape=shape, dtype=dtype)
+    except Exception:
+        path.unlink(missing_ok=True)
+        raise
+    weakref.finalize(storage, _remove_feature_storage, storage._mmap, path)
+    return storage
 
 
 def read_training_parquet(
@@ -183,18 +238,24 @@ def read_training_parquet(
     *,
     columns: Sequence[str],
     era_col: str,
+    target_col: str | None = None,
     eras: Sequence[object] | None = None,
     keep_validation_nulls: bool = False,
     required_columns: Sequence[str] = (),
     row_ids: pd.Index | None = None,
     id_col: str | None = None,
+    feature_storage_dir: Path | None = None,
+    labeled_only: bool = False,
 ) -> pd.DataFrame:
     """Read ordered sources with one final allocation per feature dtype.
 
-    Each source tuple is (path, validation_only). With an era filter, preserve
+    Each source tuple is (path, validation_only). Validation sources also admit
+    test rows with a mature target_col when supplied. With an era filter, preserve
     the existing Arrow-filtered fold semantics; whole-source reads preserve the
     pandas index through validation filtering. No global pandas/Arrow options
     are changed, and returned columns keep their ordinary NumPy/pandas dtypes.
+    An explicit feature_storage_dir uses temporary disk-backed buffers, removed
+    when the last array view is released. Callers own process resource limits.
     """
     selected = list(dict.fromkeys(columns))
     sources: list[_Source] = []
@@ -206,6 +267,7 @@ def read_training_parquet(
                 eras=eras,
                 era_col=era_col,
                 keep_validation_nulls=keep_validation_nulls,
+                target_col=target_col,
             )
             for path, validation_only in source_specs
         ]
@@ -236,7 +298,9 @@ def read_training_parquet(
                 include_index=eras is None,
             )
             if row_ids is not None:
-                if id_col and id_col in source.metadata.columns:
+                if isinstance(row_ids, pd.MultiIndex) and id_col and id_col in source.metadata.columns:
+                    ids = pd.MultiIndex.from_frame(source.metadata[[era_col, id_col]])
+                elif id_col and id_col in source.metadata.columns:
                     ids = pd.Index(source.metadata[id_col])
                 elif id_col and source.metadata.index.name == id_col:
                     ids = source.metadata.index
@@ -244,6 +308,16 @@ def read_training_parquet(
                     raise TrainingDataError(f"training_data_id_col_not_found:{id_col}")
                 source.row_mask = ids.isin(row_ids)
                 source.metadata = source.metadata.loc[source.row_mask]
+            if labeled_only:
+                if target_col is None:
+                    raise TrainingDataError("training_labeled_read_requires_target")
+                targets = pd.to_numeric(source.metadata[target_col], errors="coerce")
+                labeled = np.isfinite(targets.to_numpy(dtype=float, na_value=np.nan))
+                if source.row_mask is None:
+                    source.row_mask = labeled
+                else:
+                    source.row_mask[np.flatnonzero(source.row_mask)] = labeled
+                source.metadata = source.metadata.iloc[np.flatnonzero(labeled)]
         if eras is not None:
             sources = [source for source in sources if source.metadata is not None and len(source.metadata)]
         if not sources:
@@ -284,9 +358,9 @@ def read_training_parquet(
         for dtype, names in dtype_columns.items():
             # Column-major storage keeps each Parquet column contiguous. Views
             # handed to pandas own this single buffer; no feature concat follows.
-            storage = np.empty((len(names), len(metadata)), dtype=dtype)
+            storage = _feature_storage((len(names), len(metadata)), dtype, feature_storage_dir)
             _fill_features(sources, names, storage)
-            arrays.update({name: storage[index] for index, name in enumerate(names)})
+            arrays.update({name: np.asarray(storage[index]) for index, name in enumerate(names)})
 
         ordered = {name: arrays[name] for name in selected if name in arrays}
         return pd.DataFrame(ordered, index=metadata.index, copy=False)

@@ -38,9 +38,9 @@ from numereng.features.experiments import (
     freeze_experiment_holdout,
     get_experiment,
     merge_experiment_metadata,
-    score_experiment_round,
     train_experiment,
 )
+from numereng.features.scoring.batch_service import score_run_batch
 from numereng.features.store import index_run, resolve_store_root
 from numereng.features.telemetry import bind_launch_metadata
 from numereng.features.training.errors import TrainingError
@@ -319,7 +319,6 @@ def _train_and_score(
 ) -> tuple[str, float | None, float | None, float | None]:
     """Train one config, materialize deferred scoring, and read back its metrics from the report/disk."""
     boundary.assert_model_baseline_identity(experiment, load_training_config_json(config_path))
-    reused = False
     pending = state.get("pending_round")
     saved = _pending_seed_outcome(state, seed_key)
     pending_run_id = ar_types.optional_str(saved.get("run_id")) if saved is not None else None
@@ -332,7 +331,6 @@ def _train_and_score(
             predictions_path=run_dir / "artifacts" / "predictions" / "predictions.parquet",
             results_path=run_dir / "results.json",
         )
-        reused = True
     else:
         intended_run_id = boundary.intended_run_id(config_path)
         state["_pending_run_id"] = intended_run_id
@@ -356,7 +354,6 @@ def _train_and_score(
                         saved["status"] = "launch_failed"
                         _persist_pending_seed_outcome(experiment, state, seed_key, saved)
                     raise
-                reused = True
     state["_pending_run_id"] = trained.run_id
     if isinstance(pending, dict):
         saved = _pending_seed_outcome(state, seed_key) or {}
@@ -368,18 +365,13 @@ def _train_and_score(
     # was requested and idempotent once frozen.
     freeze_experiment_holdout(store_root=root, experiment_id=experiment.experiment_id, run_id=trained.run_id)
     boundary.assert_model_baseline_identity(experiment, load_training_config_json(config_path))
-    if (
-        not reused
-        or context.run_primary_metric_from_disk(root=root, run_id=trained.run_id, experiment=experiment) is None
-    ):
+    if context.run_primary_metric_from_disk(root=root, run_id=trained.run_id, experiment=experiment) is None:
         with bind_launch_metadata(source="feature.agentic_research.score_round", operation_type="run", job_type="run"):
-            score_experiment_round(
-                store_root=root, experiment_id=experiment.experiment_id, round=round_label, stage=ar_types.SCORING_STAGE
-            )
+            score_run_batch(run_ids=(trained.run_id,), store_root=root, stage=ar_types.SCORING_STAGE)
     report = _safe_report(root=root, experiment_id=experiment.experiment_id)
     row = context.row_for_run(report, trained.run_id)
     metrics = context.load_run_metrics(root=root, run_id=trained.run_id)
-    metric_value = getattr(row, ar_types.PRIMARY_METRIC_FIELD) if row is not None else None
+    metric_value = row.metric_value if row is not None else None
     if metric_value is None:
         metric_value = context.metric_from_metrics(metrics, context.primary_metric(experiment))
     metric_value = ar_types.optional_float(metric_value)
@@ -482,7 +474,7 @@ def _finalize_round(
         extra_lines.append("- per-seed results:")
         extra_lines.extend(
             f"  - seed {o.get('seed')}: status={o['status']} run_id={o.get('run_id') or 'none'} "
-            f"{ar_types.PRIMARY_METRIC_FIELD}={o['metric'] if o.get('metric') is not None else 'none'}"
+            f"metric={o['metric'] if o.get('metric') is not None else 'none'}"
             for o in outcomes
         )
     memory.write_round_markdown(experiment, primary_entry, memo=memo, extra_lines=extra_lines or None)
@@ -1105,11 +1097,15 @@ def _prepare_program_startup(
 def _resolve_catalog(experiment: ExperimentRecord, payload: dict[str, object]) -> dict[str, object]:
     """Use an explicitly authored target while preserving historical default evaluations."""
     target = experiment.metadata.get(ar_types.EVALUATION_TARGET_METADATA_KEY)
-    if target is None:
-        return boundary.resolve_research_catalog(payload)
-    if not isinstance(target, str) or not target.strip():
+    if target is not None and (not isinstance(target, str) or not target.strip()):
         raise AgenticResearchValidationError("agentic_research_evaluation_target_invalid")
-    return boundary.resolve_research_catalog(payload, evaluation_target=target)
+    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    frozen_metric = evaluation.get("primary_metric") if isinstance(evaluation, dict) else None
+    return boundary.resolve_research_catalog(
+        payload,
+        evaluation_target=target,
+        frozen_primary_metric=frozen_metric if isinstance(frozen_metric, str) else None,
+    )
 
 
 def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path | None) -> None:
@@ -1153,10 +1149,15 @@ def _compare_resume_identity(experiment: ExperimentRecord, *, config: str | Path
         holdout.verify_fingerprint(
             spec, era_order=tuple(str(era) for era in ar_types.as_list(resolved_evaluation.get("population_eras")))
         )
+    # Resuming must retain the objective selected when the experiment was created.
+    resolved_evaluation["primary_metric"] = current_evaluation.get("primary_metric")
     boundary.refresh_evaluation_partition(resolved_evaluation, spec)
     identity_keys = {
         "population_fingerprint",
         "dataset_fingerprints",
+        "scoring_contract",
+        "scoring_source_fingerprints",
+        "population_policy",
         "model_baseline",
         "model_baseline_source",
         "excluded_model_validation_eras",

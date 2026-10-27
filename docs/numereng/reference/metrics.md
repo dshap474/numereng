@@ -72,7 +72,13 @@ Current rules:
 - benchmark and meta-model joins require strict era alignment
 - benchmark diagnostics score only overlapping rows
 - meta metrics are emitted whenever there is usable overlap
-- feature-heavy diagnostics are stage-driven: `post_training_core` omits FNC, while `post_training_full` and `all` include it
+- Classic runs compute FNC once after all folds finish, including when other scoring is disabled or deferred to a round. Unity retains its separate NCORR workflow.
+- `post_training_full` and `all` compute FNC; `run score --stage fnc` adds only FNC and preserves existing non-FNC metrics and series. A lighter rescore retains FNC only when its prediction, target, feature-source and population provenance still match; otherwise it recomputes FNC, and if that fails it keeps the core metrics and marks FNC failed instead of reusing stale values.
+- FNC uses the installed official `numerai_tools.scoring.feature_neutral_corr` definition and `fncv3_features`. Neutralization is reused across scoring targets only when their eligible rows match exactly; target-dependent missing values get separate calculations.
+- Eras with at most `feature_count + 1` eligible rows or constant predictions have unavailable FNC; they are excluded from summaries. With 400 neutralizers, at least 402 eligible rows are required. If no era qualifies, FNC is unavailable.
+- Automatic Classic core scoring and FNC run independently; an FNC failure never removes successful core metrics or changes the core scoring status. FNC-only summaries use `fnc_summary.parquet` and do not mark the full scoring stage complete; an FNC-only pass leaves a deferred or failed core scoring status unchanged.
+- Prediction IDs define the scoring population; feature joins require complete coverage and matching eras. Frozen holdout exclusions still apply. Missing required inputs produce an explicit scoring failure, never a zero score.
+- `score_provenance.json.fnc` records the library version, source paths, prediction hash, feature-source file metadata, targets, evaluation kind and any era filter.
 - `baseline_corr` itself is no longer persisted as a run metric; payout-target benchmark CORR is read from the shared active-benchmark artifact when available, or computed transiently for delta fallback
 
 ## Dashboard Contract
@@ -91,4 +97,12 @@ Aliased target families remain available in `metrics.json` even when the dashboa
 
 ## Special Case: `full_history_refit`
 
-`full_history_refit` is final-fit only. It does not emit validation metrics because there is no scored validation window.
+`full_history_refit` is final-fit only. All of its scores, including Jupiter metrics and Classic FNC, are in-sample diagnostics. Both inline and deferred scoring record top-level `score_provenance.json.evaluation_kind: in_sample`; other training runs record `out_of_sample`. FNC records the same label in its own provenance. In-sample metrics must not be compared to validation scores as validation evidence, and automatic champion selection excludes these runs.
+
+The dashboard reads canonical FNC metrics first and uses target-checked saved full-scoring summaries for historical runs. Missing FNC remains unavailable; it is never inferred as zero.
+
+## Jupiter Coverage
+
+For v6 datasets, omitted `data.scoring_targets` defaults to `target_jupiter_60` in both training and later scoring. Classic retains its run-target plus `target_ender_20` default.
+
+Jupiter scoring requires complete date-and-ticker coverage for targets and neutralizers. A wholly absent benchmark or meta-model date leaves only its contribution metric unavailable; NCORR still scores that date. Partially covered dates, duplicate identities and nonfinite benchmark or meta-model values remain errors. `joins.dates` records per-date availability and eligible target counts; each metric summary reports its own `n_dates`. Fold diagnostics retain dates without contributions and summarize each metric over its available observations. Frozen research benchmark populations and holdout exclusions remain enforced.

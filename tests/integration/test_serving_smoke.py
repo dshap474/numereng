@@ -10,7 +10,7 @@ from numerai_tools.submissions import validate_submission_numerai
 
 import numereng.api as api_module
 import numereng.features.serving.service as serving_service_module
-import numereng.features.training.service as training_service_module
+import numereng.features.training._pipeline as training_pipeline_module
 from numereng.api.contracts import TrainRunRequest
 
 
@@ -177,6 +177,7 @@ def test_serve_live_build_multi_component_submission_smoke(monkeypatch: pytest.M
         api_module.ServePackageCreateRequest(
             experiment_id="exp-1",
             package_id="pkg-1",
+            data_version="v5.2",
             components=[
                 api_module.ServeComponentRequest(component_id="a", weight=0.6, config_path=str(config_a)),
                 api_module.ServeComponentRequest(component_id="b", weight=0.4, config_path=str(config_b)),
@@ -214,7 +215,7 @@ def test_serve_pickle_build_roundtrip_from_run_backed_package(monkeypatch: pytes
     client = _FakeServingClient()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(serving_service_module, "create_serving_client", lambda: client)
-    monkeypatch.setattr(training_service_module, "create_training_data_client", lambda: client)
+    monkeypatch.setattr(training_pipeline_module, "create_training_data_client", lambda: client)
     config_path = _write_config(
         tmp_path,
         name="lgbm_component",
@@ -238,6 +239,7 @@ def test_serve_pickle_build_roundtrip_from_run_backed_package(monkeypatch: pytes
         api_module.ServePackageCreateRequest(
             experiment_id="exp-1",
             package_id="pkg-1",
+            data_version="v5.2",
             components=[
                 api_module.ServeComponentRequest(
                     component_id="lgbm",

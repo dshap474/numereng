@@ -12,7 +12,7 @@
 		onCopy,
 		copyStatus = 'idle',
 		copiedPath = null
-	} = $props<{
+	}: {
 		item: NumeraiDocNode;
 		depth?: number;
 		selectedPath: string;
@@ -22,7 +22,7 @@
 		onCopy: (path: string) => void;
 		copyStatus?: 'idle' | 'copied' | 'error';
 		copiedPath?: string | null;
-	}>();
+	} = $props();
 
 	function isSelected(path: string | null): boolean {
 		return path === selectedPath;

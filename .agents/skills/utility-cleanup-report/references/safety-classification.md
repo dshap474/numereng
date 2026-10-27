@@ -32,10 +32,9 @@ PROTECTED / NEEDS HUMAN JUDGMENT. Derived from the 2026-07-31 cleanup session.
   `__RESEARCH_MEMORY__/experiments/<id>/` AND its EXPERIMENT.md marks it
   complete/closed/stopped. Prerequisites before recommending deletion:
   1. Archive all small run metadata first (files < 10MB: run.json, summaries, scoring
-     metrics, logs) into a per-experiment zip pulled to the Mac at
-     `.numereng/experiments/_archive/pc_run_metadata/`. Do not trust
-     `remote experiment pull --mode scoring` alone — runs with stale non-FINISHED
-     status (e.g. after a PC reboot) materialize nothing.
+     metrics, logs) into a per-experiment zip at
+     `.numereng/experiments/_archive/pc_run_metadata/` on the PC. Runs with stale
+     non-FINISHED status (e.g. after a PC reboot) need their metadata archived by hand.
   2. Deletion must go through utility-store-ops (`reset_experiment_runs.py` /
      `reset_runs.py` dry-run → execute), never raw `rm`, then `store doctor`.
 - Exclude from the recommendation any run IDs that are protected per the rules above,

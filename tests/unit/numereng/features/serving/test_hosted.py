@@ -350,11 +350,13 @@ def test_build_pickled_predictor_rejects_missing_live_benchmark_at_predict_time(
         predictor(live, pd.DataFrame({"id": ["live_1", "live_2"], "v50_lgbm_ct_blend": [0.25, 0.75]}))
 
 
-def test_build_pickled_predictor_rejects_neutralized_packages(tmp_path: Path) -> None:
+def test_build_pickled_predictor_requires_explicit_neutralizer_columns(tmp_path: Path) -> None:
     model = _load_custom_model(tmp_path, source=_ERA_AWARE_MODEL, name="era_aware")
     component = _component(model=model, baseline_predictions_path=_write_benchmark_provenance(tmp_path))
 
-    with pytest.raises(ServingUnsupportedConfigError, match="serving_model_upload_neutralization_not_supported"):
+    with pytest.raises(
+        ServingUnsupportedConfigError, match="serving_model_upload_neutralization_requires_explicit_unique_columns"
+    ):
         build_pickled_predictor(
             fitted_components=(component,),
             blend_rule=ServingBlendRule(),
@@ -553,3 +555,100 @@ def test_hosted_component_blockers_rejects_models_without_predict(tmp_path: Path
     blockers = hosted_component_blockers(component=component, data_version="v5.3")
 
     assert any(item.startswith("serving_model_upload_model_type_not_supported") for item in blockers)
+
+
+# --------------------------------------------------------------------------- #
+# Hosted final neutralization parity and input rejection
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("proportion", [0.0, 0.25, 0.5, 1.0])
+@pytest.mark.parametrize("rank_output", [False, True])
+def test_hosted_neutralization_matches_native_after_serialization(
+    tmp_path: Path, proportion: float, rank_output: bool
+) -> None:
+    import numpy as np
+
+    from numereng.features.feature_neutralization.service import neutralize_prediction_frame
+
+    model = _load_custom_model(tmp_path, source=_LRU_CACHE_MODEL, name="neutralized")
+    component = _component(model=model, feature_cols=("feature_a",))
+    # Interleaved eras and non-default index catch grouping/order mistakes. The
+    # selected features are not model inputs and include collinear/constant data.
+    rng = np.random.default_rng(31)
+    live = pd.DataFrame(
+        {
+            "id": [f"r{i}" for i in range(80)],
+            "era": ["0002", "0001"] * 40,
+            "feature_a": rng.integers(0, 5, size=80),
+            "feature_n": rng.integers(0, 5, size=80).astype(float),
+            "feature_constant": np.ones(80),
+        },
+        index=np.arange(80)[::-1] + 200,
+    )
+    live["feature_duplicate"] = live.feature_n
+    columns = ("feature_n", "feature_duplicate", "feature_constant")
+    build = build_pickled_predictor(
+        fitted_components=(component,),
+        blend_rule=ServingBlendRule(),
+        neutralization=ServingNeutralizationSpec(
+            enabled=True, proportion=proportion, neutralizer_cols=columns, rank_output=rank_output
+        ),
+        pickle_path=tmp_path / "neutralized.pkl",
+        data_version="v5.3",
+    )
+    predictor = _load_without_numereng(build.pickle_path.read_bytes())
+    actual = predictor(live)
+    base = live[["era", "id"]].reset_index(drop=True)
+    base["prediction"] = (live.feature_a * 2).groupby(live.era).rank(pct=True).to_numpy()
+    expected = neutralize_prediction_frame(
+        predictions=base,
+        neutralizers=live.reset_index(drop=True),
+        neutralizer_cols=columns,
+        proportion=proportion,
+        mode="era",
+        rank_output=rank_output,
+    )
+    np.testing.assert_allclose(actual.prediction, expected.prediction, atol=1e-12, rtol=0)
+    assert actual.index.equals(live.index)
+    assert not any("numerai" in requirement for requirement in build.python_requirements)
+    for invalid in [np.nan, np.inf, -np.inf]:
+        bad = live.copy()
+        bad.loc[bad.index[0], "feature_n"] = invalid
+        with pytest.raises(ValueError, match="nonfinite_input"):
+            predictor(bad)
+    with pytest.raises(ValueError, match="columns_missing"):
+        predictor(live.drop(columns="feature_n"))
+    duplicate = live.copy()
+    duplicate.iloc[2, duplicate.columns.get_loc("id")] = duplicate.iloc[0].id
+    with pytest.raises(ValueError, match="keys_invalid"):
+        predictor(duplicate)
+
+
+def test_hosted_neutralization_supports_live_index_without_era(tmp_path: Path) -> None:
+    import numpy as np
+
+    from numereng.features.feature_neutralization.service import neutralize_prediction_frame
+
+    model = _load_custom_model(tmp_path, source=_LRU_CACHE_MODEL, name="live_neutralized")
+    build = build_pickled_predictor(
+        fitted_components=(_component(model=model, feature_cols=("feature_a",)),),
+        blend_rule=ServingBlendRule(),
+        neutralization=ServingNeutralizationSpec(enabled=True, proportion=0.5, neutralizer_cols=("feature_n",)),
+        pickle_path=tmp_path / "live.pkl",
+        data_version="v5.3",
+    )
+    live = pd.DataFrame(
+        {"feature_a": [0.0, 1.0, 2.0, 4.0], "feature_n": [-1.0, -1.0, 1.0, 1.0]},
+        index=pd.Index(["a", "b", "c", "d"], name="id"),
+    )
+    actual = _load_without_numereng(build.pickle_path.read_bytes())(live)
+    base = live.reset_index().assign(era="live", prediction=live.feature_a.rank(pct=True).to_numpy())
+    expected = neutralize_prediction_frame(
+        predictions=base[["era", "id", "prediction"]],
+        neutralizers=base,
+        neutralizer_cols=("feature_n",),
+        proportion=0.5,
+        rank_output=True,
+    )
+    np.testing.assert_allclose(actual.prediction, expected.prediction, atol=1e-12)

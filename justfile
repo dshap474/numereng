@@ -7,6 +7,10 @@
 
 set shell := ["sh", "-cu"]
 
+# macOS: LightGBM loads Homebrew's libomp while torch bundles its own; two OpenMP runtimes in one
+# process segfault. Point dyld at torch's copy so both share it (set inline: SIP strips DYLD_* from sh).
+omp_env := if os() == "macos" { "DYLD_LIBRARY_PATH=\"$(echo " + justfile_directory() + "/.venv/lib/python3*/site-packages/torch/lib)\"" } else { "" }
+
 # List every public command; dev/kill manage the single Numereng dashboard stack.
 help:
     @just --list
@@ -39,14 +43,14 @@ test:
     uv run ruff format --check .
     uv run ruff check .
     uv run ty check
-    uv run pytest -q -m "not slow" --cov=numereng --cov=numereng_viz --cov-report=term-missing
+    {{omp_env}} uv run pytest -q -m "not slow" --cov=numereng --cov=numereng_viz --cov-report=term-missing
 
 # Run lint, types, and all Python tests with coverage.
 test-all:
     uv run ruff format --check .
     uv run ruff check .
     uv run ty check
-    uv run pytest -q --cov=numereng --cov=numereng_viz --cov-report=term-missing
+    {{omp_env}} uv run pytest -q --cov=numereng --cov=numereng_viz --cov-report=term-missing
 
 # Run the HPO smoke workflow.
 hpo-smoke:
@@ -87,54 +91,33 @@ readiness:
     test -f src/numereng/platform/remotes/profiles/README.md
     find docs/project/runbooks -maxdepth 1 -type f | grep -q .
 
-# Check tracked content for local artifacts, private paths, and secrets.
+# Check exportable tracked content (everything outside .oss-exclude) for local artifacts, private paths, and secrets.
 oss-preflight:
+    #!/usr/bin/env bash
+    set -euo pipefail
     echo "Running OSS preflight checks..."
-    forbidden=$(git ls-files --others --exclude-standard | grep -E '^(docs/numerai/forum/|viz/.*\.pid$|.*__pycache__/|.*\.py[co]$)' || true); \
-    if [ -n "$forbidden" ]; then \
-        echo "FAIL: non-ignored generated/local files detected:"; \
-        echo "$forbidden"; \
-        exit 1; \
+    public=$(mktemp); trap 'rm -f "$public"' EXIT
+    if [ -f .oss-exclude ]; then
+        git ls-files | grep -vxF -f <(git ls-files -ci --exclude-from=.oss-exclude) > "$public" || true
+    else
+        git ls-files > "$public"
     fi
-    tracked_generated=$(git ls-files | grep -E '(^|/)(__pycache__/|\.mypy_cache/|\.pytest_cache/|\.ruff_cache/|.*\.py[co]$|docs/numerai/forum/|docs/numerai/community/numerai-council-of-elders/episodes/|docs/numerai/community/numerai-council-of-elders/shorts/|viz/.*\.pid$|docs/numerai/\.sync-meta\.json$)' || true); \
-    if [ -n "$tracked_generated" ]; then \
-        echo "FAIL: generated/cache files are tracked:"; \
-        echo "$tracked_generated"; \
-        exit 1; \
-    fi
-    tracked_remote_profiles=$(git ls-files 'src/numereng/platform/remotes/profiles/*.yaml' 'src/numereng/platform/remotes/profiles/*.yml' || true); \
-    if [ -n "$tracked_remote_profiles" ]; then \
-        echo "FAIL: real remote profile YAML files are tracked:"; \
-        echo "$tracked_remote_profiles"; \
-        exit 1; \
-    fi
-    tracked_env_files=$(git ls-files | grep -E '(^|/)\.env(\..+)?$' | grep -Ev '(^|/)\.env\.example$' || true); \
-    if [ -n "$tracked_env_files" ]; then \
-        echo "FAIL: .env-style files are tracked and must remain local-only:"; \
-        echo "$tracked_env_files"; \
-        exit 1; \
-    fi
-    absolute_path_hits=$(git grep -nI -E \
-        -e '/Users/[A-Za-z0-9._-]+/' \
-        -e '[A-Z]:\\\\Users\\\\[A-Za-z0-9._-]+\\\\' \
-        -e "\\b[A-Z][a-z]+'s PC\\b" \
-        -- . || true); \
-    if [ -n "$absolute_path_hits" ]; then \
-        echo "FAIL: machine-specific absolute paths found in tracked text files:"; \
-        echo "$absolute_path_hits"; \
-        exit 1; \
-    fi
-    secret_hits=$(git grep -nI -E \
-        -e 'AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}' \
-        -e 'gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}' \
-        -e 'sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z\-_]{35}' \
-        -e '-----BEGIN (RSA|EC|DSA|OPENSSH|PGP|PRIVATE) KEY-----' \
-        -- . || true); \
-    if [ -n "$secret_hits" ]; then \
-        echo "FAIL: high-confidence secret patterns found in tracked files:"; \
-        echo "$secret_hits"; \
-        exit 1; \
-    fi
+    fail() { echo "FAIL: $1"; echo "$2"; exit 1; }
+    public_grep() { tr '\n' '\0' < "$public" | xargs -0 grep -nIE "$@" 2>/dev/null || true; }
+    hits=$(grep '^src/numereng/features/allocation/custom_allocators/' "$public" | grep -v '/template_allocator.py$' || true)
+    [ -z "$hits" ] || fail "private allocators are exportable:" "$hits"
+    hits=$(git ls-files --others --exclude-standard | grep -E '^(docs/numerai/forum/|viz/.*\.pid$|.*__pycache__/|.*\.py[co]$)' || true)
+    [ -z "$hits" ] || fail "non-ignored generated/local files detected:" "$hits"
+    hits=$(grep -E '(^|/)(__pycache__/|\.mypy_cache/|\.pytest_cache/|\.ruff_cache/|.*\.py[co]$|docs/numerai/forum/|docs/numerai/community/numerai-council-of-elders/episodes/|docs/numerai/community/numerai-council-of-elders/shorts/|viz/.*\.pid$|docs/numerai/\.sync-meta\.json$)' "$public" || true)
+    [ -z "$hits" ] || fail "generated/cache files are tracked:" "$hits"
+    hits=$(grep -E '^src/numereng/platform/remotes/profiles/.*\.ya?ml$' "$public" || true)
+    [ -z "$hits" ] || fail "real remote profile YAML files are tracked:" "$hits"
+    hits=$(grep -E '(^|/)\.env(\..+)?$' "$public" | grep -Ev '(^|/)\.env\.example$' || true)
+    [ -z "$hits" ] || fail ".env-style files are tracked and must remain local-only:" "$hits"
+    hits=$(public_grep -e '/Users/[A-Za-z0-9._-]+/' -e '[A-Z]:\\\\Users\\\\[A-Za-z0-9._-]+\\\\' -e "\\b[A-Z][a-z]+'s PC\\b")
+    [ -z "$hits" ] || fail "machine-specific absolute paths found in tracked text files:" "$hits"
+    hits=$(public_grep -e 'AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}' -e 'gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{60,}' -e 'sk-[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z\-_]{35}' -e '-----BEGIN (RSA|EC|DSA|OPENSSH|PGP|PRIVATE) KEY-----')
+    [ -z "$hits" ] || fail "high-confidence secret patterns found in tracked files:" "$hits"
     echo "PASS: OSS preflight checks passed."
 
 # Run OSS preflight and the dependency vulnerability audit.

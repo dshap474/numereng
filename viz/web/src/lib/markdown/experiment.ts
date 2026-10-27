@@ -12,6 +12,7 @@ export interface ExperimentDocParseResult {
 export interface ExperimentDocStats {
 	totalRuns: number;
 	completedRuns: number;
+	failedRuns: number;
 	roundCount: number;
 	studyCount: number;
 	ensembleCount: number;

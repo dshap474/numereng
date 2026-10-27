@@ -40,13 +40,13 @@ This mirror is intentional for repo-clone use. Follow `docs/numerai/SYNC_POLICY.
 - `.numereng/datasets/`: local Numerai datasets, downsampled artifacts, baselines
 - `.numereng/cache/`: runtime caches, pulled cloud archives, remote/cache state
 - `.numereng/tmp/`: managed scratch paths
-- `.numereng/remote_ops/`: remote orchestration state
+- `.numereng/remote_ops/`: experiment run-plan state
 - `docs/numerai/`: tracked synced Numerai docs mirror for local browsing; see `docs/numerai/SYNC_POLICY.md`
 - `src/numereng/features/models/custom_models/`: default custom model discovery root
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md`: user-authored research intent for `research run`
 - `src/numereng/agentic_research/prompts/agent.md`: internal operating prompt for program-based research
-- `src/numereng/platform/remotes/profiles/`: local-only remote profile directory; keep real YAMLs gitignored
-- `.agents/skills/`: tracked agent skills; packaged subset listed in `.agents/skills/SHIPPED.txt`
+- `src/numereng/platform/remotes/profiles/`: local-only read-only dashboard monitoring profiles; keep real YAMLs gitignored
+- `.agents/skills/`: tracked agent skills; packaged subset listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`
 
 ## Local-Only Surfaces
 - `.numereng/`
@@ -67,15 +67,19 @@ This mirror is intentional for repo-clone use. Follow `docs/numerai/SYNC_POLICY.
 - Use `serve ...` when freezing a production model bundle, rebuilding live predictions, or preparing a Numerai model upload.
 - Use `run submit` when a submit-ready parquet or run artifact already exists.
 - Use `submissions calibration update` to pull resolved live rounds from Numerai and rebuild the local-BMC200-vs-live calibration dashboard artifacts; see the `numerai-submissions-ops` skill for the refresh/materialize/update commands and the resolved-round gating.
-- Use `remote ...` for SSH-driven remote repo sync, experiment launch, pullback, and maintenance.
 - Use `cloud ...` for EC2, managed AWS, or Modal workflows.
 - Use `store ...` when the filesystem artifacts and SQLite index need repair or reconciliation.
 - Use `monitor snapshot` and `just dev` / `numereng viz` for read-only monitoring.
 
+## Windows Full-Feature LightGBM
+- For full-feature CPU LightGBM CV or full-history refits on Windows, follow [the validated workflow](docs/numereng/windows-full-feature-lgbm.md) and use `scripts/lgbm_cpu/launch.py --native <validated-build> --config <experiment-config> --work <fresh-attempt>`.
+- Reuse the validated isolated LightGBM runtime. Rebuild and rerun native parity validation when its inputs change. The ordinary `experiment train` / `run train` commands do not automatically select this runtime or apply the process-memory guards.
+- Keep the 22 GiB aggregate memory cap, 4 GiB free-RAM stop, source freezing and parity checks. Do not retry the stock full-history build or raise the cap to bypass a failure. Larger populations or model settings require fresh capacity evidence.
+
 ## Default Agent Loop
 1. Confirm the user’s current experiment or create one with `numereng experiment create`.
 2. Keep configs under `.numereng/experiments/<id>/configs/` when the work belongs to an experiment.
-3. Train with `experiment train` for tracked experiment work, or `run train` for a one-off run.
+3. Train with `experiment train` for tracked experiment work, or `run train` for a one-off run; use the guarded workflow above for full-feature Windows CPU LightGBM.
 4. Materialize deferred scoring with `run score` or `experiment score-round` when needed.
 5. Review results with `experiment report`, `monitor snapshot`, or the dashboard.
 6. Use `serve` or `run submit` only after validating the winning run or model bundle.
@@ -92,9 +96,7 @@ This mirror is intentional for repo-clone use. Follow `docs/numerai/SYNC_POLICY.
 - `experiment train` is the correct path for experiment-linked round scoring policies.
 - `research run` is self-initializing. New experiments take a literal `agentic_research/PROGRAM.md`, `--config`, and `--budget-rounds`; the agent proposes train/finish and the harness validates, trains, scores, and resumes.
 - `serve pickle build` and `serve pickle upload` are stricter than local live builds; do not assume local success implies hosted-upload success.
-- Remote and cloud commands can create or pull runtime state; confirm the target experiment or run before launching them.
-- `remote experiment pull` requires explicit `--mode scoring|full`; use `scoring` for metrics/reporting artifacts only.
-- Use `--mode full` only when prediction parquets are needed for submit, ensemble, package, or local rescore work.
+- Cloud commands can create or pull runtime state; confirm the target experiment or run before launching them.
 - If a change touches tracked repo content, run `just oss-preflight` and `just readiness` before treating the work as clean.
 
 ## High-Signal Commands

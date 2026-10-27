@@ -72,11 +72,6 @@ if [ ! -d "$VIZ_WEB/node_modules" ]; then
 	(cd "$VIZ_WEB" && npm install --include=dev)
 fi
 
-if [ "${DEV_BOOTSTRAP_REMOTES:-1}" = 1 ]; then
-	(cd "$ROOT_DIR" && uv run numereng remote bootstrap-viz --workspace "$ROOT_DIR" > "$VIZ_DIR/bootstrap.log" 2>&1)
-	cat "$VIZ_DIR/bootstrap.log"
-fi
-
 # On failure, stop only the owned services created by this attempt.
 trap '"$ROOT_DIR/scripts/dev-stop.sh"' EXIT
 trap 'exit 1' HUP INT TERM

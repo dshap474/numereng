@@ -13,7 +13,7 @@ import pytest
 from pandas.testing import assert_frame_equal
 
 import numereng.api as api_module
-import numereng.features.training.service as training_service_module
+import numereng.features.training._pipeline as training_pipeline_module
 from numereng.api.contracts import TrainRunRequest
 from numereng.features.scoring.metrics import summarize_prediction_file_with_scores
 
@@ -155,6 +155,7 @@ def _build_training_config(
                 "bagging_seed": 13,
                 "data_random_seed": 13,
                 "deterministic": True,
+                "device_type": "cpu",
                 "force_col_wise": True,
                 "num_threads": 1,
                 "verbose": -1,
@@ -208,9 +209,9 @@ def test_run_training_materialized_smoke_indexes_and_writes_artifacts(
     )
     _write_config(config_path, config_payload)
 
-    monkeypatch.setattr(training_service_module, "create_training_data_client", lambda: _NoDownloadClient())
+    monkeypatch.setattr(training_pipeline_module, "create_training_data_client", lambda: _NoDownloadClient())
     monkeypatch.setattr(
-        training_service_module,
+        training_pipeline_module,
         "load_features",
         lambda client, data_version, feature_set, dataset_variant="non_downsampled": dataset.features,
     )
@@ -246,7 +247,9 @@ def test_run_training_materialized_smoke_indexes_and_writes_artifacts(
     assert "post_training_core" in cast(list[str], scoring_block["refreshed_stages"])
     run_results = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
     run_metrics = cast(dict[str, object], run_results["metrics"])
-    assert "fnc" not in run_metrics
+    assert "corr" in run_metrics
+    assert "fnc" in run_metrics
+    assert scoring_block["fnc"] == {"status": "succeeded"}
     assert "feature_exposure" not in run_metrics
 
     db_path = store_root / "numereng.db"
@@ -290,9 +293,9 @@ def test_run_training_defaults_post_training_scoring_to_none(
         ),
     )
 
-    monkeypatch.setattr(training_service_module, "create_training_data_client", lambda: _NoDownloadClient())
+    monkeypatch.setattr(training_pipeline_module, "create_training_data_client", lambda: _NoDownloadClient())
     monkeypatch.setattr(
-        training_service_module,
+        training_pipeline_module,
         "load_features",
         lambda client, data_version, feature_set, dataset_variant="non_downsampled": dataset.features,
     )
@@ -311,11 +314,14 @@ def test_run_training_defaults_post_training_scoring_to_none(
     assert scoring_block["status"] == "deferred"
     assert scoring_block["reason"] == "post_training_scoring_disabled"
     assert scoring_block["requested_stage"] is None
-    assert cast(list[str], scoring_block["refreshed_stages"]) == []
+    assert cast(list[str], scoring_block["refreshed_stages"]) == ["fnc"]
+    assert scoring_block["fnc"] == {"status": "succeeded"}
     metrics_payload = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
-    assert metrics_payload["status"] == "deferred"
-    assert metrics_payload["reason"] == "post_training_scoring_disabled"
-    assert not (run_dir / "score_provenance.json").exists()
+    assert set(metrics_payload) == {"fnc"}
+    provenance = json.loads((run_dir / "score_provenance.json").read_text(encoding="utf-8"))
+    assert provenance["fnc"]["status"] == "succeeded"
+    assert provenance["fnc"]["evaluation_kind"] == "out_of_sample"
+    assert (run_dir / "artifacts" / "scoring" / "fnc_summary.parquet").is_file()
 
 
 @pytest.mark.integration
@@ -384,9 +390,9 @@ def test_parallel_memmap_outputs_match_single_worker(
     _write_features_metadata(tmp_path, dataset.features)
     _stage_default_dataset_root(tmp_path, dataset)
 
-    monkeypatch.setattr(training_service_module, "create_training_data_client", lambda: _NoDownloadClient())
+    monkeypatch.setattr(training_pipeline_module, "create_training_data_client", lambda: _NoDownloadClient())
     monkeypatch.setattr(
-        training_service_module,
+        training_pipeline_module,
         "load_features",
         lambda client, data_version, feature_set, dataset_variant="non_downsampled": dataset.features,
     )

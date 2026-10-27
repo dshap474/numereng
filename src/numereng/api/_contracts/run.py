@@ -21,6 +21,8 @@ class SubmissionRequest(WorkspaceBoundRequest):
     tournament: NumeraiTournament = "classic"
     run_id: str | None = None
     predictions_path: str | None = None
+    data_version: str | None = Field(default=None, pattern=r"^v\d+\.\d+(?:\.\d+)?$")
+    round_num: int | None = Field(default=None, gt=0)
     allow_non_live_artifact: bool = False
     neutralize: bool = False
     neutralizer_path: str | None = None

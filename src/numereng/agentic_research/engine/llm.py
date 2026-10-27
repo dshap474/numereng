@@ -1,4 +1,7 @@
-"""LLM prompt, transport, schema, and parser."""
+"""LLM prompt, proposal-only CLI transports, schema, and parser.
+
+USAGE: call_research_llm(prompt=prompt, artifact_dir=path, round_label="r001")
+"""
 
 from __future__ import annotations
 
@@ -54,6 +57,20 @@ PROGRAM_RESPONSE_SCHEMA: dict[str, object] = {
 _CODEX_PROPOSAL_ONLY_UNSUPPORTED = "agentic_research_codex_proposal_only_unsupported"
 _CODEX_NO_TOOL_FLAG = "--no-tools"
 _DROID_PROPOSAL_ONLY_UNSUPPORTED = "agentic_research_droid_proposal_only_unsupported"
+_CLAUDE_PROPOSAL_ARGS = [
+    "--print",
+    "--tools",
+    "",
+    "--safe-mode",
+    "--strict-mcp-config",
+    "--mcp-config",
+    '{"mcpServers":{}}',
+    "--no-session-persistence",
+    "--output-format",
+    "json",
+    "--system-prompt",
+    "You are a proposal-only research assistant. Use only the supplied prompt and evidence.",
+]
 
 
 def render_program_prompt(context: dict[str, object], *, program_text: str, agent_text: str | None = None) -> str:
@@ -85,11 +102,11 @@ def call_research_llm(
 
     ``schema`` defaults to the round decision schema; pass ``schema=None`` for a plain-text
     call (the closeout memo), which drops codex's ``--output-schema`` and droid's appended
-    JSON-Schema instruction so the model answers in markdown instead of a JSON envelope.
+    JSON-Schema instruction (also used by Claude Code) so the model answers in markdown.
 
-    The backend is the config's choice alone: ``active_model_source == "droid-exec"`` dispatches
-    to droid-exec, otherwise codex-exec. Codex is invoked only when a real no-tool flag exists;
-    a read-only sandbox is not enough and is never silently replaced by droid.
+    The backend is the config's choice alone: droid-exec, claude-code, or codex-exec.
+    Codex is invoked only when a real no-tool flag exists; a read-only sandbox is not
+    enough and no backend is silently substituted.
 
     When ``ACTIVE_MODEL_ROTATION`` is configured, research rounds (``round_label`` matching
     ``rNNN``) cycle through it by round number; non-round callers (e.g. closeout stages) keep
@@ -97,6 +114,15 @@ def call_research_llm(
     """
     assert_proposal_only_transport()
     config = load_openrouter_config().for_round(_research_round_number(round_label))
+    if config.active_model_source == "claude-code":
+        return _call_claude_code(
+            prompt=prompt,
+            artifact_dir=artifact_dir,
+            round_label=round_label,
+            config=config,
+            schema=schema,
+            timeout_seconds=timeout_seconds,
+        ), _source_label("claude-code", config)
     if config.active_model_source == "droid-exec":
         return _call_droid_exec(
             prompt=prompt,
@@ -126,6 +152,12 @@ def assert_proposal_only_transport() -> None:
 
 @lru_cache(maxsize=8)
 def _assert_proposal_only_transport(active_model_source: str, active_model: str | None) -> None:
+    if active_model_source == "claude-code":
+        help_text = _command_output([_resolve_executable("claude"), "--help"])
+        required = [arg for arg in _CLAUDE_PROPOSAL_ARGS if arg.startswith("--")]
+        if any(flag not in help_text for flag in [*required, "--effort"]):
+            raise ar_types.AgenticResearchError("agentic_research_claude_proposal_only_unsupported")
+        return
     if active_model_source == "droid-exec":
         executable = _resolve_executable("droid")
         help_text = _command_output([executable, "exec", "--help"])
@@ -366,6 +398,79 @@ def _parse_droid_envelope(stdout: str) -> str:
     if not isinstance(result, str) or not result.strip():
         raise ar_types.AgenticResearchError("agentic_research_droid_result_missing")
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Claude Code transport
+# --------------------------------------------------------------------------- #
+
+
+def _call_claude_code(
+    *,
+    prompt: str,
+    artifact_dir: Path,
+    round_label: str,
+    config: OpenRouterConfig,
+    schema: dict[str, object] | None,
+    timeout_seconds: float,
+) -> str:
+    """Call `claude -p` without tools, MCP, hooks, skills, or persisted sessions."""
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [_resolve_executable("claude"), *_CLAUDE_PROPOSAL_ARGS]
+    if config.active_model is not None:
+        cmd.extend(["--model", config.active_model])
+    if config.active_model_reasoning_effort is not None:
+        cmd.extend(["--effort", config.active_model_reasoning_effort])
+    full_prompt = prompt
+    if schema is not None:
+        # Native --json-schema adds a structured-output tool; keep the call tool-free.
+        full_prompt += (
+            "\n\nRespond with ONLY one JSON object (no prose, no code fences) that validates "
+            f"against this JSON Schema:\n{json.dumps(schema, indent=2)}"
+        )
+    try:
+        completed = subprocess.run(
+            cmd,
+            input=full_prompt,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            check=False,
+            timeout=timeout_seconds,
+        )
+    except subprocess.TimeoutExpired as exc:
+        error = f"agentic_research_claude_timeout:{int(timeout_seconds)}"
+        memory.write_failure_debug(artifact_dir=artifact_dir, round_label=round_label, prompt=prompt, error=error)
+        raise ar_types.AgenticResearchError(error) from exc
+    except FileNotFoundError as exc:
+        error = f"agentic_research_claude_executable_missing:{cmd[0]}"
+        memory.write_failure_debug(artifact_dir=artifact_dir, round_label=round_label, prompt=prompt, error=error)
+        raise ar_types.AgenticResearchError(error) from exc
+    try:
+        if completed.returncode != 0:
+            detail = (completed.stderr.strip() or completed.stdout.strip())[:500]
+            raise ar_types.AgenticResearchError(f"agentic_research_claude_failed:{completed.returncode}:{detail}")
+        try:
+            envelope = json.loads(completed.stdout)
+        except json.JSONDecodeError as exc:
+            raise ar_types.AgenticResearchError("agentic_research_claude_envelope_invalid") from exc
+        if not isinstance(envelope, dict):
+            raise ar_types.AgenticResearchError("agentic_research_claude_envelope_invalid")
+        if envelope.get("is_error"):
+            raise ar_types.AgenticResearchError(f"agentic_research_claude_error:{envelope.get('result')}")
+        result = envelope.get("result")
+        if not isinstance(result, str) or not result.strip():
+            raise ar_types.AgenticResearchError("agentic_research_claude_result_missing")
+        return result
+    except ar_types.AgenticResearchError as exc:
+        memory.write_failure_debug(artifact_dir=artifact_dir, round_label=round_label, prompt=prompt, error=str(exc))
+        raise
+
+
+# --------------------------------------------------------------------------- #
+# Executable discovery and Codex capability checks
+# --------------------------------------------------------------------------- #
 
 
 def _resolve_executable(name: str) -> str:

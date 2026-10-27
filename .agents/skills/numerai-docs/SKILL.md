@@ -1,5 +1,5 @@
 ---
-name: numerai-docs
+name: numereng::numerai-docs
 description: Search and summarize the local Numerai docs mirror and forum archive for tournament, scoring, data, model upload, staking, and community-reference questions.
 user-invocable: true
 ---

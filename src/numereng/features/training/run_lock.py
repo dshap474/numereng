@@ -1,4 +1,7 @@
-"""Run-directory lock helpers for deterministic training run IDs."""
+"""Exclusive run locks with conservative recovery after a local process dies.
+
+USAGE: lock = acquire_run_lock(run_dir=path, run_id=run_id, attempt_id=attempt_id)
+"""
 
 from __future__ import annotations
 
@@ -11,11 +14,19 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from filelock import BaseFileLock, FileLock, Timeout
+
 from numereng.features.training.errors import TrainingError
 
 RUN_LOCK_FILENAME = ".train.lock"
+RUN_GUARD_FILENAME = ".train.lock.guard"
 
 logger = logging.getLogger(__name__)
+
+
+# --------------------------------------------------------------------------- #
+# Exclusive acquisition and ownership
+# --------------------------------------------------------------------------- #
 
 
 @dataclass(frozen=True)
@@ -25,6 +36,7 @@ class RunLock:
     run_id: str
     path: Path
     metadata: dict[str, object]
+    process_lock: BaseFileLock | None = None
 
 
 def resolve_run_lock_path(run_dir: Path) -> Path:
@@ -43,6 +55,7 @@ def acquire_run_lock(
     run_dir: Path,
     run_id: str,
     attempt_id: str,
+    recover_stale: bool = False,
 ) -> RunLock:
     """Acquire exclusive run lock file for one deterministic run ID."""
     lock_path = resolve_run_lock_path(run_dir)
@@ -56,18 +69,39 @@ def acquire_run_lock(
         "created_at": datetime.now(UTC).isoformat(),
     }
 
+    # Serialize stale-marker recovery as well as normal acquisition. This kernel
+    # lock is released on process death; the metadata marker records its owner.
+    process_lock = FileLock(run_dir / RUN_GUARD_FILENAME, timeout=0)
     try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError as exc:
+        process_lock.acquire()
+    except Timeout as exc:
         existing = read_run_lock(lock_path)
         owner = _lock_owner_label(existing)
         raise TrainingError(f"training_run_lock_exists:{run_id}:{owner}") from exc
-
-    payload = json.dumps(metadata, indent=2, sort_keys=True)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(f"{payload}\n")
-
-    return RunLock(run_id=run_id, path=lock_path, metadata=metadata)
+    try:
+        if lock_path.exists():
+            existing = read_run_lock(lock_path)
+            pid = existing.get("pid")
+            if (
+                recover_stale
+                and existing.get("host") == socket.gethostname()
+                and isinstance(pid, int)
+                and pid > 0
+                and not is_pid_alive(pid)
+            ):
+                lock_path.unlink()
+        try:
+            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError as exc:
+            owner = _lock_owner_label(read_run_lock(lock_path))
+            raise TrainingError(f"training_run_lock_exists:{run_id}:{owner}") from exc
+        payload = json.dumps(metadata, indent=2, sort_keys=True)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(f"{payload}\n")
+        return RunLock(run_id=run_id, path=lock_path, metadata=metadata, process_lock=process_lock)
+    except BaseException:
+        process_lock.release()
+        raise
 
 
 def release_run_lock(lock: RunLock | None) -> None:
@@ -75,9 +109,18 @@ def release_run_lock(lock: RunLock | None) -> None:
     if lock is None:
         return
     try:
-        lock.path.unlink(missing_ok=True)
+        if read_run_lock(lock.path).get("attempt_id") == lock.metadata.get("attempt_id"):
+            lock.path.unlink(missing_ok=True)
     except Exception:
         logger.exception("failed to release run lock: %s", lock.path)
+    finally:
+        if lock.process_lock is not None:
+            lock.process_lock.release()
+
+
+# --------------------------------------------------------------------------- #
+# Owner metadata and liveness
+# --------------------------------------------------------------------------- #
 
 
 def read_run_lock(lock_path: Path) -> dict[str, object]:
@@ -110,8 +153,11 @@ def is_pid_alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
         return True
-    except OSError:
+    except ProcessLookupError:
         return False
+    except OSError:
+        # Permission errors or other inconclusive failures do not prove death.
+        return True
 
 
 def _windows_pid_alive(pid: int) -> bool:
@@ -121,7 +167,9 @@ def _windows_pid_alive(pid: int) -> bool:
 
     handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
     if handle == 0:
-        return ctypes.get_last_error() == 5
+        # ERROR_INVALID_PARAMETER is returned for a PID that does not exist.
+        # Access denied and other failures must not authorize stale recovery.
+        return ctypes.get_last_error() != 87
 
     try:
         exit_code = ctypes.c_ulong()

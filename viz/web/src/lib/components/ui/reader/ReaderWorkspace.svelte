@@ -2,12 +2,12 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 
-	let { sidebarWidthClass = 'w-[19rem]', contentClass = '', sidebar, children } = $props<{
+	let { sidebarWidthClass = 'w-[19rem]', contentClass = '', sidebar, children }: {
 		sidebarWidthClass?: string;
 		contentClass?: string;
 		sidebar?: Snippet;
 		children?: Snippet;
-	}>();
+	} = $props();
 </script>
 
 <div class="reader-workspace -m-8 -mt-14 md:-mt-8 flex h-dvh bg-background">

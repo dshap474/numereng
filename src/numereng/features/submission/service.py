@@ -12,6 +12,7 @@ from typing import Literal
 import pandas as pd
 from numerai_tools.submissions import validate_submission_numerai
 
+from numereng.config.datasets import is_unity
 from numereng.features.feature_neutralization import (
     NeutralizationMode,
     neutralize_predictions_file,
@@ -215,12 +216,21 @@ def _read_predictions_frame(predictions_path: Path) -> pd.DataFrame:
     raise SubmissionPredictionsFormatUnsupportedError("submission_predictions_format_unsupported")
 
 
-def _resolve_classic_live_dataset_name(*, client: SubmissionClient) -> str:
-    dataset_names = client.list_datasets()
+def _resolve_classic_live_dataset_name(
+    *, client: SubmissionClient, data_version: str | None = None, round_num: int | None = None
+) -> str:
+    dataset_names = client.list_datasets(round_num=round_num)
+    if data_version is not None:
+        dataset_name = f"{data_version}/live.parquet"
+        if not _CLASSIC_LIVE_DATASET_PATTERN.fullmatch(dataset_name) or dataset_name not in dataset_names:
+            raise SubmissionLiveUniverseUnavailableError(
+                f"submission_live_dataset_unavailable:{data_version}:{round_num}"
+            )
+        return dataset_name
     candidates = [
         item
         for item in dataset_names
-        if item.lower().endswith("/live.parquet") and not item.lower().startswith(("signals/", "crypto/"))
+        if item.lower().startswith("v5.") and _CLASSIC_LIVE_DATASET_PATTERN.fullmatch(item.lower())
     ]
     if not candidates:
         raise SubmissionLiveUniverseUnavailableError("submission_live_universe_unavailable")
@@ -239,8 +249,11 @@ def _classic_live_dataset_sort_key(dataset_name: str) -> tuple[int, int, int, st
     )
 
 
-def _load_classic_live_ids(*, client: SubmissionClient) -> pd.Series:
-    dataset_name = _resolve_classic_live_dataset_name(client=client)
+def _load_classic_live_ids(
+    *, client: SubmissionClient, data_version: str | None = None, round_num: int | None = None
+) -> pd.Series:
+    dataset_name = _resolve_classic_live_dataset_name(client=client, data_version=data_version, round_num=round_num)
+    id_col = "numerai_ticker" if data_version is not None and is_unity(data_version) else "id"
     try:
         with TemporaryDirectory(prefix="numereng-submit-live-") as tmp_dir:
             destination = Path(tmp_dir) / "live.parquet"
@@ -248,14 +261,15 @@ def _load_classic_live_ids(*, client: SubmissionClient) -> pd.Series:
                 client.download_dataset(
                     dataset_name,
                     dest_path=str(destination),
+                    round_num=round_num,
                 )
             )
-            frame = pd.read_parquet(local_path, columns=["id"])
+            frame = pd.read_parquet(local_path, columns=[id_col])
     except Exception as exc:
         raise SubmissionLiveUniverseUnavailableError("submission_live_universe_unavailable") from exc
-    if "id" not in frame.columns:
+    if id_col not in frame.columns or frame[id_col].isna().any() or frame[id_col].duplicated().any():
         raise SubmissionLiveUniverseUnavailableError("submission_live_universe_unavailable")
-    return frame["id"]
+    return frame[id_col]
 
 
 def _validate_predictions_live_eligible(
@@ -264,6 +278,8 @@ def _validate_predictions_live_eligible(
     tournament: NumeraiTournament,
     client: SubmissionClient,
     allow_non_live_artifact: bool,
+    data_version: str | None = None,
+    round_num: int | None = None,
 ) -> None:
     if allow_non_live_artifact:
         return
@@ -273,7 +289,13 @@ def _validate_predictions_live_eligible(
         return
 
     submission = _read_predictions_frame(predictions_path)
-    live_ids = _load_classic_live_ids(client=client)
+    live_ids = _load_classic_live_ids(client=client, data_version=data_version, round_num=round_num)
+    if data_version is not None and is_unity(data_version):
+        if list(submission.columns) not in (["numerai_ticker", "prediction"], ["numerai_ticker", "signal"]):
+            raise SubmissionRunPredictionsNotLiveEligibleError("submission_unity_headers_invalid")
+        # Reuse the official full-universe/value validator without altering the
+        # actual Unity upload schema or relaxing its coverage requirements.
+        submission = submission.rename(columns={"numerai_ticker": "id", "signal": "prediction"})
     try:
         validate_submission_numerai(live_ids, submission)
     except AssertionError as exc:
@@ -286,6 +308,8 @@ def submit_predictions_file(
     model_name: str,
     tournament: NumeraiTournament = "classic",
     client: SubmissionClient | None = None,
+    data_version: str | None = None,
+    round_num: int | None = None,
     allow_non_live_artifact: bool = False,
     neutralize: bool = False,
     neutralizer_path: str | Path | None = None,
@@ -296,6 +320,16 @@ def submit_predictions_file(
 ) -> SubmissionResult:
     """Submit one predictions file for a Numerai model name."""
     submission_client = create_submission_client(tournament=tournament) if client is None else client
+    current_round = getattr(submission_client, "get_current_round", None)
+    active_round = current_round() if callable(current_round) else None
+    if round_num is not None and active_round is not None and round_num != active_round:
+        raise SubmissionLiveUniverseUnavailableError("submission_round_not_active")
+    round_num = active_round if active_round is not None else round_num
+    if data_version is not None and is_unity(data_version):
+        if active_round is None:
+            raise SubmissionLiveUniverseUnavailableError("submission_unity_active_round_unavailable")
+        if data_version not in submission_client.model_upload_data_versions():
+            raise SubmissionLiveUniverseUnavailableError("submission_unity_not_open")
     resolved_predictions_path = _resolve_predictions_path(predictions_path)
     if neutralize:
         if neutralizer_path is None:
@@ -317,8 +351,12 @@ def submit_predictions_file(
         tournament=tournament,
         client=submission_client,
         allow_non_live_artifact=allow_non_live_artifact,
+        data_version=data_version,
+        round_num=round_num,
     )
     model_id = _resolve_model_id(model_name=model_name, client=submission_client)
+    if active_round is not None and callable(current_round) and current_round() != active_round:
+        raise SubmissionLiveUniverseUnavailableError("submission_round_changed_during_validation")
     submission_id = submission_client.upload_predictions(
         file_path=str(resolved_predictions_path),
         model_id=model_id,
@@ -339,6 +377,8 @@ def submit_run_predictions(
     tournament: NumeraiTournament = "classic",
     store_root: str | Path = ".numereng",
     client: SubmissionClient | None = None,
+    data_version: str | None = None,
+    round_num: int | None = None,
     allow_non_live_artifact: bool = False,
     neutralize: bool = False,
     neutralizer_path: str | Path | None = None,
@@ -350,6 +390,14 @@ def submit_run_predictions(
     """Resolve run artifacts and submit the discovered predictions file."""
     submission_client = create_submission_client(tournament=tournament) if client is None else client
     resolved_predictions_path = _resolve_run_predictions_path(store_root=Path(store_root), run_id=run_id)
+    manifest_path = Path(store_root) / "runs" / run_id / "run.json"
+    if manifest_path.is_file():
+        manifest = json.loads(manifest_path.read_text())
+        run_data = manifest.get("data", {})
+        run_version = run_data.get("data_version") or run_data.get("version")
+        if data_version is not None and run_version is not None and data_version != run_version:
+            raise SubmissionLiveUniverseUnavailableError("submission_run_data_version_mismatch")
+        data_version = data_version or run_version
     if neutralize:
         if neutralizer_path is None:
             raise ValueError("submission_neutralizer_path_required")
@@ -370,6 +418,8 @@ def submit_run_predictions(
         tournament=tournament,
         client=submission_client,
         allow_non_live_artifact=allow_non_live_artifact,
+        data_version=data_version,
+        round_num=round_num,
     )
 
     return SubmissionResult(

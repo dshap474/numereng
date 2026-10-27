@@ -12,11 +12,16 @@ from numereng.features.telemetry import (
 from numereng.features.telemetry import (
     reconcile_run_lifecycles,
 )
+from numereng_viz.allocation import AllocationRequest, replay_submissions
 from numereng_viz.monitor_snapshot import RemoteSnapshotCoordinator, build_monitor_snapshot, merge_monitor_snapshots
 from numereng_viz.remote_detail import RemoteDetailCoordinator
 from numereng_viz.store_adapter import PerEraCorrLoadResult, VizStoreAdapter
 
 TOP_METRIC_NAMES = [
+    "ncorr_mean",
+    "ncorr_sharpe",
+    "nmmc_mean",
+    "neutral_benchmark_contribution_mean",
     "bmc_last_200_eras_mean",
     "bmc_mean",
     "corr_sharpe",
@@ -55,6 +60,18 @@ class VizService:
 
     def get_submission(self, model_name: str) -> dict[str, Any] | None:
         return self.adapter.get_submission(model_name)
+
+    def get_submission_correlations(self) -> dict[str, Any]:
+        return self.adapter.get_submission_correlations()
+
+    def get_allocation_replay(self, request: AllocationRequest) -> dict[str, Any]:
+        details = []
+        for name in request.models:
+            detail = self.adapter.get_submission(name)
+            if detail is None:
+                raise ValueError(f"No saved submission for {name}")
+            details.append(detail)
+        return replay_submissions(details, request)
 
     def get_submission_calibration(self) -> dict[str, Any]:
         return self.adapter.get_submission_calibration()

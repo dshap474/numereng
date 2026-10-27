@@ -1,5 +1,5 @@
 ---
-name: "utility-cleanup-report"
+name: numereng::utility-cleanup-report
 description: "Survey heavy numereng artifacts on the local machine and the remote PC (run dirs, package pickles, experiment dirs, datasets) and produce a read-only cleanup report: what is safe to delete, what is protected, and why. Triggers: cleanup report, disk usage, what can we delete, prune heavy artifacts, free up space. Report only — never deletes; hands actionable recommendations to utility-store-ops."
 ---
 

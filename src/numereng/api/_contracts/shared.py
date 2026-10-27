@@ -13,7 +13,7 @@ from numereng.features.store import WorkspaceLayout, resolve_workspace_layout
 
 NumeraiTournament = Literal["classic", "signals", "crypto"]
 NeutralizationMode = Literal["era", "global"]
-ScoringStage = Literal["all", "run_metric_series", "post_fold", "post_training_core", "post_training_full"]
+ScoringStage = Literal["all", "fnc", "run_metric_series", "post_fold", "post_training_core", "post_training_full"]
 ExperimentScoreRoundStage = Literal["post_training_core", "post_training_full"]
 ResearchSupervisorStatus = Literal["initialized", "running", "interrupted", "stopped", "failed"]
 ExperimentStatus = Literal["draft", "active", "complete", "archived"]

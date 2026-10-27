@@ -1,4 +1,9 @@
-"""Business logic for core training pipeline workflows."""
+"""Training configuration, artifact payloads, and public orchestration entrypoints.
+
+USAGE:
+    run_training(config_path="config.json")
+    preview_training_run(config_path="config.json")
+"""
 
 from __future__ import annotations
 
@@ -18,8 +23,6 @@ from numereng.features.scoring.metrics import (
     load_custom_benchmark_predictions,
 )
 from numereng.features.scoring.models import BenchmarkSource, CanonicalScoringStage, ResolvedScoringPolicy
-from numereng.features.scoring.service import run_post_training_scoring, run_scoring  # noqa: F401
-from numereng.features.store import index_run  # noqa: F401
 from numereng.features.telemetry import (
     LocalRunTelemetrySession,
     append_log_line,
@@ -32,66 +35,32 @@ from numereng.features.telemetry import (
     mark_job_completed,
     mark_job_failed,
 )
-from numereng.features.training.client import TrainingDataClient, create_training_data_client  # noqa: F401
-from numereng.features.training.cv import (
-    build_full_history_predictions,  # noqa: F401
-    build_oof_predictions,  # noqa: F401
-)
+from numereng.features.training.client import TrainingDataClient
 from numereng.features.training.errors import TrainingCanceledError, TrainingConfigError, TrainingError
-from numereng.features.training.mlflow_tracking import maybe_log_training_run  # noqa: F401
 from numereng.features.training.models import (
     BaselineAttachment,
     TrainingRunPreview,
     TrainingRunResult,
-    build_lazy_parquet_data_loader,  # noqa: F401
-    build_model_data_loader,  # noqa: F401
-    build_x_cols,  # noqa: F401
-    normalize_x_groups,  # noqa: F401
 )
 from numereng.features.training.repo import (
-    apply_missing_all_twos_as_nan,
-    ensure_split_dataset_paths,  # noqa: F401
-    list_lazy_source_eras,  # noqa: F401
-    load_config,  # noqa: F401
-    load_features,
-    load_fold_data_lazy,  # noqa: F401
-    load_full_data,
+    load_config,
     resolve_active_benchmark_metadata_path,
     resolve_active_benchmark_predictions_path,
-    resolve_fold_lazy_source_paths,  # noqa: F401
-    resolve_metrics_path,  # noqa: F401
-    resolve_output_locations,  # noqa: F401
-    resolve_resolved_config_path,  # noqa: F401
-    resolve_results_path,  # noqa: F401
-    resolve_run_manifest_path,  # noqa: F401
-    resolve_score_provenance_path,  # noqa: F401
+    resolve_output_locations,
     resolve_variant_dataset_filename,
-    save_metrics,  # noqa: F401
-    save_predictions,  # noqa: F401
-    save_resolved_config,  # noqa: F401
-    save_results,  # noqa: F401
-    save_run_manifest,  # noqa: F401
-    save_score_provenance,  # noqa: F401
-    select_prediction_columns,  # noqa: F401
 )
 from numereng.features.training.run_lock import (
+    RUN_GUARD_FILENAME,
     RUN_LOCK_FILENAME,
 )
 from numereng.features.training.run_log import (
-    initialize_run_log,  # noqa: F401
     log_error,
     log_info,
     log_stage,
-    resolve_run_log_path,  # noqa: F401
-)
-from numereng.features.training.run_store import (
-    compute_config_hash,  # noqa: F401
-    compute_run_hash,  # noqa: F401
 )
 from numereng.features.training.strategies import (
     TrainingEnginePlan,
     TrainingProfile,
-    resolve_training_engine,  # noqa: F401
 )
 
 _SIMPLE_PROFILE: TrainingProfile = "simple"
@@ -149,37 +118,6 @@ def resolve_model_config(model_config: dict[str, object]) -> tuple[str, dict[str
         resolved_params["device_type"] = "gpu"
 
     return model_type, resolved_params
-
-
-def load_and_prepare_data(
-    client: TrainingDataClient,
-    data_version: str,
-    dataset_variant: str,
-    feature_set: str,
-    target_col: str,
-    era_col: str,
-    id_col: str,
-    dataset_scope: str,
-    nan_missing_all_twos: bool,
-    missing_value: float,
-) -> tuple[pd.DataFrame, list[str]]:
-    """Load feature metadata and modeling dataset, then apply preprocessing."""
-    features = load_features(client, data_version, feature_set, dataset_variant=dataset_variant)
-    full = load_full_data(
-        client,
-        data_version,
-        dataset_variant,
-        features,
-        era_col,
-        target_col,
-        id_col,
-        dataset_scope=dataset_scope,
-    )
-
-    if nan_missing_all_twos:
-        full = apply_missing_all_twos_as_nan(full, features, era_col, missing_value)
-
-    return full, features
 
 
 def build_results_payload(
@@ -365,56 +303,6 @@ def run_training(
 ) -> TrainingRunResult:
     """Run full training pipeline and return predictions/results artifact paths."""
     from numereng.features.training import _pipeline as pipeline_module
-
-    # Preserve the long-standing service-module monkeypatch seam used by tests
-    # and higher-level orchestrators while moving execution into staged helpers.
-    for name in (
-        "apply_missing_all_twos_as_nan",
-        "attach_benchmark_predictions",
-        "build_full_history_predictions",
-        "build_lazy_parquet_data_loader",
-        "build_model_data_loader",
-        "build_oof_predictions",
-        "build_results_payload",
-        "build_x_cols",
-        "compute_config_hash",
-        "compute_run_hash",
-        "create_training_data_client",
-        "ensure_split_dataset_paths",
-        "index_run",
-        "initialize_run_log",
-        "list_lazy_source_eras",
-        "load_config",
-        "load_custom_benchmark_predictions",
-        "load_features",
-        "load_fold_data_lazy",
-        "load_full_data",
-        "maybe_log_training_run",
-        "normalize_x_groups",
-        "is_round_post_training_scoring_policy",
-        "post_training_scoring_requested_stage",
-        "resolve_fold_lazy_source_paths",
-        "resolve_metrics_path",
-        "resolve_model_config",
-        "resolve_output_locations",
-        "resolve_post_training_scoring_policy",
-        "resolve_resolved_config_path",
-        "resolve_results_path",
-        "resolve_run_manifest_path",
-        "resolve_run_log_path",
-        "resolve_score_provenance_path",
-        "resolve_training_engine",
-        "run_post_training_scoring",
-        "run_scoring",
-        "save_metrics",
-        "save_predictions",
-        "save_resolved_config",
-        "save_results",
-        "save_run_manifest",
-        "save_score_provenance",
-        "select_prediction_columns",
-    ):
-        setattr(pipeline_module, name, globals()[name])
 
     return pipeline_module.run_training_pipeline(
         config_path=config_path,
@@ -693,6 +581,8 @@ def _as_dict(value: object) -> dict[str, object]:
 def _resolve_scoring_target_cols(*, data_config: dict[str, object], target_col: str) -> tuple[str, ...]:
     raw = data_config.get("scoring_targets")
     if raw is None:
+        if str(data_config.get("data_version", "")).split(".", 1)[0] == "v6":
+            return ("target_jupiter_60",)
         return tuple(_dedupe_preserve_order([target_col, "target_ender_20"]))
     if not isinstance(raw, list) or not raw:
         raise TrainingConfigError("training_scoring_targets_invalid")
@@ -721,29 +611,14 @@ def _is_full_history_refit_profile(value: object) -> bool:
     return str(value) == _FULL_HISTORY_REFIT_PROFILE
 
 
-def _resolve_dataset_scope(value: object) -> str:
-    if value is None:
-        return "train_only"
-    resolved = str(value)
-    if resolved not in {"train_only", "train_plus_validation"}:
-        raise TrainingConfigError("training_data_dataset_scope_invalid")
-    return resolved
-
-
 def _resolve_dataset_scope_for_profile(
     *,
     profile: TrainingProfile,
-    configured_scope: str,
     dataset_variant: str,
 ) -> str:
-    _ = dataset_variant
-    if profile in {_PURGED_WALK_FORWARD_PROFILE, _FULL_HISTORY_REFIT_PROFILE}:
-        return "train_plus_validation"
-    if profile == _SIMPLE_PROFILE:
-        if dataset_variant == "downsampled":
-            raise TrainingConfigError("training_profile_simple_disallows_downsampled_dataset_variant")
-        return "train_plus_validation"
-    return configured_scope
+    if profile == _SIMPLE_PROFILE and dataset_variant == "downsampled":
+        raise TrainingConfigError("training_profile_simple_disallows_downsampled_dataset_variant")
+    return "train_plus_validation"
 
 
 def _resolve_dataset_variant(value: object) -> str:
@@ -994,14 +869,6 @@ def attach_baseline_predictions_frame(
     )
 
 
-def _scoring_policy_payload(policy: ResolvedScoringPolicy) -> dict[str, object]:
-    return {
-        "fnc_feature_set": policy.fnc_feature_set,
-        "fnc_target_policy": policy.fnc_target_policy,
-        "benchmark_min_overlap_ratio": policy.benchmark_min_overlap_ratio,
-    }
-
-
 def _coerce_optional_int(value: object) -> int | None:
     if value is None:
         return None
@@ -1061,18 +928,12 @@ def _ensure_run_dir_is_fresh(run_dir: Path) -> None:
         return
     if not run_dir.is_dir():
         raise TrainingError("training_run_dir_not_directory")
-    preexisting_entries = [entry.name for entry in run_dir.iterdir() if entry.name != RUN_LOCK_FILENAME]
+    preexisting_entries = [
+        entry.name for entry in run_dir.iterdir() if entry.name not in {RUN_LOCK_FILENAME, RUN_GUARD_FILENAME}
+    ]
     if not preexisting_entries:
         return
     preexisting_entries.sort()
     raise TrainingError(
         f"training_run_dir_not_fresh:{run_dir.name}:preexisting={','.join(preexisting_entries)}:reset_required"
     )
-
-
-def _era_sort_key(era: object) -> int | str:
-    if isinstance(era, int):
-        return era
-    if isinstance(era, str) and era.isdigit():
-        return int(era)
-    return str(era)

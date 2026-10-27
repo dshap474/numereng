@@ -97,9 +97,12 @@ class LazyParquetFoldDataProvider:
     x_cols: tuple[str, ...]
     include_validation_only: bool = True
     join_columns: tuple[FoldJoinColumn, ...] = ()
-    keep_validation_nulls: bool = True
+    keep_validation_nulls: bool = False
+    feature_storage_dir: Path | None = None
 
-    def load(self, eras: Sequence[object]) -> ModelDataBatch:
+    def load(
+        self, eras: Sequence[object], *, row_ids: pd.Index | None = None, labeled_only: bool = False
+    ) -> ModelDataBatch:
         """Load one fold batch directly from parquet sources."""
         columns = _dedupe_columns([self.era_col, self.target_col, *self.x_cols])
         if self.id_col:
@@ -112,9 +115,13 @@ class LazyParquetFoldDataProvider:
             eras=[*eras],
             columns=metadata_columns if self.join_columns else source_columns,
             era_col=self.era_col,
+            target_col=self.target_col,
             id_col=self.id_col,
             include_validation_only=self.include_validation_only,
             keep_validation_nulls=self.keep_validation_nulls,
+            row_ids=row_ids,
+            feature_storage_dir=self.feature_storage_dir,
+            labeled_only=labeled_only,
         )
         if self.join_columns:
             if not self.id_col:
@@ -142,14 +149,23 @@ class LazyParquetFoldDataProvider:
                     self.source_paths,
                     eras=[*eras],
                     columns=source_columns,
-                    row_ids=pd.Index(frame[self.id_col]),
+                    feature_storage_dir=self.feature_storage_dir,
+                    labeled_only=labeled_only,
+                    row_ids=(
+                        pd.MultiIndex.from_frame(frame[[self.era_col, self.id_col]])
+                        if self.id_col == "numerai_ticker"
+                        else pd.Index(frame[self.id_col])
+                    ),
                     era_col=self.era_col,
+                    target_col=self.target_col,
                     id_col=self.id_col,
                     include_validation_only=self.include_validation_only,
                     keep_validation_nulls=self.keep_validation_nulls,
                 )
                 if not np.array_equal(features[self.id_col].to_numpy(), frame[self.id_col].to_numpy()):
                     raise TrainingDataError("training_baseline_row_order_changed")
+                if not np.array_equal(features[self.era_col].to_numpy(), frame[self.era_col].to_numpy()):
+                    raise TrainingDataError("training_baseline_date_order_changed")
                 frame = pd.DataFrame(
                     {
                         **{name: features[name].array for name in source_columns},
@@ -175,6 +191,7 @@ class LazyParquetFoldDataProvider:
         return list_lazy_source_eras(
             self.source_paths,
             era_col=self.era_col,
+            target_col=self.target_col,
             include_validation_only=self.include_validation_only,
         )
 
@@ -278,7 +295,8 @@ def build_lazy_parquet_data_loader(
     id_col: str | None,
     include_validation_only: bool = True,
     join_columns: Sequence[FoldJoinColumn] | None = None,
-    keep_validation_nulls: bool = True,
+    keep_validation_nulls: bool = False,
+    feature_storage_dir: Path | None = None,
 ) -> LazyParquetFoldDataProvider:
     """Create fold-lazy parquet loader for era-scoped reads."""
     resolved_x_cols = tuple(x_cols)
@@ -295,6 +313,7 @@ def build_lazy_parquet_data_loader(
         include_validation_only=include_validation_only,
         join_columns=tuple(join_columns or []),
         keep_validation_nulls=keep_validation_nulls,
+        feature_storage_dir=feature_storage_dir,
     )
 
 

@@ -18,7 +18,7 @@ from numereng.features.telemetry import bind_launch_metadata
 from numereng.platform.errors import PackageError
 
 NeutralizationModeValue = Literal["era", "global"]
-ScoreStageValue = Literal["all", "run_metric_series", "post_fold", "post_training_core", "post_training_full"]
+ScoreStageValue = Literal["all", "fnc", "run_metric_series", "post_fold", "post_training_core", "post_training_full"]
 PostTrainingScoringValue = Literal["none", "core", "full", "round_core", "round_full"]
 
 
@@ -46,10 +46,11 @@ def _parse_neutralizer_cols(value: str) -> tuple[list[str] | None, str | None]:
 
 
 def _parse_score_stage(value: str) -> tuple[ScoreStageValue | None, str | None]:
-    if value not in {"all", "run_metric_series", "post_fold", "post_training_core", "post_training_full"}:
+    if value not in {"all", "fnc", "run_metric_series", "post_fold", "post_training_core", "post_training_full"}:
         return (
             None,
-            "invalid value for --stage: expected all|run_metric_series|post_fold|post_training_core|post_training_full",
+            "invalid value for --stage: expected "
+            "all|fnc|run_metric_series|post_fold|post_training_core|post_training_full",
         )
     return cast(ScoreStageValue, value), None
 
@@ -67,6 +68,8 @@ def _parse_submit_request(argv: Sequence[str]) -> tuple[api.SubmissionRequest | 
     run_id: str | None = None
     predictions_path: str | None = None
     model_name: str | None = None
+    data_version: str | None = None
+    round_num: int | None = None
     workspace_root = "."
     tournament: api.NumeraiTournament = "classic"
     allow_non_live_artifact = False
@@ -98,6 +101,8 @@ def _parse_submit_request(argv: Sequence[str]) -> tuple[api.SubmissionRequest | 
             "--run-id",
             "--predictions",
             "--model-name",
+            "--data-version",
+            "--round",
             "--workspace",
             "--tournament",
             "--neutralizer-path",
@@ -114,6 +119,13 @@ def _parse_submit_request(argv: Sequence[str]) -> tuple[api.SubmissionRequest | 
                 predictions_path = value
             elif arg == "--model-name":
                 model_name = value
+            elif arg == "--data-version":
+                data_version = value
+            elif arg == "--round":
+                try:
+                    round_num = int(value)
+                except ValueError:
+                    return None, "invalid value for --round"
             elif arg == "--workspace":
                 workspace_root = value
             elif arg == "--neutralizer-path":
@@ -154,6 +166,8 @@ def _parse_submit_request(argv: Sequence[str]) -> tuple[api.SubmissionRequest | 
     try:
         request = api.SubmissionRequest(
             model_name=model_name,
+            data_version=data_version,
+            round_num=round_num,
             tournament=tournament,
             run_id=run_id,
             predictions_path=predictions_path,
@@ -338,6 +352,11 @@ def handle_run_command(args: Sequence[str]) -> int:
     if not args:
         print(USAGE)
         return 0
+
+    if args[0] == "score-benchmark":
+        from numereng.cli.commands.benchmark import handle_benchmark_command
+
+        return handle_benchmark_command(args[1:])
 
     if args[0] == "submit":
         submit_request, parse_error = _parse_submit_request(args[1:])

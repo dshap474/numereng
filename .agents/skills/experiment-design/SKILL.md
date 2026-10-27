@@ -1,5 +1,5 @@
 ---
-name: experiment-design
+name: numereng::experiment-design
 description: "Design and manage numereng experiments for any model idea, including round planning, scout-to-scale decisions, plateau logic, reporting, and champion handoff."
 user-invocable: true
 ---

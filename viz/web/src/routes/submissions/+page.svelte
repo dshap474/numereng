@@ -9,6 +9,7 @@
 	Read-only surface: nothing here mutates the store or calls Numerai.
 -->
 <script lang="ts">
+	import { invalidateAll } from '$app/navigation';
 	import {
 		createApi,
 		type SubmissionCalibrationObservation,
@@ -19,12 +20,15 @@
 	import LocalLiveCalibrationChart from '$lib/components/charts/LocalLiveCalibrationChart.svelte';
 	import SubmissionDetailPanel from '$lib/components/submissions/SubmissionDetailPanel.svelte';
 	import SubmissionModelTable from '$lib/components/submissions/SubmissionModelTable.svelte';
+	import SubmissionPortfolio from '$lib/components/submissions/SubmissionPortfolio.svelte';
+	import SubmissionScoreHistory from '$lib/components/submissions/SubmissionScoreHistory.svelte';
 	import {
 		DASH,
 		dateTime,
 		formatNumber,
 		formatShortDate,
 		formatText,
+		signToneClass,
 		sortSubmissionItems,
 		type SubmissionSortKey
 	} from '$lib/components/submissions/format';
@@ -55,6 +59,8 @@
 		data: {
 			submissions: SubmissionListResponse;
 			calibration: SubmissionCalibrationResponse;
+			submissionsError?: string | null;
+			calibrationError?: string | null;
 		};
 	} = $props();
 
@@ -65,7 +71,9 @@
 	let selectedModel = $state<string | null>(null);
 	let selectedDetail = $state<SubmissionDetail | null>(null);
 	let detailLoading = $state(false);
-	let activeTab = $state<'live' | 'calibration'>('live');
+	let detailError = $state<string | null>(null);
+	let detailRetry = $state(0);
+	let activeTab = $state<'live' | 'history' | 'payouts' | 'portfolio' | 'calibration'>('live');
 	let submissionSort = $state<SubmissionSortKey>('live_since');
 	let calibrationScope = $state<CalibrationScope>('all_scored');
 	let calibrationSort = $state<CalibrationSort>('live_rank');
@@ -124,6 +132,8 @@
 
 	$effect(() => {
 		const modelName = selectedModel;
+		void detailRetry;
+		detailError = null;
 		if (!modelName) {
 			selectedDetail = null;
 			detailLoading = false;
@@ -140,7 +150,7 @@
 				if (!controller.signal.aborted) selectedDetail = payload;
 			})
 			.catch(() => {
-				if (!controller.signal.aborted) selectedDetail = null;
+				if (!controller.signal.aborted) detailError = 'Live-round snapshot could not be loaded.';
 			})
 			.finally(() => {
 				if (!controller.signal.aborted) detailLoading = false;
@@ -155,10 +165,20 @@
 	// Header helpers
 	// ----------------------------------------------------------------------- //
 
-	function tabClass(tab: 'live' | 'calibration'): string {
-		return `border-b-2 px-1 text-sm font-medium transition-colors ${activeTab === tab
-			? 'border-foreground text-foreground'
-			: 'border-transparent text-muted-foreground hover:text-foreground'}`;
+	function tabClass(tab: 'live' | 'history' | 'payouts' | 'portfolio' | 'calibration'): string {
+		return `pill-tab pill-tab-sm ${activeTab === tab ? 'pill-tab-active' : 'text-muted-foreground hover:text-foreground'}`;
+	}
+
+	function filterOptions(key: 'target' | 'feature_scope' | 'recipe' | 'confidence'): string[] {
+		// Keep established choices available for empty snapshots, while including new recipes.
+		const standard = {
+			target: ['ender20', 'ender60', 'cyrusd20', 'cyrusd60', 'cross_scope'],
+			feature_scope: ['small', 'medium', 'deep', 'blend'],
+			recipe: ['moderate_lgbm', 'standard_large_lgbm', 'cross_scope'],
+			confidence: ['waiting', 'early', 'usable_estimate', 'resolved_signal', 'stronger_signal']
+		};
+		const recorded = (calibration.observations ?? []).map(row => row[key]).filter((value): value is string => typeof value === 'string' && value.length > 0);
+		return [...new Set([...standard[key], ...recorded])].sort();
 	}
 
 	function resetFilters(): void {
@@ -218,7 +238,7 @@
 		if (first === DASH && latest === DASH) return 'window not recorded';
 		if (latest === DASH || first === latest) return first;
 		if (first === DASH) return latest;
-		return `${first} -> ${latest}`;
+		return `${first} → ${latest}`;
 	}
 
 	function calibrationRowTone(row: SubmissionCalibrationObservation): string {
@@ -241,6 +261,22 @@
 	function confidenceText(value: unknown): string {
 		if (typeof value !== 'string' || !value.trim()) return 'waiting';
 		return value.replaceAll('_', ' ');
+	}
+
+	function labelText(value: unknown): string {
+		return formatText(value).replaceAll('_', ' ');
+	}
+
+	function deltaToneClass(value: unknown): string {
+		if (typeof value !== 'number' || Number.isNaN(value)) return 'text-muted-foreground';
+		if (value === 0) return 'text-muted-foreground';
+		return Math.abs(value) >= 5 ? 'text-amber-300' : 'text-foreground';
+	}
+
+	function confidenceBadgeClass(value: string): string {
+		if (value === 'resolved_signal' || value === 'stronger_signal') return 'bg-emerald-400/12 text-emerald-300';
+		if (value === 'usable_estimate') return 'bg-sky-400/12 text-sky-300';
+		return 'bg-white/[0.06] text-muted-foreground';
 	}
 
 	function confidenceForRow(row: SubmissionCalibrationObservation): string {
@@ -320,11 +356,19 @@
 <!-- ------------------------------------------------------------------------ -->
 
 <div class="-mx-8 -mt-14 -mb-8 flex h-screen min-h-0 flex-col overflow-x-hidden overflow-y-auto md:-mt-8 xl:overflow-hidden">
-	<header class="flex min-h-[68px] shrink-0 flex-wrap items-center justify-between gap-x-6 border-b border-white/10 px-5 pt-12 md:pt-0">
-		<h1 class="py-4 text-xl font-semibold tracking-tight text-foreground">Submissions</h1>
+	<header class="sticky top-0 z-30 flex min-h-[68px] shrink-0 flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-white/10 bg-background px-5 pt-12 pb-3 md:py-3">
+		<div class="flex min-w-0 items-baseline gap-3">
+			<h1 class="text-xl font-semibold tracking-tight text-foreground">Submissions</h1>
+			{#if submissions.items.length > 0}
+				<span class="text-xs tabular-nums text-muted-foreground">{submissions.items.length} {submissions.items.length === 1 ? 'model' : 'models'} · read-only snapshots</span>
+			{/if}
+		</div>
 		{#if submissions.items.length > 0}
-			<nav class="flex min-h-12 items-stretch gap-5 self-stretch" aria-label="Submission views">
+			<nav class="pill-tabs max-w-full overflow-x-auto" aria-label="Submission views">
 				<button type="button" class={tabClass('live')} aria-pressed={activeTab === 'live'} onclick={() => (activeTab = 'live')}>Live Scores</button>
+				<button type="button" class={tabClass('history')} aria-pressed={activeTab === 'history'} onclick={() => (activeTab = 'history')}>Score History</button>
+				<button type="button" class={tabClass('portfolio')} aria-pressed={activeTab === 'portfolio'} onclick={() => (activeTab = 'portfolio')}>Portfolio</button>
+				<button type="button" class={tabClass('payouts')} aria-pressed={activeTab === 'payouts'} onclick={() => (activeTab = 'payouts')}>Payouts</button>
 				<button type="button" class={tabClass('calibration')} aria-pressed={activeTab === 'calibration'} onclick={() => (activeTab = 'calibration')}>
 					Calibration
 				</button>
@@ -332,7 +376,9 @@
 		{/if}
 	</header>
 
-	{#if submissions.items.length === 0}
+	{#if data.submissionsError}
+		<p role="alert" class="px-5 py-5 text-sm text-red-300">{data.submissionsError} <button class="underline underline-offset-2" onclick={() => invalidateAll()}>Retry</button></p>
+	{:else if submissions.items.length === 0}
 		<div class="px-8 pb-8 xl:min-h-0 xl:flex-1">
 			<AccentCard paddingClass="px-5 py-5" roundedClass="rounded-lg">
 				<div class="flex flex-col gap-2">
@@ -358,8 +404,18 @@
 				onSelect={(modelName) => (selectedModel = modelName)}
 				onSortChange={(next) => (submissionSort = next)}
 			/>
-			<SubmissionDetailPanel item={selectedItem} detail={selectedDetail} loading={detailLoading} />
+			<SubmissionDetailPanel item={selectedItem} detail={selectedDetail} loading={detailLoading} error={detailError} onRetry={() => detailRetry++} />
 		</div>
+	{:else if activeTab === 'portfolio'}
+		<div class="flex flex-col xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
+			<SubmissionPortfolio items={submissions?.items ?? []} />
+		</div>
+	{:else if activeTab === 'payouts'}
+		<SubmissionScoreHistory items={submissions?.items ?? []} view="payouts" />
+	{:else if activeTab === 'history'}
+		<SubmissionScoreHistory items={submissions.items} />
+	{:else if data.calibrationError}
+		<p role="alert" class="px-5 py-5 text-sm text-red-300">{data.calibrationError} <button class="underline underline-offset-2" onclick={() => invalidateAll()}>Retry</button></p>
 	{:else}
 		<div class="flex flex-col xl:min-h-0 xl:flex-1 xl:overflow-y-auto">
 			<section class="shrink-0 bg-[#111115]">
@@ -367,27 +423,32 @@
 					<div class="calibration-toolbar">
 						<div class="min-w-0">
 							<h2 class="text-base font-semibold text-foreground">Local vs live</h2>
-							<p class="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-								<span class="tabular-nums">{chartStats.n} usable points</span>
+							<p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground">
+								<span class="stat-badge" title="{chartStats.n} of {filteredCalibrationItems.length} observations with both metrics"><span class="text-muted-foreground">N</span>{chartStats.n} of {filteredCalibrationItems.length}</span>
+								<span class="mr-1">with both metrics</span>
 								{#if chartStats.r !== null}
-									<span class="tabular-nums">r = {formatNumber(chartStats.r, 3)}</span>
-									<span class="tabular-nums">R² = {formatNumber(chartStats.r2, 3)}</span>
+									<span class="stat-badge"><span class="text-muted-foreground">r</span>{formatNumber(chartStats.r, 3)}</span>
+									<span class="stat-badge"><span class="text-muted-foreground">R²</span>{formatNumber(chartStats.r2, 3)}</span>
 								{:else}
-									<span>Not enough points for regression</span>
+									<span>{chartStats.n < 3 ? 'At least 3 paired observations needed for regression' : 'Regression unavailable for constant values'}</span>
 								{/if}
+							</p>
+							<p class="mt-2 max-w-2xl text-xs text-muted-foreground">
+								Local values are package validation diagnostics and may include training data.
+								They are not held-out research scores or forecasts of live returns.
 							</p>
 						</div>
 						<div class="calibration-primary">
-							<label class="calibration-field">
+							<label class="control-label">
 								Scope
-								<select bind:value={calibrationScope} class="calibration-select">
+								<select bind:value={calibrationScope} class="control-select w-full">
 									<option value="all_scored">all scored</option>
 									<option value="resolved_only">resolved only</option>
 								</select>
 							</label>
-							<label class="calibration-field">
+							<label class="control-label">
 								Local metric
-								<select bind:value={localMetric} class="calibration-select">
+								<select bind:value={localMetric} class="control-select w-full">
 									<option value="bmc200">Local BMC200</option>
 									<option value="bmc">Local BMC</option>
 									<option value="corr">Local CORR</option>
@@ -395,9 +456,9 @@
 									<option value="fnc">Local FNC</option>
 								</select>
 							</label>
-							<label class="calibration-field">
+							<label class="control-label">
 								Live metric
-								<select bind:value={liveMetric} class="calibration-select">
+								<select bind:value={liveMetric} class="control-select w-full">
 									<option value="mmc20">Live MMC20</option>
 									<option value="corr20">Live CORR20</option>
 									<option value="mmc60">Live MMC60</option>
@@ -406,13 +467,13 @@
 							</label>
 							<button
 								type="button"
-								class="flex h-9 items-center justify-center gap-2 self-end rounded-md border border-white/10 px-3 text-xs text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+								class="control-button self-end {filtersOpen || activeFilterCount > 0 ? 'border-white/20 text-foreground' : ''}"
 								aria-expanded={filtersOpen}
 								aria-label={activeFilterCount > 0 ? `Filters, ${activeFilterCount} active` : 'Filters'}
 								aria-controls="calibration-filters"
 								onclick={() => (filtersOpen = !filtersOpen)}
 							>
-								Filters{#if activeFilterCount > 0}<span class="text-foreground tabular-nums">{activeFilterCount}</span>{/if}
+								Filters{#if activeFilterCount > 0}<span class="rounded bg-white/10 px-1.5 text-[10px] leading-4 text-foreground tabular-nums">{activeFilterCount}</span>{/if}
 								<svg class="h-3 w-3 transition-transform {filtersOpen ? 'rotate-180' : ''}" viewBox="0 0 16 16" fill="none" stroke="currentColor" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke-width="1.5" /></svg>
 							</button>
 						</div>
@@ -420,50 +481,37 @@
 					{#if filtersOpen}
 						<div id="calibration-filters" class="mt-4 flex flex-wrap items-end gap-3 border-t border-white/8 pt-4">
 							<div class="grid min-w-0 flex-1 grid-cols-2 gap-3 md:grid-cols-4">
-								<label class="calibration-field">
+								<label class="control-label">
 									Target
-									<select bind:value={targetFilter} class="calibration-select">
+									<select bind:value={targetFilter} class="control-select w-full">
 										<option value="all">all</option>
-										<option value="ender20">ender20</option>
-										<option value="ender60">ender60</option>
-										<option value="cyrusd20">cyrusd20</option>
-										<option value="cyrusd60">cyrusd60</option>
-										<option value="cross_scope">cross_scope</option>
+										{#each filterOptions('target') as value}<option {value}>{value.replaceAll('_', ' ')}</option>{/each}
 									</select>
 								</label>
-								<label class="calibration-field">
+								<label class="control-label">
 									Feature
-									<select bind:value={featureFilter} class="calibration-select">
+									<select bind:value={featureFilter} class="control-select w-full">
 										<option value="all">all</option>
-										<option value="small">small</option>
-										<option value="medium">medium</option>
-										<option value="deep">deep</option>
-										<option value="blend">blend</option>
+										{#each filterOptions('feature_scope') as value}<option {value}>{value.replaceAll('_', ' ')}</option>{/each}
 									</select>
 								</label>
-								<label class="calibration-field">
+								<label class="control-label">
 									Recipe
-									<select bind:value={recipeFilter} class="calibration-select">
+									<select bind:value={recipeFilter} class="control-select w-full">
 										<option value="all">all</option>
-										<option value="moderate_lgbm">moderate_lgbm</option>
-										<option value="standard_large_lgbm">standard_large_lgbm</option>
-										<option value="cross_scope">cross_scope</option>
+										{#each filterOptions('recipe') as value}<option {value}>{value.replaceAll('_', ' ')}</option>{/each}
 									</select>
 								</label>
-								<label class="calibration-field">
+								<label class="control-label">
 									Confidence
-									<select bind:value={confidenceFilter} class="calibration-select">
+									<select bind:value={confidenceFilter} class="control-select w-full">
 										<option value="all">all</option>
-										<option value="waiting">waiting</option>
-										<option value="early">early</option>
-										<option value="usable_estimate">usable_estimate</option>
-										<option value="resolved_signal">resolved_signal</option>
-										<option value="stronger_signal">stronger_signal</option>
+										{#each filterOptions('confidence') as value}<option {value}>{value.replaceAll('_', ' ')}</option>{/each}
 									</select>
 								</label>
 							</div>
 							{#if activeFilterCount > 0}
-								<button type="button" class="h-9 px-1 text-xs text-muted-foreground hover:text-foreground" onclick={resetFilters}>Reset filters</button>
+								<button type="button" class="h-8 px-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline" onclick={resetFilters}>Reset filters</button>
 							{/if}
 						</div>
 					{/if}
@@ -483,7 +531,7 @@
 					<h2 class="text-base font-semibold text-foreground">Calibration Observations <span class="ml-1.5 text-sm font-normal tabular-nums text-muted-foreground">{filteredCalibrationItems.length}</span></h2>
 					<label class="flex items-center gap-2 text-xs text-muted-foreground">
 						Sort
-						<select bind:value={calibrationSort} class="calibration-select" style:width="8rem">
+						<select bind:value={calibrationSort} class="control-select w-full" style:width="8rem">
 							<option value="live_rank">live rank</option>
 							<option value="live_since">live since</option>
 						</select>
@@ -492,68 +540,73 @@
 				<div class="overflow-x-auto">
 					<table class="min-w-full text-left text-sm">
 						<thead
-							class="sticky top-0 z-10 bg-card text-[11px] uppercase tracking-[0.16em] text-muted-foreground shadow-[inset_0_-1px_0_rgba(255,255,255,0.08)]"
+							class="sticky top-0 z-10 bg-card align-bottom text-[10.5px] leading-tight uppercase tracking-[0.08em] text-muted-foreground shadow-[inset_0_-1px_0_rgba(255,255,255,0.08)]"
 						>
-								<tr>
-									<th class="px-5 py-3 font-medium">Model</th>
-									<th class="px-4 py-3 font-medium">Upload / Window</th>
-									<th class="px-4 py-3 text-right font-medium">Rounds</th>
-									<th class="px-4 py-3 font-medium">Feature</th>
-									<th class="px-4 py-3 font-medium">Target</th>
-									<th class="px-4 py-3 font-medium">Recipe</th>
-									<th class="px-4 py-3 text-right font-medium">Local BMC200</th>
-									<th class="px-4 py-3 text-right font-medium">Local CORR</th>
-									<th class="px-4 py-3 text-right font-medium">Live MMC20</th>
-								<th class="px-4 py-3 text-right font-medium">Live CORR20</th>
-								<th class="px-4 py-3 text-right font-medium">Local Rank</th>
-								<th class="px-4 py-3 text-right font-medium">Live Rank</th>
-								<th class="px-4 py-3 text-right font-medium">Delta</th>
-								<th class="px-4 py-3 font-medium">Confidence</th>
+							<tr>
+								<th class="sticky left-0 z-20 border-r border-white/8 bg-card py-3 pr-4 pl-5 font-medium">Model</th>
+								<th class="px-2.5 py-3 font-medium whitespace-nowrap">Upload / Window</th>
+								<th class="px-2.5 py-3 text-right font-medium">Rounds</th>
+								<th class="px-2.5 py-3 font-medium">Feature</th>
+								<th class="px-2.5 py-3 font-medium">Target</th>
+								<th class="px-2.5 py-3 font-medium">Recipe</th>
+								<th class="px-2.5 py-3 text-right font-medium">Local BMC200</th>
+								<th class="px-2.5 py-3 text-right font-medium">Local CORR</th>
+								<th class="px-2.5 py-3 text-right font-medium">Live MMC20</th>
+								<th class="px-2.5 py-3 text-right font-medium">Live CORR20</th>
+								<th class="px-2.5 py-3 text-right font-medium" title="Saved rank by Local BMC200, independent of chart metric">BMC200 Rank</th>
+								<th class="px-2.5 py-3 text-right font-medium" title="Saved rank by Live MMC20, independent of chart metric">MMC20 Rank</th>
+								<th class="px-2.5 py-3 text-right font-medium">Delta</th>
+								<th class="py-3 pr-5 pl-3 font-medium">Confidence</th>
 							</tr>
-							</thead>
-							<tbody class="divide-y divide-white/6">
-								{#each filteredCalibrationItems as row (`${row.model_name}:${row.upload_id ?? 'current'}:${row.scope}`)}
-									<tr class="border-l-2 {calibrationRowTone(row)}">
-										<td class="px-5 py-3">
-											<div class="font-mono text-sm font-semibold text-foreground">{row.model_name}</div>
-											<div class="mt-1 text-xs text-muted-foreground">
-												{formatText(row.package_id ?? row.local_metric_source)}
-											</div>
-										</td>
-										<td class="px-4 py-3">
-											<div class="font-mono text-foreground">{formatText(row.upload_id)}</div>
-											<div class="mt-0.5 text-xs text-muted-foreground">{observationWindow(row)}</div>
-										</td>
-										<td class="px-4 py-3 text-right font-mono text-foreground">
-											<div>{formatText(row.scored_round_count)}</div>
-											<div class="mt-0.5 text-xs text-muted-foreground">{observationRounds(row)}</div>
-										</td>
-										<td class="px-4 py-3 text-muted-foreground">{formatText(row.feature_scope)}</td>
-										<td class="px-4 py-3 text-muted-foreground">{formatText(row.target)}</td>
-										<td class="px-4 py-3 text-muted-foreground">{formatText(row.recipe)}</td>
-										<td class="px-4 py-3 text-right font-mono text-foreground">
-											{formatNumber(row.local_bmc200_mean)}
-										</td>
-									<td class="px-4 py-3 text-right font-mono text-foreground">
+						</thead>
+						<tbody class="divide-y divide-white/6">
+							{#each filteredCalibrationItems as row (`${row.model_name}:${row.upload_id ?? 'current'}:${row.scope}`)}
+								<tr class="group transition-colors hover:bg-white/[0.025]">
+									<td class="sticky left-0 z-[5] max-w-[9rem] border-r sm:max-w-[12rem] border-l-2 border-r-white/8 bg-[#111115] py-3 pr-4 pl-5 transition-colors group-hover:bg-[#16161a] {calibrationRowTone(row)}">
+										<div class="font-mono text-sm font-semibold text-foreground">{row.model_name}</div>
+										<div class="mt-1 truncate text-xs text-muted-foreground" title={formatText(row.package_id ?? row.local_metric_source)}>
+											{formatText(row.package_id ?? row.local_metric_source)}
+										</div>
+										{#if !row.local_metric_source}
+											<div class="mt-1 text-xs text-amber-300">Local validation metrics unavailable</div>
+										{/if}
+									</td>
+									<td class="px-2.5 py-3">
+										<div class="max-w-[7.5rem] truncate font-mono text-xs text-foreground" title={formatText(row.upload_id)}>{formatText(row.upload_id)}</div>
+										<div class="mt-0.5 text-xs whitespace-nowrap text-muted-foreground">{observationWindow(row)}</div>
+									</td>
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums text-foreground">
+										<div>{formatText(row.scored_round_count)}</div>
+										<div class="mt-0.5 text-xs whitespace-nowrap text-muted-foreground">{observationRounds(row)}</div>
+									</td>
+									<td class="px-2.5 py-3 whitespace-nowrap text-muted-foreground">{labelText(row.feature_scope)}</td>
+									<td class="px-2.5 py-3 whitespace-nowrap text-muted-foreground">{labelText(row.target)}</td>
+									<td class="px-2.5 py-3 text-muted-foreground">
+										<div class="max-w-[9.5rem] truncate" title={formatText(row.recipe)}>{labelText(row.recipe)}</div>
+									</td>
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums text-foreground">
+										{formatNumber(row.local_bmc200_mean)}
+									</td>
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums text-foreground">
 										{formatNumber(row.local_corr_mean)}
 									</td>
-									<td class="px-4 py-3 text-right font-mono text-foreground">
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums {signToneClass(row.live_mmc20)}">
 										{formatNumber(row.live_mmc20)}
 									</td>
-									<td class="px-4 py-3 text-right font-mono text-foreground">
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums {signToneClass(row.live_corr20)}">
 										{formatNumber(row.live_corr20)}
 									</td>
-									<td class="px-4 py-3 text-right font-mono text-foreground">
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums text-foreground">
 										{rankText(rankForRow(row, 'local_rank'))}
 									</td>
-									<td class="px-4 py-3 text-right font-mono text-foreground">
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums text-foreground">
 										{rankText(rankForRow(row, 'live_rank'))}
 									</td>
-									<td class="px-4 py-3 text-right font-mono text-foreground">
+									<td class="px-2.5 py-3 text-right font-mono tabular-nums {deltaToneClass(rankForRow(row, 'rank_delta'))}">
 										{deltaText(rankForRow(row, 'rank_delta'))}
 									</td>
-									<td class="px-4 py-3 text-muted-foreground">
-										{confidenceText(confidenceForRow(row))}
+									<td class="py-3 pr-5 pl-3">
+										<span class="rounded px-1.5 py-0.5 text-[11px] whitespace-nowrap {confidenceBadgeClass(confidenceForRow(row))}">{confidenceText(confidenceForRow(row))}</span>
 									</td>
 								</tr>
 							{/each}
@@ -587,25 +640,6 @@
 		display: grid;
 		grid-template-columns: repeat(3, minmax(120px, 160px)) auto;
 		gap: 0.75rem;
-	}
-	.calibration-field {
-		display: flex;
-		min-width: 0;
-		flex-direction: column;
-		gap: 0.375rem;
-		font-size: 0.6875rem;
-		color: var(--color-muted-foreground);
-	}
-	.calibration-select {
-		width: 100%;
-		min-width: 0;
-		height: 2.25rem;
-		border: 1px solid rgb(255 255 255 / 0.1);
-		border-radius: 0.375rem;
-		background: var(--color-background);
-		padding: 0 0.625rem;
-		font-size: 0.75rem;
-		color: var(--color-foreground);
 	}
 	@media (max-width: 639px) {
 		.calibration-primary {

@@ -19,6 +19,7 @@ local live path cannot drift away from it.
 
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 
 # --------------------------------------------------------------------------- #
@@ -48,21 +49,41 @@ def attach_live_benchmark(
         raise ValueError(f"serving_live_missing_id_col:{id_col}")
 
     if id_col in benchmark.columns:
+        if benchmark[id_col].isna().any():
+            raise ValueError("serving_live_benchmark_keys_invalid")
         keys = benchmark[id_col].astype(str).to_numpy()
     elif benchmark.index.name == id_col:
+        if np.asarray(benchmark.index.isna()).any():
+            raise ValueError("serving_live_benchmark_keys_invalid")
         keys = benchmark.index.astype(str).to_numpy()
     else:
         raise ValueError(f"serving_live_benchmark_missing_id_col:{id_col}")
 
+    left_keys = pd.Index(frame[id_col].astype(str).to_numpy(), dtype=object)
+    right_keys = pd.Index(keys, dtype=object)
+    if id_col == "numerai_ticker" and "date" in frame.columns:
+        if "date" in benchmark.columns:
+            if frame["date"].isna().any() or benchmark["date"].isna().any():
+                raise ValueError("serving_live_benchmark_keys_invalid")
+            left_keys = pd.MultiIndex.from_arrays([frame["date"].astype(str), left_keys])
+            right_keys = pd.MultiIndex.from_arrays([benchmark["date"].astype(str), right_keys])
+        elif frame["date"].nunique() > 1:
+            raise ValueError("serving_unity_benchmark_date_missing")
+    if left_keys.has_duplicates or frame[id_col].isna().any():
+        raise ValueError("serving_live_prediction_keys_invalid")
     values = pd.to_numeric(benchmark[benchmark_model_col], errors="coerce").to_numpy(dtype="float64")
-    lookup = pd.Series(values, index=pd.Index(keys, dtype=object))
+    lookup = pd.Series(values, index=right_keys)
     if lookup.index.has_duplicates:
         raise ValueError(f"serving_live_benchmark_duplicate_ids:{benchmark_model_col}")
+    if id_col == "numerai_ticker" and (len(left_keys) != len(right_keys) or not left_keys.isin(right_keys).all()):
+        raise ValueError("serving_unity_benchmark_universe_mismatch")
 
-    aligned = lookup.reindex(pd.Index(frame[id_col].astype(str).to_numpy(), dtype=object))
+    aligned = lookup.reindex(left_keys)
     missing = int(aligned.isna().sum())
     if missing:
         raise ValueError(f"serving_live_benchmark_values_missing:{benchmark_model_col}:{missing}")
+    if not np.isfinite(aligned.to_numpy()).all():
+        raise ValueError(f"serving_live_benchmark_nonfinite:{benchmark_model_col}")
 
     attached = frame.copy()
     attached[baseline_col] = aligned.to_numpy(dtype="float64")

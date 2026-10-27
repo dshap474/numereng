@@ -1,5 +1,5 @@
 ---
-name: numerai-live-calibration-sync
+name: numereng::numerai-live-calibration-sync
 description: Sync submitted Numerai models and calibrate local offline metrics against live performance. Use when Droid needs to refresh live rounds, rebuild local-vs-live calibration artifacts, distinguish provisional from resolved evidence, interpret calibration regressions or lane behavior, or update the research-memory live-calibration stance.
 ---
 

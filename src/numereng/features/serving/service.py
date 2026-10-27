@@ -14,6 +14,7 @@ from typing import Literal, Protocol
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity, scoring_contract
 from numereng.features.serving.contracts import (
     LiveBuildResult,
     LiveSubmitResult,
@@ -29,6 +30,7 @@ from numereng.features.serving.contracts import (
 from numereng.features.serving.hosted import (
     HostedPickleBuild,
     build_pickled_predictor,
+    hosted_neutralization_blockers,
     resolve_live_benchmark_column,
 )
 from numereng.features.serving.preflight import inspect_submission_package, inspection_payload
@@ -70,11 +72,6 @@ NumeraiTournament = Literal["classic"]
 _DEFAULT_MODEL_UPLOAD_DOCKER_IMAGE = "Python 3.12"
 # The one artifact-load outcome that is not a failure: nothing was ever persisted.
 _ARTIFACT_MISSING_CODE = "serving_model_artifact_missing"
-
-_LIVE_DATASET_PATTERN = re.compile(r"^v(?P<major>\d+)(?:\.(?P<minor>\d+))?(?:\.(?P<patch>\d+))?/live\.parquet$")
-_LIVE_BENCHMARK_PATTERN = re.compile(
-    r"^v(?P<major>\d+)(?:\.(?P<minor>\d+))?(?:\.(?P<patch>\d+))?/live_benchmark_models\.parquet$"
-)
 
 
 class ServingClient(ServingDataClient, SubmissionClient, Protocol):
@@ -202,7 +199,9 @@ def build_live_submission_package(
     numerai_client = create_serving_client() if client is None else client
     try:
         current_round = numerai_client.get_current_round()
-        live_name, benchmark_name = _resolve_live_dataset_names(client=numerai_client)
+        live_name, benchmark_name = _resolve_live_dataset_names(
+            client=numerai_client, data_version=package.data_version
+        )
         datasets_dir = package.package_path / "artifacts" / "datasets" / _round_token(current_round)
         live_path = _download_dataset(
             client=numerai_client, dataset_name=live_name, destination=datasets_dir / "live.parquet"
@@ -233,6 +232,8 @@ def build_live_submission_package(
             blend_rule=package.blend_rule,
             neutralization=package.neutralization,
         )
+        if is_unity(package.data_version):
+            submission = submission.rename(columns={"id": "numerai_ticker"})
         blended_path, submission_path = write_blended_predictions(
             internal=internal, submission=submission, live_dir=live_dir
         )
@@ -289,6 +290,8 @@ def submit_live_package(
             model_name=model_name,
             tournament="classic",
             client=numerai_client,
+            data_version=live_build.package.data_version,
+            round_num=live_build.current_round,
         )
     except Exception as exc:
         _save_failure(package=live_build.package, stage="live_submit", exc=exc)
@@ -406,6 +409,8 @@ def upload_submission_pickle(
         client=numerai_client,
     )
     resolved_data_version = data_version or built.package.data_version
+    if scoring_contract(resolved_data_version) != scoring_contract(built.package.data_version):
+        raise ServingValidationError("serving_model_upload_scoring_contract_mismatch")
     resolved_docker_image = docker_image or built.docker_image
     _validate_model_upload_options(
         client=numerai_client,
@@ -831,22 +836,14 @@ def _maybe_load_artifact_backed_component(
     return loaded.component
 
 
-def _load_component_for_pickle(
-    *,
-    workspace_root: str | Path,
-    component: ServingComponentSpec,
-):
-    loaded = load_run_backed_component(workspace_root=workspace_root, component=component)
-    return loaded.component
-
-
 def _load_pickle_compatible_components(
     *,
     workspace_root: str | Path,
     package: SubmissionPackageRecord,
 ) -> tuple[FittedComponent, ...]:
-    if package.neutralization is not None and package.neutralization.enabled:
-        raise ServingUnsupportedConfigError("serving_model_upload_neutralization_not_supported")
+    blockers = hosted_neutralization_blockers(package.neutralization)
+    if blockers:
+        raise ServingUnsupportedConfigError("serving_model_upload_preflight_failed:" + ";".join(blockers))
     loaded_components = []
     for item in package.components:
         try:
@@ -869,7 +866,9 @@ def _verify_isolated_pickle_runtime(
     if uvx is None:
         raise ServingRuntimeError("serving_model_upload_smoke_runtime_unavailable")
     python_version = _docker_python_version(docker_image)
-    feature_cols = sorted({col for item in fitted_components for col in item.feature_cols})
+    feature_cols = sorted(
+        {col for item in fitted_components for col in item.feature_cols} | set(build.neutralizer_cols)
+    )
     id_cols = sorted({item.id_col for item in fitted_components})
     era_cols = sorted({item.era_col for item in fitted_components})
     benchmark_cols = sorted({col for _, col in build.benchmark_model_cols})
@@ -961,21 +960,25 @@ import inspect
 import json
 import sys
 
+import numpy as np
 import pandas as pd
 
 with open(sys.argv[1], encoding="utf-8") as handle:
     payload = json.load(handle)
-ids = ["row_1", "row_2"]
-frame = pd.DataFrame({col: [0.0, 1.0] for col in payload["feature_cols"]})
+# Two rows can make opposite member ranks cancel to a constant ensemble.
+# Varied ordinal inputs exercise a meaningful batch without changing the model.
+ids = [f"row_{i}" for i in range(32)]
+rng = np.random.default_rng(20260922)
+frame = pd.DataFrame({col: rng.integers(0, 5, len(ids)).astype(float) for col in payload["feature_cols"]})
 for col in payload["id_cols"]:
     frame[col] = ids
 for col in payload["era_cols"]:
-    frame[col] = ["live", "live"]
-benchmark = pd.DataFrame({col: [0.25, 0.75] for col in payload["benchmark_cols"]})
+    frame[col] = "live"
+benchmark = pd.DataFrame({col: np.linspace(0.1, 0.9, len(ids)) for col in payload["benchmark_cols"]})
 for col in payload["id_cols"]:
     benchmark[col] = ids
 for col in payload["era_cols"]:
-    benchmark[col] = ["live", "live"]
+    benchmark[col] = "live"
 predictor = pd.read_pickle(payload["pickle_path"])
 assert len(inspect.signature(predictor).parameters) == 2
 submission = predictor(frame, benchmark)
@@ -989,7 +992,7 @@ assert submission["prediction"].between(0, 1).all()
 
 
 def _docker_python_version(docker_image: str) -> str | None:
-    match = re.search(r"Python\\s+(\\d+\\.\\d+)", docker_image)
+    match = re.search(r"Python\s+(\d+\.\d+)", docker_image)
     if match is not None:
         return match.group(1)
     return None
@@ -1004,37 +1007,13 @@ def _ensure_pickle_upload_ready(*, package: SubmissionPackageRecord, docker_imag
         raise ServingValidationError("serving_model_upload_runtime_mismatch")
 
 
-def _resolve_live_dataset_names(*, client: ServingClient) -> tuple[str, str | None]:
+def _resolve_live_dataset_names(*, client: ServingClient, data_version: str) -> tuple[str, str | None]:
     dataset_names = client.list_datasets()
-    live_candidates = [
-        item
-        for item in dataset_names
-        if item.lower().endswith("/live.parquet") and not item.lower().startswith(("signals/", "crypto/"))
-    ]
-    if not live_candidates:
+    live_name = f"{data_version}/live.parquet"
+    if live_name not in dataset_names:
         raise ServingRuntimeError("serving_live_dataset_unavailable")
-    benchmark_candidates = [
-        item
-        for item in dataset_names
-        if item.lower().endswith("/live_benchmark_models.parquet")
-        and not item.lower().startswith(("signals/", "crypto/"))
-    ]
-    live_name = max(live_candidates, key=_dataset_sort_key)
-    benchmark_name = max(benchmark_candidates, key=_dataset_sort_key) if benchmark_candidates else None
-    return live_name, benchmark_name
-
-
-def _dataset_sort_key(dataset_name: str) -> tuple[int, int, int, str]:
-    lowered = dataset_name.lower()
-    match = _LIVE_DATASET_PATTERN.fullmatch(lowered) or _LIVE_BENCHMARK_PATTERN.fullmatch(lowered)
-    if match is None:
-        return (-1, -1, -1, dataset_name)
-    return (
-        int(match.group("major")),
-        int(match.group("minor") or 0),
-        int(match.group("patch") or 0),
-        dataset_name,
-    )
+    benchmark_name = f"{data_version}/live_benchmark_models.parquet"
+    return live_name, benchmark_name if benchmark_name in dataset_names else None
 
 
 def _download_dataset(*, client: ServingClient, dataset_name: str, destination: Path) -> Path:

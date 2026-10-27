@@ -146,39 +146,6 @@ def test_resolve_derived_dataset_path_defaults_outside_datasets(tmp_path: Path) 
     assert resolved == (tmp_path / ".numereng" / "cache" / "derived_datasets" / "v5.2" / "full.parquet").resolve()
 
 
-def test_ensure_full_dataset_writes_to_derived_cache(tmp_path: Path) -> None:
-    data_root = (tmp_path / ".numereng" / "datasets").resolve()
-    version_dir = data_root / "v5.2"
-    version_dir.mkdir(parents=True, exist_ok=True)
-
-    train = pd.DataFrame(
-        {
-            "id": ["id_train_1", "id_train_2"],
-            "era": ["001", "002"],
-            "target": [0.1, 0.2],
-        }
-    ).set_index("id")
-    train.to_parquet(version_dir / "train.parquet")
-
-    validation = pd.DataFrame(
-        {
-            "id": ["id_val_keep", "id_val_drop"],
-            "era": ["003", "004"],
-            "target": [0.3, 0.4],
-            "data_type": ["validation", "live"],
-        }
-    ).set_index("id")
-    validation.to_parquet(version_dir / "validation.parquet")
-
-    full_path = ensure_full_dataset(_NoDownloadClient(), "v5.2", data_root=data_root)
-
-    assert full_path == (tmp_path / ".numereng" / "cache" / "derived_datasets" / "v5.2" / "full.parquet").resolve()
-    assert not (version_dir / "full.parquet").exists()
-
-    full = pd.read_parquet(full_path)
-    assert list(full["era"]) == ["001", "002", "003"]
-
-
 def test_ensure_full_dataset_downsampled_uses_downsampled_full_path(tmp_path: Path) -> None:
     data_root = (tmp_path / ".numereng" / "datasets").resolve()
     version_dir = data_root / "v5.2"

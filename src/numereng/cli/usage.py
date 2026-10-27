@@ -5,7 +5,9 @@ USAGE = (
     "  numereng [--fail]\n"
     "  numereng docs sync numerai [--workspace <path>]\n"
     "  numereng viz [--workspace <path>] [--host <host>] [--port <n>]\n"
-    "  numereng run submit --model-name <name> (--run-id <id> | --predictions <path>) [--workspace <path>] [--tournament <classic|signals|crypto>] [--allow-non-live-artifact] [--neutralize --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--no-neutralization-rank]]\n"  # noqa: E501
+    "  numereng run score-benchmark --output-dir <fresh-path> [--split train|validation]"
+    " [--dates <csv>] [--workspace <path>]\n"
+    "  numereng run submit --model-name <name> (--run-id <id> | --predictions <path>) [--workspace <path>] [--tournament <classic|signals|crypto>] [--data-version <v>] [--round <n>] [--allow-non-live-artifact] [--neutralize --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--no-neutralization-rank]]\n"  # noqa: E501
     "  numereng run train --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--experiment-id <id>] [--workspace <path>]\n"  # noqa: E501
     "  numereng run cancel --run-id <id> [--workspace <path>]\n"
     "  numereng run score --run-id <id> [--stage <all|run_metric_series|post_fold|post_training_core|post_training_full>] [--workspace <path>]\n"  # noqa: E501
@@ -46,19 +48,6 @@ USAGE = (
     "  numereng submissions calibration update [--model <name>]... [--dry-run] [--resolved-only] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501
     "  numereng neutralize apply (--run-id <id> | --predictions <path>) --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--output-path <path>] [--no-neutralization-rank] [--workspace <path>]\n"  # noqa: E501
     "  numereng monitor snapshot [--workspace <path>] [--no-refresh-cloud] [--json]\n"
-    "  numereng remote list [--format <table|json>]\n"
-    "  numereng remote bootstrap-viz [--workspace <path>]\n"
-    "  numereng remote doctor --target <id>\n"
-    "  numereng remote repo sync --target <id> [--workspace <path>]\n"
-    "  numereng remote experiment launch --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--score-stage <post_training_core|post_training_full>] [--sync-repo <auto|always|never>] [--workspace <path>]\n"  # noqa: E501
-    "  numereng remote experiment status --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--workspace <path>]\n"  # noqa: E501
-    "  numereng remote experiment maintain --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--workspace <path>]\n"  # noqa: E501
-    "  numereng remote experiment stop --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--workspace <path>]\n"  # noqa: E501
-    "  numereng remote experiment sync --target <id> --experiment-id <id> [--workspace <path>]\n"
-    "  numereng remote experiment fetch --target <id> --experiment-id <id> [--workspace <path>]\n"
-    "  numereng remote experiment pull --target <id> --experiment-id <id> --mode <scoring|full> [--workspace <path>]\n"
-    "  numereng remote config push --target <id> --config <path.json> [--workspace <path>]\n"
-    "  numereng remote run train --target <id> --config <path.json> [--experiment-id <id>] [--sync-repo <auto|always|never>] [--profile <simple|purged_walk_forward|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--workspace <path>]\n"  # noqa: E501
     "  numereng dataset-tools build-downsampled-full [--data-version <v>] [--data-dir <path>] [--downsample-eras-step <n>] [--downsample-eras-offset <n>] [--rebuild]\n"  # noqa: E501
     "  numereng ensemble list [--experiment-id <id>] [--limit <n>] [--offset <n>] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501
     "  numereng ensemble details --ensemble-id <id> [--format <table|json>] [--workspace <path>]\n"

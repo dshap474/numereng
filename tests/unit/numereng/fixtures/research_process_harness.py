@@ -17,7 +17,7 @@ from pathlib import Path
 from numereng.agentic_research.engine import boundary, llm, loop, memory
 from numereng.agentic_research.engine.closeout import runner as closeout_runner
 from numereng.cli.main import main
-from numereng.features.experiments import ExperimentScoreRoundResult, ExperimentTrainResult
+from numereng.features.experiments import ExperimentTrainResult
 
 # --------------------------------------------------------------------------- #
 # Controlled external boundaries and crash injection
@@ -29,7 +29,6 @@ def run() -> int:
     checkpoint, decision = sys.argv[2:4]
     root = workspace / ".numereng"
     experiment_id = "2026-09-06_program-workflow"
-    state_path = root / "experiments" / experiment_id / "agentic_research" / "state.json"
     boundary.DEFAULT_DATASETS_DIR = root / "datasets"
 
     def deny_network(*args: object, **kwargs: object) -> None:
@@ -60,24 +59,13 @@ def run() -> int:
             results_path=run_dir / "results.json",
         )
 
-    def score(**kwargs: object) -> ExperimentScoreRoundResult:
-        pending = json.loads(state_path.read_text())["pending_round"]
-        run_ids = []
-        for outcome in pending["outcomes"].values():
-            if outcome.get("status") != "trained":
-                continue
-            run_id = outcome["run_id"]
+    def score(*, run_ids: tuple[str, ...], **kwargs: object) -> tuple[object, ...]:
+        for run_id in run_ids:
             (root / "runs" / run_id / "metrics.json").write_text(
                 json.dumps({"bmc_last_200_eras": {"mean": 0.12}}), encoding="utf-8"
             )
             audit("score", run_id=run_id)
-            run_ids.append(run_id)
-        return ExperimentScoreRoundResult(
-            experiment_id=experiment_id,
-            round=str(kwargs["round"]),
-            stage="post_training_full",
-            run_ids=tuple(run_ids),
-        )
+        return ()
 
     def propose(**kwargs: object) -> tuple[str, str]:
         audit("llm", decision=decision)
@@ -135,7 +123,7 @@ def run() -> int:
             os.kill(os.getpid(), signal.SIGKILL)
 
     loop.train_experiment = train
-    loop.score_experiment_round = score
+    loop.score_run_batch = score
     loop._call_research_llm = propose
     llm.assert_proposal_only_transport = lambda: None
     closeout_runner.evidence_mod.build_evidence = build_evidence

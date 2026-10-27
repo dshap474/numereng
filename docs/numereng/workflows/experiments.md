@@ -81,8 +81,10 @@ Archived experiments move under `.numereng/experiments/_archive/<experiment_id>/
 
 - keep experiment configs inside the experiment’s `configs/` folder whenever possible
 - `experiment train` enforces experiment-linked output discipline; do not point it at arbitrary output roots
-- `round_core` and `round_full` rely on the experiment context and config naming conventions
+- `round_core` and `round_full` rely on the experiment context and config naming conventions. Automatic post-training scoring processes only the new run; explicit `score-round` refreshes the requested completed population.
 - `experiment score-round` only resolves finished runs that still have persisted predictions
+- requested holdouts freeze as soon as the first prediction artifact is saved, before post-run scoring. Explicit `score-round` also freezes legacy requests. Fold diagnostics are deferred for holdout-enabled experiments so held-out eras never enter the visible artifacts
+- automatic promotion excludes full-history refits and other scores marked in-sample. Reports retain these diagnostics with an evaluation label, below out-of-sample rows; an explicit `promote --run-id` remains available.
 
 ## Read Next
 

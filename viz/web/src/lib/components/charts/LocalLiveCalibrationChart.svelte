@@ -1,5 +1,11 @@
+<!-- Plot paired local and live metrics. USAGE: <LocalLiveCalibrationChart {points} xLabel="Local" yLabel="Live" /> -->
 <script lang="ts">
 	import { ScatterChart, Tooltip } from 'layerchart';
+	import { formatShortDate as formatDate } from '../submissions/format';
+
+	// ----------------------------------------------------------------------- //
+	// Chart data and metric scales
+	// ----------------------------------------------------------------------- //
 
 	export interface CalibrationPoint {
 		id: string;
@@ -35,13 +41,6 @@
 		return value.toFixed(digits);
 	}
 
-	function formatDate(value: unknown): string {
-		if (typeof value !== 'string' || !value.trim()) return 'n/a';
-		const date = new Date(value);
-		if (Number.isNaN(date.getTime())) return value;
-		return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-	}
-
 	function confidenceText(value: unknown): string {
 		if (typeof value !== 'string' || !value.trim()) return 'waiting';
 		return value.replaceAll('_', ' ');
@@ -64,7 +63,10 @@
 		const max = Math.max(...values);
 		const baseMin = includeZero ? Math.min(min, 0) : min;
 		const baseMax = includeZero ? Math.max(max, 0) : max;
-		if (baseMin === baseMax) return [baseMin - 1, baseMax + 1];
+		if (baseMin === baseMax) {
+			const padding = Math.max(Math.abs(baseMin) * 0.12, 0.001);
+			return [baseMin - padding, baseMax + padding];
+		}
 		const padding = (baseMax - baseMin) * 0.12;
 		return [baseMin - padding, baseMax + padding];
 	}

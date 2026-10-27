@@ -22,7 +22,7 @@ This page maps the public `numereng` CLI surface to the workflow pages where eac
 ### Runs
 
 - `numereng run train --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--experiment-id <id>] [--workspace <path>]`
-- `numereng run score --run-id <run_id> [--stage <all|run_metric_series|post_fold|post_training_core|post_training_full>] [--workspace <path>]`
+- `numereng run score --run-id <run_id> [--stage <all|run_metric_series|post_fold|post_training_core|post_training_full|fnc>] [--workspace <path>]`
 - `numereng run submit --model-name <name> (--run-id <id> | --predictions <path>) [--workspace <path>] [--tournament <classic|signals|crypto>] [--allow-non-live-artifact] [--neutralize --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--no-neutralization-rank]]`
 - `numereng run cancel --run-id <run_id> [--workspace <path>]`
 
@@ -132,25 +132,6 @@ See:
 
 See:
 - [Dashboard & Monitor](../workflows/dashboard.md)
-
-### Remote Operations
-
-- `numereng remote list [--format <table|json>]`
-- `numereng remote bootstrap-viz [--workspace <path>]`
-- `numereng remote doctor --target <id>`
-- `numereng remote repo sync --target <id> [--workspace <path>]`
-- `numereng remote experiment sync --target <id> --experiment-id <id> [--workspace <path>]`
-- `numereng remote experiment fetch --target <id> --experiment-id <id> [--workspace <path>]`
-- `numereng remote experiment launch --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--score-stage <post_training_core|post_training_full>] [--sync-repo <auto|always|never>] [--workspace <path>]`
-- `numereng remote experiment status --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--workspace <path>]`
-- `numereng remote experiment maintain --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--workspace <path>]`
-- `numereng remote experiment stop --target <id> --experiment-id <id> [--start-index <n>] [--end-index <n>] [--workspace <path>]`
-- `numereng remote experiment pull --target <id> --experiment-id <id> --mode <scoring|full> [--workspace <path>]`
-- `numereng remote config push --target <id> --config <path.json> [--workspace <path>]`
-- `numereng remote run train --target <id> --config <path.json> [--experiment-id <id>] [--sync-repo <auto|always|never>] [--profile <simple|purged_walk_forward|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--workspace <path>]`
-
-See:
-- [Remote Operations](../workflows/remote-ops.md)
 
 ### Cloud
 

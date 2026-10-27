@@ -1,5 +1,5 @@
 ---
-name: utility-store-ops
+name: numereng::utility-store-ops
 description: "Use for numereng store maintenance, including drift diagnosis, experiment-linked run cleanup/reset, store reindex, and postcondition verification with strict safety gates."
 user-invocable: true
 argument-hint: "<store operation intent> (e.g., reset experiment runs, diagnose store drift, reindex one run)"

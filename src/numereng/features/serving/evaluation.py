@@ -13,6 +13,7 @@ from typing import Any, Literal, cast
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity, scoring_contract
 from numereng.features.scoring.metrics import (
     DEFAULT_PAYOUT_TARGET_COL,
     build_cumulative_scores,
@@ -47,7 +48,6 @@ from numereng.features.serving.runtime import (
 from numereng.features.serving.service import (
     ServingClient,
     _fit_and_predict_package,
-    build_submission_pickle,
     create_serving_client,
     inspect_package,
 )
@@ -86,6 +86,12 @@ def score_submission_package(
         raise ServingValidationError("serving_package_score_dataset_not_supported")
 
     package = load_package(workspace_root=workspace_root, experiment_id=experiment_id, package_id=package_id)
+    unity = is_unity(package.data_version)
+    era_col, id_col = ("date", "numerai_ticker") if unity else ("era", "id")
+    target_col = "target_jupiter_60" if unity else "target"
+    scoring_targets = (target_col,) if unity else _PACKAGE_SCORE_TARGETS
+    if unity and not package.blend_rule.per_era_rank:
+        raise ServingUnsupportedConfigError("serving_unity_validation_requires_per_date_rank")
     original_status = package.status
     runtime_client = create_serving_client() if client is None else client
     layout = resolve_workspace_layout(workspace_root)
@@ -124,7 +130,7 @@ def score_submission_package(
                 package=inspection.package,
                 validation_path=validation_path,
                 client=runtime_client,
-                scoring_target_cols=_PACKAGE_SCORE_TARGETS,
+                scoring_target_cols=scoring_targets,
             )
             runtime_used = "pickle"
         except (ServingUnsupportedConfigError, ServingValidationError, ServingRuntimeError):
@@ -136,12 +142,11 @@ def score_submission_package(
                 data_version=package.data_version,
                 columns=local_score_columns,
             )
-            runtime_used, package_after_runtime, predictions = _materialize_package_predictions(
+            runtime_used, package_after_runtime, predictions = _predict_with_local_runtime(
                 workspace_root=workspace_root,
-                inspection_package=inspection.package,
+                package=inspection.package,
                 inspection=inspection,
                 validation_frame=validation_frame,
-                runtime="local",
                 client=runtime_client,
             )
     else:
@@ -151,16 +156,17 @@ def score_submission_package(
             data_version=package.data_version,
             columns=local_score_columns,
         )
-        runtime_used, package_after_runtime, predictions = _materialize_package_predictions(
+        runtime_used, package_after_runtime, predictions = _predict_with_local_runtime(
             workspace_root=workspace_root,
-            inspection_package=inspection.package,
+            package=inspection.package,
             inspection=inspection,
             validation_frame=validation_frame,
-            runtime=runtime,
             client=runtime_client,
         )
 
-    if "target" not in predictions.columns:
+    if unity:
+        predictions = predictions.rename(columns={"era": era_col, "id": id_col})
+    if not unity and "target" not in predictions.columns:
         if validation_frame is None:
             validation_frame = _load_validation_frame(
                 client=runtime_client,
@@ -177,8 +183,8 @@ def score_submission_package(
     summaries, score_provenance, metric_frames = score_prediction_file_with_details(
         predictions_path=predictions_path,
         pred_cols=[_PACKAGE_SCORE_PRED_COL],
-        target_col="target",
-        scoring_target_cols=_PACKAGE_SCORE_TARGETS,
+        target_col=target_col,
+        scoring_target_cols=scoring_targets,
         scoring_targets_explicit=True,
         data_version=inspection.package.data_version,
         client=scoring_client,
@@ -189,13 +195,28 @@ def score_submission_package(
             data_version=inspection.package.data_version,
         ),
         include_feature_neutral_metrics=include_feature_neutral_metrics,
+        feature_source_paths=(
+            (
+                ensure_validation_dataset_path(
+                    client=scoring_client, data_root=data_root, data_version=package.data_version
+                ),
+            )
+            if unity
+            else None
+        ),
+        era_col=era_col,
+        id_col=id_col,
     )
 
-    example_metric = _score_example_predictions(
-        client=scoring_client,
-        data_root=data_root,
-        data_version=inspection.package.data_version,
-        predictions=predictions,
+    example_metric = (
+        None
+        if unity
+        else _score_example_predictions(
+            client=scoring_client,
+            data_root=data_root,
+            data_version=inspection.package.data_version,
+            predictions=predictions,
+        )
     )
     if example_metric is not None:
         example_key, example_summary, example_frame, example_meta = example_metric
@@ -210,13 +231,13 @@ def score_submission_package(
 
     explicit_summaries = _summaries_payload(
         summaries=summaries,
-        scoring_targets=_PACKAGE_SCORE_TARGETS,
-        native_target_col="target",
+        scoring_targets=scoring_targets,
+        native_target_col=target_col,
     )
     explicit_metric_frames = _rewrite_metric_frames(
         metric_frames=metric_frames,
-        scoring_targets=_PACKAGE_SCORE_TARGETS,
-        native_target_col="target",
+        scoring_targets=scoring_targets,
+        native_target_col=target_col,
     )
     metric_series = _build_metric_series(
         metric_frames=explicit_metric_frames,
@@ -234,12 +255,15 @@ def score_submission_package(
         },
         "evaluation": {
             "dataset": dataset,
+            "scoring_contract": scoring_contract(package.data_version),
+            "score_scale": "package_full_history_refit_in_sample_or_mixed; not OOF",
+            "maturity_policy": "selected_target_maturity" if unity else "legacy_target_coverage",
             "runtime_requested": runtime,
             "runtime_used": runtime_used,
             "stage": stage,
             "predictions_path": str(predictions_path),
             "row_count": int(len(predictions)),
-            "era_count": int(predictions["era"].nunique(dropna=True)),
+            "era_count": int(predictions[era_col].nunique(dropna=True)),
         },
         "scoring": _json_ready(score_provenance),
         "explicit_metric_keys": sorted(explicit_summaries.keys()),
@@ -256,6 +280,7 @@ def score_submission_package(
         "experiment_id": inspection.package.experiment_id,
         "dataset": dataset,
         "data_version": inspection.package.data_version,
+        "scoring_contract": scoring_contract(package.data_version),
         "runtime_requested": runtime,
         "runtime_used": runtime_used,
         "stage": stage,
@@ -265,7 +290,7 @@ def score_submission_package(
         "metric_series_path": str(metric_series_path),
         "completed_at": utc_now_iso(),
         "row_count": int(len(predictions)),
-        "era_count": int(predictions["era"].nunique(dropna=True)),
+        "era_count": int(predictions[era_col].nunique(dropna=True)),
         "metric_keys": sorted(explicit_summaries.keys()),
     }
     manifest_path = eval_dir / "manifest.json"
@@ -422,55 +447,6 @@ def sync_submission_package_diagnostics(
     )
 
 
-def _materialize_package_predictions(
-    *,
-    workspace_root: str | Path,
-    inspection_package: SubmissionPackageRecord,
-    inspection: Any,
-    validation_frame: pd.DataFrame,
-    runtime: PackageScoreRuntime,
-    client: Any,
-) -> tuple[Literal["pickle", "local"], SubmissionPackageRecord, pd.DataFrame]:
-    if runtime == "local":
-        return _predict_with_local_runtime(
-            workspace_root=workspace_root,
-            package=inspection_package,
-            inspection=inspection,
-            validation_frame=validation_frame,
-            client=client,
-        )
-    if runtime == "pickle":
-        return _predict_with_pickle_runtime(
-            workspace_root=workspace_root,
-            experiment_id=inspection_package.experiment_id,
-            package_id=inspection_package.package_id,
-            package=inspection_package,
-            validation_frame=validation_frame,
-            client=client,
-        )
-    if inspection.model_upload_compatible:
-        try:
-            return _predict_with_pickle_runtime(
-                workspace_root=workspace_root,
-                experiment_id=inspection_package.experiment_id,
-                package_id=inspection_package.package_id,
-                package=inspection_package,
-                validation_frame=validation_frame,
-                client=client,
-            )
-        except (ServingUnsupportedConfigError, ServingValidationError):
-            pass
-        except ServingRuntimeError:
-            pass
-    return _predict_with_local_runtime(
-        workspace_root=workspace_root,
-        package=inspection_package,
-        inspection=inspection,
-        validation_frame=validation_frame,
-        client=client,
-    )
-
-
 def _predict_with_local_runtime(
     *,
     workspace_root: str | Path,
@@ -495,30 +471,6 @@ def _predict_with_local_runtime(
         neutralization=package.neutralization,
     )
     return "local", package, internal[["era", "id", "prediction"]].copy()
-
-
-def _predict_with_pickle_runtime(
-    *,
-    workspace_root: str | Path,
-    experiment_id: str,
-    package_id: str,
-    package: SubmissionPackageRecord,
-    validation_frame: pd.DataFrame,
-    client: Any,
-) -> tuple[Literal["pickle"], SubmissionPackageRecord, pd.DataFrame]:
-    built = build_submission_pickle(
-        workspace_root=workspace_root,
-        experiment_id=experiment_id,
-        package_id=package_id,
-        client=client,
-    )
-    predictor = pd.read_pickle(built.pickle_path)
-    submission = predictor(validation_frame.copy(), None)
-    if "prediction" not in submission.columns:
-        raise ServingValidationError("serving_package_pickle_predictions_invalid")
-    predictions = validation_frame[["era", "id"]].copy()
-    predictions["prediction"] = submission["prediction"].to_numpy(dtype=float)
-    return "pickle", built.package, predictions
 
 
 def _resolve_local_score_columns(
@@ -557,7 +509,12 @@ def _resolve_local_score_columns(
         return None
     if not feature_cols:
         return None
-    needed = {"era", "id", "data_type", *_PACKAGE_SCORE_TARGETS, *feature_cols}
+    identity = (
+        {"date", "numerai_ticker", "target_jupiter_60"}
+        if is_unity(data_version)
+        else {"era", "id", *_PACKAGE_SCORE_TARGETS}
+    )
+    needed = {*identity, "data_type", *feature_cols}
     if neutralization is not None and neutralization.enabled and neutralization.neutralizer_cols:
         needed.update(str(col) for col in neutralization.neutralizer_cols)
     return sorted(needed)
@@ -592,13 +549,16 @@ def _load_validation_frame(
         filtered = frame[frame["data_type"].astype(str) == dataset].copy()
         if not filtered.empty:
             frame = filtered
-    if "id" not in frame.columns:
-        if frame.index.name == "id":
+    id_col, era_col = ("numerai_ticker", "date") if is_unity(data_version) else ("id", "era")
+    if id_col not in frame.columns:
+        if frame.index.name == id_col:
             frame = frame.reset_index()
         else:
             raise TrainingDataError("training_data_id_col_missing")
-    if "era" not in frame.columns:
-        frame["era"] = dataset
+    if era_col not in frame.columns:
+        if is_unity(data_version):
+            raise TrainingDataError("unity_identity_columns_missing")
+        frame[era_col] = dataset
     return frame.reset_index(drop=True)
 
 

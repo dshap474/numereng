@@ -1,5 +1,5 @@
 ---
-name: experiment-finalize
+name: numereng::experiment-finalize
 description: "Finalize a completed numereng experiment after scoring artifacts exist: verify evidence, rewrite EXPERIMENT.md, and render canonical EXPERIMENT.pack.md with one Run Ops-style row per run."
 user-invocable: true
 argument-hint: "<experiment_id or experiment path>"

@@ -181,9 +181,12 @@ def test_cv_releases_training_features_before_loading_validation(
     assert len(predictions) == 2 and meta["folds_used"] == 1
 
 
-@pytest.mark.parametrize("readonly", [False, True])
+@pytest.mark.parametrize(
+    "model_type, readonly",
+    [("custom", False), ("custom", True), ("LGBMRegressor", True), ("XGBoostRegressor", True)],
+)
 def test_pipeline_keeps_raw_era_coverage_and_joins_before_feature_loading(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readonly: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model_type: str, readonly: bool
 ) -> None:
     paths, benchmark = _fixture(tmp_path)
     benchmark.reset_index().rename(columns={"baseline": "prediction"}).to_parquet(tmp_path / "benchmark.parquet")
@@ -191,7 +194,8 @@ def test_pipeline_keeps_raw_era_coverage_and_joins_before_feature_loading(
     class Model:
         read_only_inputs = readonly
 
-    monkeypatch.setattr(model_factory, "_resolve_model_class", lambda *args: Model)
+    if model_type == "custom":
+        monkeypatch.setattr(model_factory, "_resolve_model_class", lambda *args: Model)
     monkeypatch.setattr(pipeline, "load_features", lambda *args, **kwargs: ["feature_a", "feature_b"])
     monkeypatch.setattr(
         pipeline, "load_full_data", lambda *args, **kwargs: load_full_data(*args, **kwargs, data_root=tmp_path)
@@ -200,6 +204,7 @@ def test_pipeline_keeps_raw_era_coverage_and_joins_before_feature_loading(
     monkeypatch.setattr(pipeline, "_record_telemetry_stage", lambda *args, **kwargs: None)
     state = pipeline.TrainingPipelineState(Path("test.json"), None, None, None, None, None, None, None, None)
     state.training_client = _NoDownload()
+    state.model_type = model_type
     state.dataset_scope = "train_plus_validation"
     state.x_groups = ["features", "baseline"]
     state.baselines_dir = tmp_path
@@ -207,8 +212,59 @@ def test_pipeline_keeps_raw_era_coverage_and_joins_before_feature_loading(
     pipeline.load_training_data(state)
     assert state.all_eras == ["0001", "0002", "0003"]
     assert state.full_rows == 10  # excludes validation null/live rows, before baseline intersection
-    assert isinstance(state.data_loader, LazyParquetFoldDataProvider) == readonly
-    assert (state.full is None) == readonly
+    lazy = model_type == "custom" and readonly
+    assert isinstance(state.data_loader, LazyParquetFoldDataProvider) == lazy
+    assert (state.full is None) == lazy
     assert state.data_loader is not None
     actual = state.data_loader.load(["0003"])
     assert actual.id is not None and actual.id.tolist() == ["id_8", "id_10"]
+
+
+@pytest.mark.parametrize("with_baseline", [False, True])
+def test_full_history_filters_labels_before_allocating_features(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_baseline: bool
+) -> None:
+    paths, benchmark = _fixture(tmp_path)
+    train = pd.read_parquet(paths[0])
+    train.loc[1, "target"] = np.nan
+    train.loc[4, "target"] = np.inf
+    train.to_parquet(paths[0], index=False)
+    joins = (FoldJoinColumn(benchmark, "baseline"),) if with_baseline else ()
+    columns = ("feature_a", "baseline") if with_baseline else ("feature_a",)
+    loader = LazyParquetFoldDataProvider(
+        paths, "era", "target", "id", columns, join_columns=joins, keep_validation_nulls=False
+    )
+    eras = ["0001", "0002", "0003"]
+    reference, dropped = cv._filter_labeled_batch(loader.load(eras), target_col="target", split="full_history")
+    allocations = []
+    fill = reader._fill_features
+
+    def record(sources, names, storage):
+        allocations.append(storage.shape[1])
+        return fill(sources, names, storage)
+
+    class Model:
+        def fit(self, X, y):
+            pd.testing.assert_frame_equal(X.reset_index(drop=True), reference.X.reset_index(drop=True))
+            pd.testing.assert_series_equal(y.reset_index(drop=True), reference.y.reset_index(drop=True))
+            return self
+
+        def predict(self, X):
+            return X["feature_a"].to_numpy(dtype=float)
+
+    monkeypatch.setattr(reader, "_fill_features", record)
+    monkeypatch.setattr(cv, "build_model", lambda *args, **kwargs: Model())
+    result = cv.fit_full_history_model(
+        eras=eras,
+        data_loader=loader,
+        model_type="test",
+        model_params={},
+        model_config={},
+        id_col="id",
+        era_col="era",
+        target_col="target",
+    )
+    assert dropped == 2
+    assert result.meta["folds"][0]["train_rows_unlabeled_dropped"] == dropped
+    assert result.predictions["id"].tolist() == reference.id.tolist()
+    assert allocations and all(rows == len(reference.X) for rows in allocations)

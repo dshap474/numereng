@@ -8,13 +8,14 @@ USAGE:
 from __future__ import annotations
 
 import json
-from importlib import import_module
+import re
 from pathlib import Path
 from typing import cast
 
 import numpy as np
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.config.training import TrainingConfigLoaderError, load_training_config_json
 from numereng.features.scoring.artifacts import PersistedScoringArtifacts, persist_scoring_artifacts
 from numereng.features.scoring.models import CanonicalScoringStage, ScoringArtifactBundle
@@ -46,10 +47,12 @@ def default_benchmark_model(data_version: str) -> str:
     Numerai prefixes each benchmark parquet's model columns with that dataset's version tag, so
     the default column name must follow the data version instead of staying pinned to one release.
     """
-    digits = "".join(ch for ch in data_version if ch.isdigit())
-    if not digits:
+    if is_unity(data_version):
+        return "lgbm_jupiter_60"
+    version = re.match(r"^v(\d+)\.(\d+)", data_version)
+    if version is None:
         return DEFAULT_BENCHMARK_MODEL
-    return f"v{digits}_{_DEFAULT_BENCHMARK_MODEL_BASENAME}"
+    return f"v{version[1]}{version[2]}_{_DEFAULT_BENCHMARK_MODEL_BASENAME}"
 
 
 def load_config(config_path: Path) -> dict[str, object]:
@@ -275,7 +278,9 @@ def load_features(
     if not isinstance(selected, list):
         raise TrainingDataError(f"training_feature_set_not_found:{feature_set}")
 
-    return [str(item) for item in selected]
+    # Unity's country feature is text. The numeric model contract excludes it;
+    # the remaining continuous features retain their original values.
+    return [str(item) for item in selected if str(item) != "feature_country"]
 
 
 def ensure_full_dataset(
@@ -285,73 +290,21 @@ def ensure_full_dataset(
     dataset_variant: str = DEFAULT_DATASET_VARIANT,
     data_root: Path = DEFAULT_DATASETS_DIR,
 ) -> Path:
-    """Ensure variant-appropriate full dataset exists locally."""
+    """Ensure the supported downsampled full dataset exists locally."""
+    if dataset_variant != "downsampled":
+        raise TrainingConfigError("training_data_full_dataset_requires_downsampled")
+    if is_unity(data_version):
+        raise TrainingConfigError("unity_downsampled_dataset_unavailable")
     version_root = resolve_data_version_root(
         data_root=data_root,
         data_version=data_version,
         dataset_variant=dataset_variant,
     )
     full_filename = resolve_variant_dataset_filename(dataset_variant=dataset_variant, filename="full.parquet")
-
-    if dataset_variant == "downsampled":
-        downsampled_full_path = (version_root / full_filename).resolve()
-        if downsampled_full_path.exists():
-            return downsampled_full_path
-        downsampled_full_path.parent.mkdir(parents=True, exist_ok=True)
-        _safe_download(
-            client,
-            filename=f"{data_version}/{full_filename}",
-            dest_path=str(downsampled_full_path),
-        )
-        return downsampled_full_path
-
-    full_path = resolve_derived_dataset_path(
-        data_root=data_root,
-        data_version=data_version,
-        dataset_variant=dataset_variant,
-        filename="full.parquet",
-    )
-    if full_path.exists():
-        return full_path
-
-    train_filename = resolve_variant_dataset_filename(dataset_variant=dataset_variant, filename="train.parquet")
-    validation_filename = resolve_variant_dataset_filename(
-        dataset_variant=dataset_variant,
-        filename="validation.parquet",
-    )
-    train_path = (version_root / train_filename).resolve()
-    validation_path = (version_root / validation_filename).resolve()
-
-    if not train_path.exists():
-        train_path.parent.mkdir(parents=True, exist_ok=True)
-        _safe_download(
-            client,
-            filename=f"{data_version}/train.parquet",
-            dest_path=str(train_path),
-        )
-
-    if not validation_path.exists():
-        validation_path.parent.mkdir(parents=True, exist_ok=True)
-        _safe_download(
-            client,
-            filename=f"{data_version}/validation.parquet",
-            dest_path=str(validation_path),
-        )
-
-    train = _read_parquet(train_path)
-    validation = _read_parquet(validation_path)
-
-    if "data_type" in validation.columns:
-        validation = validation[validation["data_type"] == "validation"].copy()
-
-    full = pd.concat([train, validation], ignore_index=False)
-    full = full.drop(columns=["data_type"], errors="ignore")
-
-    if full.index.name and full.index.name not in full.columns:
-        full = full.reset_index()
-
-    full_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_parquet(full, full_path, index=False)
+    full_path = (version_root / full_filename).resolve()
+    if not full_path.exists():
+        full_path.parent.mkdir(parents=True, exist_ok=True)
+        _safe_download(client, filename=f"{data_version}/{full_filename}", dest_path=str(full_path))
     return full_path
 
 
@@ -468,26 +421,22 @@ def list_lazy_source_eras(
     source_paths: tuple[Path, ...],
     *,
     era_col: str,
+    target_col: str | None = None,
     include_validation_only: bool = True,
 ) -> list[object]:
     """Return sorted unique eras from lazy parquet sources."""
-    eras: list[object] = []
-    for source_path in source_paths:
-        source_validation_only = _resolve_source_validation_filter(
-            source_path,
-            include_validation_only=include_validation_only,
-        )
-        frame = _scan_parquet_source(
-            source_path,
-            columns=[era_col],
-            era_values=None,
-            era_col=era_col,
-            include_validation_only=source_validation_only,
-        )
-        if era_col not in frame.columns:
-            continue
-        eras.extend(frame[era_col].tolist())
-    return sorted(set(eras), key=_era_sort_key)
+    frame = read_training_parquet(
+        [
+            (path, _resolve_source_validation_filter(path, include_validation_only=include_validation_only))
+            for path in source_paths
+        ],
+        columns=[era_col],
+        era_col=era_col,
+        target_col=target_col,
+    )
+    if era_col not in frame.columns:
+        return []
+    return sorted(set(frame[era_col].tolist()), key=_era_sort_key)
 
 
 # --------------------------------------------------------------------------- #
@@ -504,7 +453,10 @@ def load_fold_data_lazy(
     id_col: str | None,
     include_validation_only: bool = True,
     row_ids: pd.Index | None = None,
-    keep_validation_nulls: bool = True,
+    keep_validation_nulls: bool = False,
+    target_col: str | None = None,
+    feature_storage_dir: Path | None = None,
+    labeled_only: bool = False,
 ) -> pd.DataFrame:
     """Load one fold with bounded decoding and one final feature allocation."""
     if not eras:
@@ -519,8 +471,11 @@ def load_fold_data_lazy(
         eras=eras,
         era_col=era_col,
         keep_validation_nulls=keep_validation_nulls,
+        target_col=target_col,
         row_ids=row_ids,
         id_col=id_col,
+        feature_storage_dir=feature_storage_dir,
+        labeled_only=labeled_only,
     )
 
     return _restore_id_column(merged, id_col)
@@ -579,6 +534,7 @@ def load_full_data(
         columns=projected_columns,
         era_col=era_col,
         required_columns=[era_col, target_col, *features],
+        target_col=target_col,
     )
 
     # Upstream Numerai parquets persist `id` as the pandas index, so a projected
@@ -604,12 +560,12 @@ def apply_missing_all_twos_as_nan(
 ) -> pd.DataFrame:
     """Replace per-era feature values with NaN when entire era has all 2s."""
     if not feature_cols:
-        return df.copy()
+        return df.copy(deep=False)
 
-    updated = df.copy()
+    updated = df.copy(deep=False)
     features = updated[feature_cols].astype("float32", copy=False)
     is_all_twos = features.eq(missing_value).groupby(updated[era_col]).transform("all")
-    updated.loc[:, feature_cols] = features.mask(is_all_twos, np.nan)
+    updated[feature_cols] = features.mask(is_all_twos, np.nan)
     return updated
 
 
@@ -760,55 +716,6 @@ def _resolve_source_validation_filter(path: Path, *, include_validation_only: bo
     return "validation" in source_name and "train" not in source_name
 
 
-def _scan_parquet_source(
-    path: Path,
-    *,
-    columns: list[str],
-    era_values: list[object] | None,
-    era_col: str,
-    include_validation_only: bool,
-) -> pd.DataFrame:
-    try:
-        ds = import_module("pyarrow.dataset")
-    except ImportError as exc:
-        raise TrainingDataError("training_data_lazy_backend_missing_pyarrow") from exc
-
-    try:
-        dataset = ds.dataset(str(path), format="parquet")
-    except Exception as exc:
-        raise TrainingDataError(f"training_data_parquet_read_failed:{path}") from exc
-
-    available_columns = {str(name) for name in dataset.schema.names}
-    projected = _dedupe_columns(columns)
-    projected = [col for col in projected if col in available_columns]
-
-    predicate = None
-    if era_values is not None:
-        if era_col not in available_columns:
-            raise TrainingDataError(f"training_data_era_col_not_found:{era_col}")
-        predicate = ds.field(era_col).isin(list(era_values))
-
-    include_data_type_filter = include_validation_only and "data_type" in available_columns
-    if include_data_type_filter:
-        if "data_type" not in projected:
-            projected.append("data_type")
-        validation_filter = (ds.field("data_type") == "validation") | ds.field("data_type").is_null()
-        predicate = validation_filter if predicate is None else predicate & validation_filter
-
-    try:
-        table = dataset.to_table(columns=projected or None, filter=predicate)
-    except Exception as exc:
-        raise TrainingDataError(f"training_data_parquet_read_failed:{path}") from exc
-
-    frame = table.to_pandas()
-    if include_data_type_filter and "data_type" in frame.columns:
-        frame = frame.drop(columns=["data_type"])
-
-    ordered_cols = [col for col in columns if col in frame.columns]
-    extra_cols = [col for col in frame.columns if col not in ordered_cols]
-    return cast(pd.DataFrame, frame[ordered_cols + extra_cols])
-
-
 def _dedupe_columns(columns: list[str]) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
@@ -828,15 +735,6 @@ def _era_sort_key(era: object) -> int | str:
             return int(era)
         return era
     return str(era)
-
-
-def _read_parquet(path: Path, columns: list[str] | None = None) -> pd.DataFrame:
-    try:
-        return pd.read_parquet(path, columns=columns)
-    except ImportError as exc:
-        raise TrainingDataError("training_data_parquet_engine_missing") from exc
-    except Exception as exc:
-        raise TrainingDataError(f"training_data_parquet_read_failed:{path}") from exc
 
 
 def _write_parquet(df: pd.DataFrame, path: Path, *, index: bool) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from numereng.config.datasets import is_unity
 from numereng.features.training.errors import TrainingConfigError
 from numereng.features.training.strategies.core.config import (
     OFFICIAL_WINDOW_SIZE_ERAS,
@@ -96,11 +97,16 @@ def resolve_training_engine(
         )
 
     if resolved_profile == "simple":
+        purge_eras = (
+            default_embargo_for_horizon(infer_target_horizon(data_config))
+            if is_unity(str(data_config.get("data_version", "")))
+            else 0
+        )
         cv_config = {
             "enabled": True,
             "mode": "train_validation_holdout",
             "n_splits": 1,
-            "embargo": 0,
+            "embargo": purge_eras,
             "min_train_size": 1,
         }
         return TrainingEnginePlan(
@@ -108,6 +114,7 @@ def resolve_training_engine(
             cv_config=cv_config,
             resolved_config={
                 "profile": resolved_profile,
+                **({"embargo_eras": purge_eras} if purge_eras else {}),
             },
             override_sources=override_sources,
         )

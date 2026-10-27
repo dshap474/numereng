@@ -1,4 +1,8 @@
-"""XGBoost model adapter for training workflows."""
+"""XGBoost model adapter for training workflows.
+
+USAGE:
+    model = XGBoostRegressor(feature_cols=["feature_a"], n_estimators=100)
+"""
 
 from __future__ import annotations
 
@@ -8,9 +12,15 @@ import pandas as pd
 
 from numereng.features.training.errors import TrainingModelError
 
+# --------------------------------------------------------------------------- #
+# Model adapter
+# --------------------------------------------------------------------------- #
+
 
 class XGBoostRegressor:
     """Thin wrapper around ``xgboost.XGBRegressor``."""
+
+    read_only_inputs = True
 
     def __init__(self, feature_cols: list[str] | None = None, **params: Any) -> None:
         try:
@@ -55,4 +65,7 @@ class XGBoostRegressor:
                 "training_model_feature_columns_missing:" + ",".join(missing[:5]) + (",..." if len(missing) > 5 else "")
             )
 
+        # Duplicate labels must retain pandas' repeated-selection behavior.
+        if X.columns.is_unique and list(X.columns) == feature_cols:
+            return X
         return X[feature_cols]

@@ -28,6 +28,7 @@ import pandas as pd
 import yaml
 
 from numereng.assets import docs_assets_root, docs_root
+from numereng.config.datasets import scoring_contract
 from numereng.features.scoring.summary_metrics import (
     expand_shared_metric_query_names,
     normalize_shared_run_metrics,
@@ -479,6 +480,13 @@ def _resolve_run_targets(manifest: dict[str, Any]) -> tuple[str | None, str | No
     target_payout = _first_present_str(data_info, ("target_payout",))
     target = target_payout or target_train
     return target_train, target_payout, target
+
+
+def _extract_evaluation_profile(payload: dict[str, Any]) -> str | None:
+    training = payload.get("training")
+    engine = training.get("engine") if isinstance(training, dict) else None
+    profile = engine.get("profile") if isinstance(engine, dict) else None
+    return profile if isinstance(profile, str) else None
 
 
 def _extract_run_seed(payload: dict[str, Any]) -> int | None:
@@ -1021,6 +1029,7 @@ class VizStoreAdapter:
             "model_type": model.get("type"),
             "target": data_cfg.get("target") or data_cfg.get("target_train") or data_cfg.get("target_col"),
             "target_payout": data_cfg.get("target_payout"),
+            "data_version": data_cfg.get("data_version"),
             "feature_set": data_cfg.get("feature_set"),
             "stages": stages,
         }
@@ -1557,6 +1566,10 @@ class VizStoreAdapter:
 
             run_id = _to_non_empty_str(job.get("canonical_run_id")) or _to_non_empty_str(job.get("job_id"))
             lifecycle = lifecycle_by_run_id.get(run_id or "")
+            # A later scoring/retry session owns the run lifecycle. Historical jobs
+            # keep their own outcome and must not duplicate that session's live row.
+            if lifecycle and lifecycle.get("job_id") != job.get("job_id"):
+                lifecycle = None
             if experiment_id not in experiment_items:
                 experiment_items[experiment_id] = self._overview_synthesized_experiment_item(
                     experiment_id=experiment_id,
@@ -1913,6 +1926,8 @@ class VizStoreAdapter:
         }
         if include_rounds:
             payload["rounds"] = rounds
+            payload["finance"] = metadata.get("finance") if isinstance(metadata.get("finance"), dict) else None
+            payload["finance_refresh_warning"] = metadata.get("finance_refresh_warning")
         return payload
 
     def list_submissions(self) -> dict[str, Any]:
@@ -1931,6 +1946,57 @@ class VizStoreAdapter:
         if not submission_dir.is_dir():
             return None
         return self._format_submission(model_name, include_rounds=True)
+
+    def get_submission_correlations(self) -> dict[str, Any]:
+        """Read the newest completed prediction analysis without loading prediction files."""
+        root = self.store_root / "analysis"
+        for path in sorted(root.glob("upload_correlations_*/summary.json"), reverse=True):
+            try:
+                raw = path.read_bytes()
+                receipt = json.loads(path.with_name("completion.json").read_text())
+                if receipt.get("status") != "complete":
+                    continue
+                if receipt.get("files", {}).get("summary.json") != hashlib.sha256(raw).hexdigest():
+                    continue
+                data = json.loads(raw)
+                pairs = data["prediction_correlations"]
+                sources = data["prediction_sources"]
+                if not isinstance(pairs, list) or not isinstance(sources, dict):
+                    continue
+                numeric = ("eras", "common_rows", "pearson_mean", "spearman_mean")
+                if any(
+                    not isinstance(pair, dict)
+                    or any(not isinstance(pair.get(k), str) for k in ("model_a", "model_b", "first_era", "last_era"))
+                    or any(not isinstance(pair.get(k), int | float) or not math.isfinite(pair[k]) for k in numeric)
+                    for pair in pairs
+                ):
+                    continue
+                current = {
+                    item["model_name"]: item["summary"].get("upload_id") for item in self.list_submissions()["items"]
+                }
+                rows = []
+                for pair in pairs:
+                    names = (pair["model_a"], pair["model_b"])
+                    matches = all(
+                        isinstance(sources.get(name), dict)
+                        and bool(sources[name].get("upload_id"))
+                        and sources[name]["upload_id"] == current.get(name)
+                        for name in names
+                    )
+                    rows.append(
+                        {
+                            **{key: pair[key] for key in (*numeric, "model_a", "model_b", "first_era", "last_era")},
+                            "current_uploads_match": matches,
+                        }
+                    )
+                return {
+                    "artifact": path.parent.name,
+                    "source_generated_at": data.get("source_generated_at"),
+                    "pairs": rows,
+                }
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return {"artifact": None, "source_generated_at": None, "pairs": []}
 
     def get_submission_calibration(self) -> dict[str, Any]:
         root = self._submission_calibration_root()
@@ -2085,13 +2151,32 @@ class VizStoreAdapter:
         lineage_raw = manifest.get("lineage")
         lineage: dict[str, Any] = lineage_raw if isinstance(lineage_raw, dict) else {}
         target_train, target_payout, target = _resolve_run_targets(manifest)
+        provenance = self._score_provenance(self._resolve_run_dir(run_id), manifest) if isinstance(run_id, str) else {}
+        fnc_state = _parse_json_object(
+            _parse_json_object(_parse_json_object(manifest.get("training")).get("scoring")).get("fnc")
+        )
+        fnc_feature_count = next(
+            (
+                value
+                for value in (
+                    _parse_json_object(provenance.get("fnc")).get("feature_count"),
+                    fnc_state.get("feature_count"),
+                    _parse_json_object(provenance.get("columns")).get("fnc_feature_count"),
+                )
+                if isinstance(value, int) and not isinstance(value, bool) and value > 0
+            ),
+            None,
+        )
         return {
             "run_id": run_id,
             "experiment_id": row.get("experiment_id"),
             "created_at": row.get("created_at"),
             "status": row.get("status"),
             "is_champion": bool(champion_run_id and run_id == champion_run_id),
-            "metrics": _normalize_round_metrics(metrics, target_col=target_train),
+            "metrics": _normalize_round_metrics(
+                self._with_saved_fnc(run_id, metrics) if isinstance(run_id, str) else metrics,
+                target_col=target_train,
+            ),
             "config_hash": manifest.get("config_hash"),
             "notes": None,
             "round_id": lineage.get("round_id"),
@@ -2100,11 +2185,15 @@ class VizStoreAdapter:
             "run_name": manifest.get("run_name"),
             "model_type": model_info.get("type") if model_info else manifest.get("model_type"),
             "seed": _extract_run_seed(resolved) or _extract_run_seed(manifest),
+            "evaluation_profile": _extract_evaluation_profile(resolved),
             "target_train": target_train,
             "target_payout": target_payout,
             "target_col": data_info.get("target_col"),
             "target": target,
             "feature_set": data_info.get("feature_set"),
+            "fnc_feature_count": fnc_feature_count,
+            "data_version": data_info.get("data_version") or data_info.get("version"),
+            "scoring_contract": scoring_contract(str(data_info.get("data_version") or data_info.get("version") or "")),
         }
 
     def list_experiment_runs(self, experiment_id: str) -> list[dict[str, Any]]:
@@ -2206,11 +2295,16 @@ class VizStoreAdapter:
                     "run_name": payload_raw.get("run_name"),
                     "model_type": model_info.get("type") or payload_raw.get("model_type"),
                     "seed": _extract_run_seed(resolved_payload) or _extract_run_seed(payload_raw),
+                    "evaluation_profile": _extract_evaluation_profile(resolved_payload),
                     "target_train": target_train,
                     "target_payout": target_payout,
                     "target_col": data_info.get("target_col"),
                     "target": target,
                     "feature_set": data_info.get("feature_set"),
+                    "data_version": data_info.get("data_version") or data_info.get("version"),
+                    "scoring_contract": scoring_contract(
+                        str(data_info.get("data_version") or data_info.get("version") or "")
+                    ),
                 }
             )
         payload.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
@@ -2331,7 +2425,7 @@ class VizStoreAdapter:
         run_ids: list[str],
         metric_names: list[str] | None = None,
     ) -> dict[str, dict[str, Any]]:
-        if not run_ids or not self._table_exists("metrics"):
+        if not run_ids:
             return {}
         placeholders = ",".join("?" for _ in run_ids)
         params: list[Any] = list(run_ids)
@@ -2341,7 +2435,7 @@ class VizStoreAdapter:
             metric_placeholders = ",".join("?" for _ in expanded_metric_names)
             sql += f" AND name IN ({metric_placeholders})"
             params.extend(expanded_metric_names)
-        rows = self._query(sql, tuple(params))
+        rows = self._query(sql, tuple(params)) if self._table_exists("metrics") else []
         raw_metrics: dict[str, dict[str, Any]] = {}
         for row in rows:
             run_id = row["run_id"]
@@ -2349,6 +2443,9 @@ class VizStoreAdapter:
             if not isinstance(run_id, str) or not isinstance(name, str):
                 continue
             raw_metrics.setdefault(run_id, {})[name] = _metric_row_value(row["value"], row["value_json"])
+        if metric_names is None or any(name.startswith("fnc") for name in metric_names):
+            for run_id in run_ids:
+                raw_metrics[run_id] = self._with_saved_fnc(run_id, raw_metrics.get(run_id, {}))
         target_map = self._run_target_map(list(raw_metrics))
         metrics: dict[str, dict[str, Any]] = {}
         for run_id, payload in raw_metrics.items():
@@ -2468,6 +2565,46 @@ class VizStoreAdapter:
             if payload is not None:
                 return payload
         return None
+
+    def _with_saved_fnc(self, run_id: str, metrics: dict[str, Any]) -> dict[str, Any]:
+        """Read canonical FNC first, with a target-checked staged-summary fallback."""
+        run_dir = self._resolve_run_dir(run_id)
+        manifest = _read_json_dict(run_dir / "run.json")
+        fnc_state = _parse_json_object(
+            _parse_json_object(_parse_json_object(manifest.get("training")).get("scoring")).get("fnc")
+        )
+        if fnc_state.get("status") in {"failed", "unavailable"}:
+            return {key: value for key, value in metrics.items() if not key.startswith("fnc")}
+        saved = _read_json_dict(run_dir / "metrics.json")
+        normalized = _normalize_round_metrics(saved)
+        result = dict(metrics)
+        if "fnc_mean" not in normalized:
+            scoring_dir = run_dir / "artifacts/scoring"
+            row = self._summary_row_from_any(
+                scoring_dir / "fnc_summary.parquet",
+                scoring_dir / "post_training_full_summary.parquet",
+                scoring_dir / "post_training_features_summary.parquet",
+            )
+            if row is not None:
+                manifest = _read_json_dict(run_dir / "run.json")
+                target, _, _ = _resolve_run_targets(manifest)
+                if target and row.get("target_col") not in (None, target):
+                    return result
+                for stat in ("mean", "std", "sharpe"):
+                    value = _extract_numeric_metric(row, f"fnc_native_{stat}")
+                    if value is not None:
+                        normalized[f"fnc_{stat}"] = value
+        if "fnc_mean" in normalized:
+            result.pop("fnc", None)
+            for stat in ("mean", "std", "sharpe"):
+                result.pop(f"fnc.{stat}", None)
+                result.pop(f"fnc_{stat}", None)
+        for key in ("fnc_mean", "fnc_std", "fnc_sharpe"):
+            if key in normalized:
+                # Remove older nested aliases so every read surface agrees.
+                result.pop(f"fnc.{key.removeprefix('fnc_')}", None)
+                result[key] = normalized[key]
+        return result
 
     def _legacy_scoring_dashboard_series(self, run_dir: Path) -> list[dict[str, Any]]:
         scoring_dir = run_dir / "artifacts" / "scoring"
@@ -2751,10 +2888,18 @@ class VizStoreAdapter:
         )
         feature_summary = _normalize_scoring_dashboard_summary_row(
             self._summary_row_from_any(
+                scoring_dir / "fnc_summary.parquet",
                 scoring_dir / "post_training_full_summary.parquet",
                 scoring_dir / "post_training_features_summary.parquet",
             )
         )
+
+        fnc_state = _parse_json_object(
+            _parse_json_object(_parse_json_object(manifest.get("training")).get("scoring")).get("fnc")
+        )
+        if fnc_state.get("status") in {"failed", "unavailable"}:
+            feature_summary = None
+            series = [row for row in series if not str(row.get("metric_key", "")).startswith("fnc")]
 
         target_train, target_payout, target_col = _resolve_run_targets(manifest)
         meta_target_col = target_col
@@ -2778,6 +2923,9 @@ class VizStoreAdapter:
         if not series and fold_snapshots is None and summary is None and feature_summary is None:
             return None
 
+        provenance = self._score_provenance(run_dir, manifest)
+        columns = provenance.get("columns")
+        benchmark_column = columns.get("benchmark") if isinstance(columns, dict) else None
         return {
             "series": series,
             "fold_snapshots": fold_snapshots,
@@ -2786,6 +2934,8 @@ class VizStoreAdapter:
             "meta": {
                 "target_col": meta_target_col or target_train,
                 "payout_target_col": meta_payout_col,
+                "scoring_contract": scoring_manifest.get("scoring_contract", "classic-v5-v1"),
+                "benchmark_column": benchmark_column,
                 "available_metric_keys": available_metric_keys,
                 "source": source,
                 "omissions": {str(key): _coerce_json_value(value) for key, value in omissions.items()},
@@ -2849,7 +2999,9 @@ class VizStoreAdapter:
         target_train, _, _ = _resolve_run_targets(manifest)
 
         def _enrich_metrics(metrics_payload: dict[str, Any]) -> dict[str, Any]:
-            normalized = _normalize_round_metrics(metrics_payload, target_col=target_train)
+            normalized = _normalize_round_metrics(
+                self._with_saved_fnc(run_id, metrics_payload), target_col=target_train
+            )
             if "mmc_coverage_ratio_rows" in normalized:
                 return normalized
             provenance = self._score_provenance(run_dir, manifest)
@@ -2869,7 +3021,7 @@ class VizStoreAdapter:
                 return _enrich_metrics(payload)
         path = run_dir / "metrics.json"
         if not path.exists():
-            return None
+            return _enrich_metrics({}) or None
         try:
             payload = json.loads(path.read_text())
         except json.JSONDecodeError:

@@ -1,9 +1,16 @@
+/** Load saved submission and calibration snapshots, retaining independent failures.
+ * USAGE: SvelteKit route `/submissions`.
+ */
 import {
 	createApi,
 	type SubmissionCalibrationResponse,
 	type SubmissionListResponse
 } from '$lib/api/client';
 import type { PageLoad } from './$types';
+
+// --------------------------------------------------------------------------- //
+// Empty shapes for independently unavailable snapshots
+// --------------------------------------------------------------------------- //
 
 function fallbackSubmissions(): SubmissionListResponse {
 	return {
@@ -25,11 +32,20 @@ function fallbackCalibration(): SubmissionCalibrationResponse {
 	};
 }
 
+// --------------------------------------------------------------------------- //
+// Load
+// --------------------------------------------------------------------------- //
+
 export const load: PageLoad = async ({ fetch }) => {
 	const api = createApi(fetch);
-	const [submissions, calibration] = await Promise.all([
-		api.listSubmissions().catch(() => fallbackSubmissions()),
-		api.getSubmissionCalibration().catch(() => fallbackCalibration())
+	const [submissions, calibration] = await Promise.allSettled([
+		api.listSubmissions(),
+		api.getSubmissionCalibration()
 	]);
-	return { submissions, calibration };
+	return {
+		submissions: submissions.status === 'fulfilled' ? submissions.value : fallbackSubmissions(),
+		calibration: calibration.status === 'fulfilled' ? calibration.value : fallbackCalibration(),
+		submissionsError: submissions.status === 'rejected' ? 'Submission snapshots could not be loaded.' : null,
+		calibrationError: calibration.status === 'rejected' ? 'Calibration observations could not be loaded.' : null
+	};
 };

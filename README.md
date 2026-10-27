@@ -75,8 +75,6 @@ Ports fall forward when occupied, and the launcher prints the actual URL.
 `just kill` stops this checkout's processes. Run `just help` to see all commands.
 
 The browser stays closed by default. Use `DEV_OPEN=1 just dev` to open it explicitly.
-`DEV_BOOTSTRAP_REMOTES=0 just dev` skips the existing remote bootstrap when
-starting a fresh stack for local frontend work.
 
 Contributors should use `uv sync --extra dev`, which adds test and lint tooling plus additional model backends. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
@@ -100,7 +98,6 @@ The dashboard is read-only: it surfaces experiments, runs, notes, and the embedd
 | Package a production model                 | `uv run numereng serve package create ...`                |
 | Upload a hosted Numerai pickle             | `uv run numereng serve pickle upload ...`                 |
 | Submit a round                             | `uv run numereng run submit ...`                          |
-| Train on a remote machine over SSH         | `uv run numereng remote experiment launch ...`            |
 | Train on EC2 / Modal                       | `uv run numereng cloud ...`                               |
 | Monitor live state                         | `just dev` or `uv run numereng monitor snapshot`          |
 | Sync official Numerai docs locally         | `uv run numereng docs sync numerai`                       |
@@ -155,7 +152,7 @@ The repo checkout is the workspace. Runtime state is local and gitignored:
 ├── notes/         # research memory
 ├── cache/         # runtime caches (incl. pulled cloud archives)
 ├── tmp/           # managed scratch
-├── remote_ops/    # remote orchestration state
+├── remote_ops/    # experiment run-plan state
 └── numereng.db    # SQLite store index
 ```
 
@@ -163,7 +160,7 @@ Extension and authoring roots:
 
 - `src/numereng/features/models/custom_models/` — drop in a custom model wrapper (auto-discovered)
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md` — user-authored research intent for `numereng research run`
-- `.agents/skills/` — tracked agent skills; the subset packaged into the wheel is listed in `.agents/skills/SHIPPED.txt`
+- `.agents/skills/` — tracked agent skills; the subset packaged into the wheel is listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`
 
 ## Agentic Research
 

@@ -1,3 +1,8 @@
+"""Persisted scoring and lifecycle regressions.
+
+USAGE: uv run pytest tests/unit/numereng/features/training/test_run_score_service.py
+"""
+
 from __future__ import annotations
 
 import json
@@ -11,6 +16,111 @@ import pytest
 import numereng.features.scoring.run_service as run_score_module
 from numereng.features.scoring.models import PostTrainingScoringResult, ResolvedScoringPolicy, ScoringArtifactBundle
 from numereng.features.training.errors import TrainingError
+
+# --------------------------------------------------------------------------- #
+# Live scoring lifecycle
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("outcome", ["completed", "failed", "canceled"])
+def test_scoring_lifecycle_is_live_once_and_preserves_training(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    from numereng_viz.store_adapter import VizStoreAdapter, VizStoreConfig
+
+    from numereng.features.telemetry import begin_local_training_session, get_run_lifecycle, mark_job_completed
+    from numereng.features.training.models import ScoreRunResult
+
+    root = tmp_path / ".numereng"
+    run_dir = root / "runs" / "scoring-run"
+    config = root / "experiments" / "scoring-exp" / "configs" / "r1_config.json"
+    _write_json(config, {})
+    manifest = {"status": "FINISHED", "config": {"path": str(config)}, "experiment_id": "scoring-exp"}
+    _write_json(run_dir / "run.json", manifest)
+    original_manifest = (run_dir / "run.json").read_bytes()
+    previous = begin_local_training_session(
+        store_root=root,
+        config_path=config,
+        run_id="scoring-run",
+        run_hash="hash",
+        config_hash="config",
+        run_dir=run_dir,
+        runtime_path=run_dir / "runtime.json",
+        source="test",
+        experiment_id="scoring-exp",
+        operation_type="run",
+        job_type="run",
+    )
+    assert previous is not None
+    mark_job_completed(previous, canonical_run_id="scoring-run", run_dir=str(run_dir))
+    adapter = VizStoreAdapter(VizStoreConfig(store_root=root, repo_root=tmp_path))
+    result = object()
+
+    def compute(**kwargs: object) -> ScoreRunResult:
+        live = adapter.get_experiments_overview()["live_experiments"]
+        assert len(live) == 1
+        assert len(live[0]["runs"]) == 1
+        row = live[0]["runs"][0]
+        assert row["run_id"] == "scoring-run"
+        assert row["current_stage"] == "score_predictions_post_run"
+        assert row["progress_label"] == "Scoring predictions"
+        assert row["progress_percent"] is None
+        lifecycle = get_run_lifecycle(store_root=root, run_id="scoring-run")
+        assert lifecycle is not None and lifecycle.last_heartbeat_at and lifecycle.pid
+        assert lifecycle.job_type == "scoring"
+        with pytest.raises(TrainingError, match="training_run_lock_exists"):
+            run_score_module.score_run(run_id="scoring-run", store_root=root)
+        if outcome == "failed":
+            raise RuntimeError("scoring failed")
+        if outcome == "canceled":
+            raise KeyboardInterrupt()
+        return cast(ScoreRunResult, result)
+
+    monkeypatch.setattr(run_score_module, "_score_run", compute)
+    if outcome == "completed":
+        assert run_score_module.score_run(run_id="scoring-run", store_root=root, stage="post_training_core") is result
+    else:
+        with pytest.raises(RuntimeError if outcome == "failed" else KeyboardInterrupt):
+            run_score_module.score_run(run_id="scoring-run", store_root=root, stage="post_training_core")
+    lifecycle = get_run_lifecycle(store_root=root, run_id="scoring-run")
+    assert lifecycle is not None and lifecycle.status == outcome
+    assert adapter.get_experiments_overview()["live_experiments"] == []
+    assert (run_dir / "run.json").read_bytes() == original_manifest
+    assert not (run_dir / ".train.lock").exists()
+
+
+def test_scoring_reconciliation_preserves_finished_training(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from numereng.features.telemetry import begin_local_training_session, get_run_lifecycle, reconcile_run_lifecycles
+    from numereng.features.telemetry import lifecycle as lifecycle_module
+
+    root = tmp_path / ".numereng"
+    run_dir = root / "runs" / "lost-scorer"
+    _write_json(run_dir / "run.json", {"status": "FINISHED"})
+    before = (run_dir / "run.json").read_bytes()
+    session = begin_local_training_session(
+        store_root=root,
+        config_path=run_dir / "resolved.json",
+        run_id="lost-scorer",
+        run_hash="hash",
+        config_hash="config",
+        run_dir=run_dir,
+        runtime_path=run_dir / "runtime.json",
+        source="test",
+        experiment_id=None,
+        operation_type="run",
+        job_type="scoring",
+    )
+    assert session is not None
+    monkeypatch.setattr(lifecycle_module, "_lifecycle_is_still_active", lambda record: False)
+    reconcile_run_lifecycles(store_root=root, run_id="lost-scorer")
+    lifecycle = get_run_lifecycle(store_root=root, run_id="lost-scorer")
+    assert lifecycle is not None and lifecycle.status == "stale"
+    assert (run_dir / "run.json").read_bytes() == before
+
+
+# --------------------------------------------------------------------------- #
+# Scoring artifact fixtures and checks
+# --------------------------------------------------------------------------- #
 
 
 def _write_json(path: Path, payload: dict[str, object]) -> None:
@@ -52,7 +162,8 @@ def test_metrics_payload_from_summaries_excludes_payout_fields() -> None:
     assert "max_feature_exposure" not in payload
 
 
-def test_score_run_updates_run_artifacts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("profile", ["purged_walk_forward", "full_history_refit"])
+def test_score_run_updates_run_artifacts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: str) -> None:
     store_root = tmp_path / "store"
     run_id = "run-123"
     run_dir = store_root / "runs" / run_id
@@ -71,7 +182,7 @@ def test_score_run_updates_run_artifacts(monkeypatch: pytest.MonkeyPatch, tmp_pa
                 "resolved_config": "resolved.json",
                 "results": "results.json",
             },
-            "training": {"scoring": {"requested_stage": "all", "refreshed_stages": []}},
+            "training": {"engine": {"profile": profile}, "scoring": {"requested_stage": "all", "refreshed_stages": []}},
         },
     )
     _write_json(
@@ -172,6 +283,8 @@ def test_score_run_updates_run_artifacts(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert result.metrics_path == run_dir / "metrics.json"
     assert result.score_provenance_path == run_dir / "score_provenance.json"
     assert indexed_runs == [run_id]
+    provenance = json.loads(result.score_provenance_path.read_text())
+    assert provenance["evaluation_kind"] == ("in_sample" if profile == "full_history_refit" else "out_of_sample")
 
     saved_results = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
     resolved_data = cast(

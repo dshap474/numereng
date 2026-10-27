@@ -10,24 +10,30 @@ repos:
       - id: check-added-large-files
         args:
           - --maxkb=750
-        exclude: ^docs/numerai/
+        exclude: ^(docs/numerai/|\.numereng/)
+      - id: check-added-large-files
+        name: check for large store files
+        args:
+          - --maxkb=5000
+        files: ^\.numereng/
       - id: check-json
         exclude: |
           (?x)^(
             \.agents/skills/experiment-ops/assets/training-config-template\.json
             |src/numereng/assets/shipped_skills/experiment-ops/assets/training-config-template\.json
+            |\.numereng/.*
           )$
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
       - id: end-of-file-fixer
-        exclude: ^(docs/|src/numereng/assets/viz_static/)
+        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/)|\.patch$
       - id: mixed-line-ending
         args:
           - --fix=lf
-        exclude: ^(docs/|src/numereng/assets/viz_static/)
+        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/)|\.patch$
       - id: trailing-whitespace
-        exclude: ^(docs/|src/numereng/assets/viz_static/)
+        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/)|\.patch$
   - repo: local
     hooks:
       - id: ruff-format-check
@@ -45,6 +51,11 @@ repos:
         entry: just oss-preflight
         language: system
         pass_filenames: false
+      - id: store-artifact-guard
+        name: run artifacts stay on the PC
+        entry: run artifacts (parquet, pickles, runs/, DBs) are never committed; keep them on the PC
+        language: fail
+        files: ^\.numereng/(.*/)?runs/|\.(parquet|pkl|pt|joblib|db|duckdb|sqlite)$
   - repo: local
     hooks:
       - id: numereng-fast-gate

@@ -8,21 +8,39 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from dataclasses import replace
+from importlib.metadata import version
 from pathlib import Path
 from typing import cast
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.features import holdout
 from numereng.features.holdout import EraFilter
 from numereng.features.scoring.metrics import filter_common_benchmark_rows
 from numereng.features.scoring.models import (
     CanonicalScoringStage,
     PostTrainingScoringRequest,
+    RunScoringResult,
 )
 from numereng.features.scoring.service import run_scoring
+from numereng.features.scoring.unity import UNITY_TARGET, unity_benchmark_paths
+from numereng.features.scoring.unity_population import filter_unity_benchmark_dates
 from numereng.features.store import StoreError, index_run, resolve_store_root
+from numereng.features.telemetry import (
+    begin_local_training_session,
+    emit_stage_event,
+    mark_job_canceled,
+    mark_job_completed,
+    mark_job_failed,
+    mark_job_running,
+    mark_job_starting,
+    start_local_resource_sampler,
+    stop_local_resource_sampler,
+)
 from numereng.features.training.client import TrainingDataClient, create_training_data_client
 from numereng.features.training.errors import TrainingConfigError, TrainingError
 from numereng.features.training.models import ScoreRunResult
@@ -39,8 +57,11 @@ from numereng.features.training.repo import (
     save_score_provenance,
     save_scoring_artifacts,
 )
+from numereng.features.training.run_lock import acquire_run_lock, build_local_attempt_id, release_run_lock
 from numereng.features.training.run_log import log_error, log_info, resolve_run_log_path
 from numereng.features.training.service import (
+    _resolve_scoring_target_cols,
+    _scoring_targets_explicit,
     attach_baseline_predictions_frame,
     build_results_benchmark_payload,
     resolve_benchmark_source,
@@ -56,10 +77,88 @@ _EMITTED_STAGE_FILE_ORDER = (
     "post_fold_snapshots",
     "post_training_core_summary",
     "post_training_full_summary",
+    "fnc_summary",
 )
 
 
+# --------------------------------------------------------------------------- #
+# Scoring lifecycle
+# --------------------------------------------------------------------------- #
+
+
 def score_run(
+    *,
+    run_id: str,
+    store_root: str | Path = ".numereng",
+    stage: CanonicalScoringStage = "all",
+    client: TrainingDataClient | None = None,
+) -> ScoreRunResult:
+    """Score a persisted run with exclusive ownership and live stage telemetry."""
+    safe_run_id = _ensure_safe_run_id(run_id)
+    root = resolve_store_root(store_root)
+    run_dir = root / "runs" / safe_run_id
+    if not run_dir.is_dir():
+        raise TrainingError(f"training_score_run_not_found:{safe_run_id}")
+    lock = acquire_run_lock(
+        run_dir=run_dir, run_id=safe_run_id, attempt_id=build_local_attempt_id(safe_run_id), recover_stale=True
+    )
+    session = None
+    sampler = None
+    try:
+        manifest = _load_required_json_mapping(
+            resolve_run_manifest_path(run_dir),
+            missing_code="training_score_run_manifest_not_found",
+            invalid_code="training_score_run_manifest_invalid",
+        )
+        config = _as_mapping(manifest.get("config"))
+        experiment_id = manifest.get("experiment_id")
+        session = begin_local_training_session(
+            store_root=root,
+            config_path=str(config.get("path") or run_dir / "resolved.json"),
+            run_id=safe_run_id,
+            run_hash=str(manifest.get("run_hash") or safe_run_id),
+            config_hash=str(config.get("hash") or ""),
+            run_dir=run_dir,
+            runtime_path=run_dir / "runtime.json",
+            source="scoring.score_run",
+            experiment_id=experiment_id if isinstance(experiment_id, str) else None,
+            operation_type="run",
+            job_type="scoring",
+            request_payload={"stage": stage},
+        )
+        if session is not None:
+            mark_job_starting(session, pid=os.getpid())
+            mark_job_running(session)
+            emit_stage_event(
+                session,
+                current_stage="score_predictions_post_run",
+                completed_stages=[],
+                extra_payload={"progress_label": "Scoring predictions"},
+            )
+            sampler = start_local_resource_sampler(session)
+        result = _score_run(run_id=safe_run_id, store_root=root, stage=stage, client=client)
+    except BaseException as exc:
+        if session is not None:
+            if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                mark_job_canceled(session, terminal_reason="scoring_interrupted")
+            else:
+                mark_job_failed(session, error={"message": str(exc)}, terminal_reason="scoring_failed")
+        raise
+    else:
+        if session is not None:
+            mark_job_completed(session, canonical_run_id=safe_run_id, run_dir=str(run_dir))
+        return result
+    finally:
+        stop_local_resource_sampler(sampler)
+        release_run_lock(lock)
+
+
+# --------------------------------------------------------------------------- #
+# Scoring and artifact persistence
+# --------------------------------------------------------------------------- #
+
+
+def _score_run(
     *,
     run_id: str,
     store_root: str | Path = ".numereng",
@@ -117,6 +216,26 @@ def score_run(
             request=request,
             client=client or create_training_data_client(),
         )
+        if stage in {"post_training_core", "run_metric_series"}:
+            feature_files = [
+                run_dir / "artifacts/scoring/fnc_summary.parquet",
+                run_dir / "artifacts/scoring/post_training_full_summary.parquet",
+                run_dir / "artifacts/scoring/post_training_features_summary.parquet",
+            ]
+            if any(path.is_file() for path in feature_files) and not _retain_fnc(run_dir, scoring_result):
+                # A changed evaluation population must not inherit stale FNC.
+                try:
+                    scoring_result = run_scoring(
+                        request=replace(request, stage="post_training_full"),
+                        client=client or create_training_data_client(),
+                    )
+                except Exception as fnc_exc:
+                    # FNC is independent of core scoring; record it instead of discarding core metrics.
+                    log_error(run_log_path, event="run_scoring_fnc_refresh_failed", message=str(fnc_exc))
+                    fnc_failure = {"status": "failed", "reason": f"fnc_refresh_failed:{fnc_exc}"}
+                    scoring_result.score_provenance["fnc"] = fnc_failure
+                    scoring_result.artifacts.manifest["fnc"] = fnc_failure
+                    scoring_result.artifacts.manifest["fnc_available"] = False
     except Exception as exc:
         log_error(run_log_path, event="run_scoring_failed", message=str(exc))
         raise
@@ -126,6 +245,38 @@ def score_run(
     )
     metrics_path = resolve_metrics_path(run_dir)
     score_provenance_path = resolve_score_provenance_path(run_dir)
+    existing_metrics = json.loads(metrics_path.read_text()) if metrics_path.is_file() else {}
+    if stage == "fnc":
+        metrics_payload = {
+            **{
+                key: value
+                for key, value in existing_metrics.items()
+                if key not in {"status", "reason", "error"} and not (key == "fnc" or key.startswith("fnc_"))
+            },
+            **metrics_payload,
+        }
+        if score_provenance_path.is_file():
+            previous = json.loads(score_provenance_path.read_text())
+            previous["fnc"] = scoring_result.score_provenance["fnc"]
+            scoring_result.score_provenance.clear()
+            scoring_result.score_provenance.update(previous)
+    elif (
+        _as_mapping(scoring_result.score_provenance.get("fnc")).get("status") == "succeeded"
+        and "fnc" not in metrics_payload
+    ):
+        metrics_payload.update(
+            {key: value for key, value in existing_metrics.items() if key == "fnc" or key.startswith("fnc_")}
+        )
+    engine = _as_mapping(run_manifest.get("training")).get("engine")
+    if isinstance(engine, dict):
+        engine = engine.get("profile")
+    evaluation_kind = "in_sample" if engine in ("full_history_refit", "full_history") else "out_of_sample"
+    scoring_result.score_provenance["evaluation_kind"] = evaluation_kind
+    fnc_provenance = _as_mapping(scoring_result.score_provenance.get("fnc"))
+    if fnc_provenance:
+        fnc_provenance["evaluation_kind"] = evaluation_kind
+        scoring_result.score_provenance["fnc"] = fnc_provenance
+        scoring_result.artifacts.manifest["fnc"] = fnc_provenance
     score_provenance_relative = score_provenance_path.relative_to(run_dir)
     predictions_relative = predictions_path.relative_to(run_dir)
     scoring_dir = run_dir / "artifacts" / "scoring"
@@ -203,6 +354,69 @@ def score_run(
         requested_stage=scoring_result.requested_stage,
         refreshed_stages=scoring_result.refreshed_stages,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Preserve compatible FNC during a lighter rescore
+# --------------------------------------------------------------------------- #
+
+
+def _retain_fnc(run_dir: Path, result: RunScoringResult) -> bool:
+    """Keep FNC only when predictions, targets and the scored population match."""
+    provenance_path = resolve_score_provenance_path(run_dir)
+    series_path = run_dir / "artifacts/scoring/run_metric_series.parquet"
+    if not provenance_path.is_file() or not series_path.is_file():
+        return False
+    previous = json.loads(provenance_path.read_text())
+    fnc = _as_mapping(previous.get("fnc"))
+    current = result.score_provenance
+    old_prediction = _as_mapping(_as_mapping(fnc.get("sources")).get("predictions"))
+    new_prediction = _as_mapping(_as_mapping(current.get("sources")).get("predictions"))
+    columns = _as_mapping(current.get("columns"))
+    if (
+        not old_prediction.get("sha256")
+        or old_prediction.get("sha256") != new_prediction.get("sha256")
+        or fnc.get("data_version") != current.get("data_version")
+        or fnc.get("dataset_variant") != current.get("dataset_variant")
+        or fnc.get("target_col") != columns.get("target_col")
+        or fnc.get("targets") != columns.get("fnc_target_cols")
+        or fnc.get("era_filter") != current.get("era_filter")
+        or fnc.get("numerai_tools_version") != version("numerai-tools")
+        or fnc.get("eligibility_policy") != "rows_gt_features_plus_intercept_nonconstant_v1"
+    ):
+        return False
+    feature_sources = _as_mapping(fnc.get("sources")).get("fnc_feature_sources")
+    if not isinstance(feature_sources, list) or not feature_sources:
+        return False
+    for source in feature_sources:
+        if not isinstance(source, dict) or not isinstance(source.get("path"), str):
+            return False
+        path = Path(source["path"])
+        if not path.is_file() or (path.stat().st_size, path.stat().st_mtime_ns) != (
+            source.get("size_bytes"),
+            source.get("mtime_ns"),
+        ):
+            return False
+    previous_series = pd.read_parquet(series_path)
+    previous_series = previous_series.loc[previous_series["metric_key"].astype(str).str.startswith("fnc")]
+    if previous_series.empty:
+        return False
+    result.artifacts.stage_frames["run_metric_series"] = pd.concat(
+        [result.artifacts.stage_frames["run_metric_series"], previous_series], ignore_index=True
+    )
+    result.score_provenance["fnc"] = fnc
+    result.artifacts.manifest["fnc"] = fnc
+    result.artifacts.manifest["metric_keys"] = sorted(
+        set(result.artifacts.manifest.get("metric_keys", [])) | set(previous_series["metric_key"])
+    )
+    stages = _as_mapping(result.artifacts.manifest.get("stages"))
+    stages["fnc_available"] = fnc.get("status") == "succeeded"
+    omissions = _as_mapping(stages.get("omissions"))
+    omissions.pop("fnc", None)
+    stages["omissions"] = omissions
+    result.artifacts.manifest["stages"] = stages
+    result.artifacts.manifest["fnc_available"] = fnc.get("status") == "succeeded"
+    return True
 
 
 def score_run_eras(
@@ -312,22 +526,24 @@ def _resolve_loop_visible_era_filter(*, store_root: Path, run_manifest: dict[str
 
     Loop-visible scoring (both `run score` and `experiment score-round`) must never
     see the frozen holdout, so the exclusion is resolved from the experiment manifest
-    rather than being passed by the caller. It is not LLM-mutable.
+    rather than being passed by the caller. It is not LLM-mutable. A requested
+    holdout must be frozen by training or score-round before direct scoring.
     """
     experiment_id = run_manifest.get("experiment_id")
     if not isinstance(experiment_id, str) or not experiment_id.strip():
         return None
+    spec = holdout.resolve_active_spec(store_root=store_root, experiment_id=experiment_id)
+    if spec is not None and not spec.is_frozen:
+        raise TrainingError("training_score_holdout_not_frozen")
     evaluation = holdout.resolve_evaluation_identity(store_root=store_root, experiment_id=experiment_id)
     if evaluation is not None:
-        spec = holdout.resolve_active_spec(store_root=store_root, experiment_id=experiment_id)
         if spec is not None and spec.is_frozen:
             search_eras = evaluation.get("search_eras")
             excluded = set(spec.holdout_eras or ()) | set(spec.gap_eras or ())
             if not isinstance(search_eras, list) or set(search_eras) & excluded:
                 raise TrainingError("training_score_evaluation_holdout_overlap")
         return _common_evaluation_filter(evaluation)
-    spec = holdout.resolve_active_spec(store_root=store_root, experiment_id=experiment_id)
-    return holdout.exclusion_filter(spec) if spec is not None and spec.is_frozen else None
+    return holdout.exclusion_filter(spec) if spec is not None else None
 
 
 def _common_evaluation_filter(
@@ -354,6 +570,15 @@ def _common_evaluation_filter(
     version_root = resolve_data_version_root(
         data_root=DEFAULT_DATASETS_DIR, data_version=data_version, dataset_variant=dataset_variant
     )
+    unity = is_unity(data_version)
+    if unity:
+        sources = evaluation.get("scoring_source_fingerprints")
+        if not isinstance(sources, dict) or not sources:
+            raise TrainingError("training_score_unity_source_identity_missing")
+        for source_path, digest in sources.items():
+            path = Path(str(source_path))
+            if not path.is_file() or _file_sha256(path) != digest:
+                raise TrainingError(f"training_score_unity_source_identity_mismatch:{path.name}")
     frames: list[pd.DataFrame] = []
     for filename in filenames:
         path = version_root / str(filename)
@@ -361,9 +586,11 @@ def _common_evaluation_filter(
         if not path.is_file() or not isinstance(expected, str) or _file_sha256(path) != expected:
             raise TrainingError(f"training_score_evaluation_dataset_identity_mismatch:{filename}")
         # Match startup: pandas index metadata must not remove the physical id column.
-        columns = [era_col, id_col, *[str(target) for target in targets]]
+        columns = [era_col, id_col, *([UNITY_TARGET] if unity else [str(target) for target in targets])]
         frames.append(pq.read_table(path, columns=columns).to_pandas(ignore_metadata=True))
-    common = pd.concat(frames, ignore_index=True).dropna(subset=[str(target) for target in targets])
+    common = pd.concat(frames, ignore_index=True)
+    if not unity:
+        common = common.dropna(subset=[str(target) for target in targets])
     model_source = evaluation.get("model_baseline_source")
     if isinstance(model_source, dict):
         if resolve_model_baseline_identity(model_source) != evaluation.get("model_baseline"):
@@ -395,9 +622,16 @@ def _common_evaluation_filter(
         or _file_sha256(source.predictions_path) != benchmark.get("predictions_sha256")
     ):
         raise TrainingError("training_score_benchmark_identity_mismatch")
-    common, actual_coverage = filter_common_benchmark_rows(
-        common, source=source, era_col=era_col, id_col=id_col, data_root=DEFAULT_DATASETS_DIR
-    )
+    if unity:
+        common, actual_coverage = filter_unity_benchmark_dates(
+            common,
+            paths=unity_benchmark_paths(version_root, source.predictions_path, source.pred_col),
+            column=source.pred_col,
+        )
+    else:
+        common, actual_coverage = filter_common_benchmark_rows(
+            common, source=source, era_col=era_col, id_col=id_col, data_root=DEFAULT_DATASETS_DIR
+        )
     if coverage is not None and actual_coverage != coverage:
         raise TrainingError("training_score_benchmark_coverage_mismatch")
     all_keys = holdout.prediction_row_keys(common, era_col=era_col, id_col=id_col)
@@ -541,11 +775,26 @@ def _updated_scoring_payload(
         "requested_stage": requested_stage,
         "refreshed_stages": list(refreshed_stages),
     }
+    if requested_stage == "fnc" and existing_payload:
+        # An FNC-only backfill must not report deferred or failed core scoring as completed.
+        previous_refreshed = existing_payload.get("refreshed_stages")
+        payload = {
+            **{key: value for key, value in existing_payload.items() if key != "fnc"},
+            "refreshed_stages": sorted(
+                {str(stage) for stage in (previous_refreshed if isinstance(previous_refreshed, list) else [])}
+                | set(refreshed_stages)
+            ),
+        }
+    fnc_state = _as_mapping(manifest_payload.get("fnc")) or _as_mapping(existing_payload.get("fnc"))
+    if fnc_state:
+        payload["fnc"] = {key: fnc_state[key] for key in ("status", "reason") if key in fnc_state}
     policy = existing_payload.get("policy")
     if isinstance(policy, str):
         payload["policy"] = policy
     refreshed_stage_files = _as_mapping(manifest_payload.get("refreshed_stage_files"))
-    emitted = refreshed_stage_files.keys() if refreshed_stage_files else stage_metadata.get("emitted")
+    emitted = list(_as_mapping(manifest_payload.get("chart_files"))) + list(
+        _as_mapping(manifest_payload.get("stage_files"))
+    )
     omissions = _as_mapping(_as_mapping(manifest_payload.get("stages")).get("omissions")) or stage_metadata.get(
         "omissions"
     )
@@ -621,30 +870,3 @@ def _coerce_required_str(*, value: object, error_code: str) -> str:
         if candidate:
             return candidate
     raise TrainingError(error_code)
-
-
-def _resolve_scoring_target_cols(*, data_config: dict[str, object], target_col: str) -> tuple[str, ...]:
-    raw = data_config.get("scoring_targets")
-    if raw is None:
-        return tuple(_dedupe_preserve_order([target_col, "target_ender_20"]))
-    if not isinstance(raw, list) or not raw:
-        raise TrainingConfigError("training_scoring_targets_invalid")
-    resolved = [str(item).strip() for item in raw]
-    if any(not item for item in resolved):
-        raise TrainingConfigError("training_scoring_targets_invalid")
-    return tuple(_dedupe_preserve_order(resolved))
-
-
-def _scoring_targets_explicit(*, data_config: dict[str, object]) -> bool:
-    return data_config.get("scoring_targets") is not None
-
-
-def _dedupe_preserve_order(values: list[str]) -> list[str]:
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for value in values:
-        if value in seen:
-            continue
-        seen.add(value)
-        ordered.append(value)
-    return ordered

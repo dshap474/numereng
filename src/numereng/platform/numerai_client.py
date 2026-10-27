@@ -36,6 +36,31 @@ query PackageDiagnosticsTriggerLogs($pickleId: ID!) {
 }
 """
 
+# --------------------------------------------------------------------------- #
+# Read-only submitted-model snapshots (live schema verified)
+# --------------------------------------------------------------------------- #
+
+_ROUND_PERFORMANCES_QUERY = """
+query SubmittedModelRounds($modelId: ID!, $tournament: Int!) {
+  v2RoundModelPerformances(modelId: $modelId, tournament: $tournament) {
+    roundNumber roundOpenTime roundCloseStakingTime roundResolveTime roundScoreTime
+    roundResolved roundTarget roundPayoutFactor atRisk payout
+    payoutMultipliers { displayName multiplier }
+    submissionScores { date day displayName value percentile }
+  }
+}
+"""
+
+_MODEL_FINANCE_QUERY = """
+query SubmittedModelFinance($modelName: String!, $tournament: Int!) {
+  v3UserProfile(modelName: $modelName, tournament: $tournament) {
+    stakeValue
+    stakeValues { time value delta }
+    latestReturns { oneDay threeMonths oneYear allTime }
+  }
+}
+"""
+
 
 class NumeraiClient:
     """Minimal adapter over numerapi.NumerAPI used by feature services."""
@@ -106,12 +131,27 @@ class NumeraiClient:
         return mapping
 
     def round_model_performances_v2(self, *, model_id: str) -> list[dict[str, Any]]:
-        """Return round-level model performance rows."""
+        """Return round-level scores and actual/estimated NMR payouts."""
         try:
-            rows = self._client.round_model_performances_v2(model_id)
+            payload = self._client.raw_query(
+                _ROUND_PERFORMANCES_QUERY,
+                {"modelId": model_id, "tournament": self._client.tournament_id},
+            )
+            rows = payload["data"]["v2RoundModelPerformances"]
         except Exception as exc:  # pragma: no cover - error mapping exercised in tests
             raise NumeraiClientError("numerai_round_model_performances_v2_failed") from exc
         return [dict(row) for row in rows]
+
+    def model_finance(self, *, model_name: str) -> dict[str, Any]:
+        """Read a model's public stake history and return summary."""
+        try:
+            payload = self._client.raw_query(
+                _MODEL_FINANCE_QUERY,
+                {"modelName": model_name, "tournament": self._client.tournament_id},
+            )
+            return dict(payload["data"]["v3UserProfile"] or {})
+        except Exception as exc:
+            raise NumeraiClientError("numerai_model_finance_failed") from exc
 
     def upload_predictions(self, *, file_path: str, model_id: str) -> str:
         """Upload predictions and return submission id."""
