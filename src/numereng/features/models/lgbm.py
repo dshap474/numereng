@@ -210,7 +210,9 @@ class LGBMRegressor:
 
     def _should_fallback_to_cpu(self, exc: Exception) -> bool:
         message = str(exc)
-        return self._device_type == "gpu" and "GPU Tree Learner was not enabled" in message
+        return self._device_type == "gpu" and (
+            "GPU Tree Learner was not enabled" in message or "No OpenCL device found" in message
+        )
 
     @staticmethod
     def _filter_features(X: pd.DataFrame, feature_cols: list[str] | None, *, shared: bool = False) -> pd.DataFrame:

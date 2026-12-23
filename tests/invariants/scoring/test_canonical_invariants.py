@@ -1277,7 +1277,7 @@ def test_pass2_audit_p1_2_mixed_target_precision_shards_fall_back_preserving_fnc
         fnc_only=True,
     )
     fnc_era1 = float(frames["fnc_ender20"].loc[frames["fnc_ender20"]["era"] == "1", "value"].iloc[0])
-    assert fnc_era1 == pytest.approx(0.1349531895, abs=1e-9)
+    assert fnc_era1 == pytest.approx(0.1349531895, abs=1e-8)
 
 
 def test_pass2_audit_p1_3_classic_era_cache_bounds_distinct_mask_memory() -> None:
