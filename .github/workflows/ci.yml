@@ -8,13 +8,23 @@ on:
 
 jobs:
   fast-gate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright 1.59 has no Ubuntu 26.04 build
     steps:
       - uses: actions/checkout@v6
 
       - uses: actions/setup-python@v6
         with:
           python-version-file: ".python-version"
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.26.1
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: apps/pnpm-lock.yaml
 
       - uses: astral-sh/setup-uv@v7
         with:
@@ -24,6 +34,14 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --extra dev --locked
+
+      - name: Install Viz dependencies
+        working-directory: apps
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium
+        working-directory: apps/web
+        run: pnpm exec playwright install --with-deps chromium
 
       - name: Run CI gate
         run: just ci
