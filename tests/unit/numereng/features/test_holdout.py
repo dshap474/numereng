@@ -121,8 +121,12 @@ def test_metadata_roundtrip_requested_spec() -> None:
 
 
 def test_spec_from_metadata_none_when_absent() -> None:
+    """Only a genuinely absent (None) holdout is absent; repair-29 (astra-review-29 P2-4) refuses a present non-object
+    holdout such as `false` or a string, which before read as no holdout at all."""
     assert holdout.spec_from_metadata(None) is None
-    assert holdout.spec_from_metadata("not-a-dict") is None
+    for malformed in ("not-a-dict", False, 0, []):
+        with pytest.raises(holdout.HoldoutError, match="holdout_spec_invalid"):
+            holdout.spec_from_metadata(malformed)
 
 
 def test_spec_from_metadata_raises_on_corrupt_payload() -> None:

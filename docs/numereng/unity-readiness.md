@@ -1,5 +1,10 @@
 # Classic Unity preparation
 
+This guide records the Unity runtime contract and dated readiness evidence. Execute
+compute examples on the live-store host described in the
+[installation guide](getting-started/installation.md). Candidate training, package,
+churn, and hosted validation evidence belongs with its actual experiment.
+
 Unity (`v6.0`) uses `(date, numerai_ticker)` row identity, Jupiter60 as the
 payout target, and 300 supplied neutralizer columns. Repeated tickers across dates
 are valid; duplicate dated tickers, incomplete date universes, nonfinite
@@ -140,8 +145,9 @@ The preparation experiment is `.numereng/experiments/2026-10-18_unity-readiness/
 Its analysis directory contains the full scoring receipts and direct official
 first-date parity check. No trained runs or champion were created.
 
-Autonomous research supports Unity with the `purged_walk_forward` profile. It
-freezes a common Jupiter60 NCORR objective, complete dated stock universes, input
+Autonomous research supports Unity with the `purged_walk_forward` and `purged_walk_forward_52w` profiles. New
+research freezes a common Jupiter60 local NBMC200 objective; historical searches
+retain their frozen objective, including NCORR. It also freezes complete dated stock universes, input
 hashes (including neutralizers and benchmarks), and the search/holdout partition.
 Whole dates without benchmark coverage are excluded; partial coverage fails.
 Training-target changes do not shrink the evaluation universe to an intersection
@@ -167,7 +173,8 @@ evidence, not OOF results. These checks do not certify a trained package or host
 execution; validate the actual candidate package before deploying it.
 
 Existing custom neural models are not certified for continuous/text Unity inputs.
-Neutral churn and categorical country encoding are not implemented. Known Unity uploads are excluded with a warning
+This preparation does not certify neutral churn or categorical country encoding;
+recipe-specific support requires its own evidence. Known Unity uploads are excluded with a warning
 from legacy live-calibration regressions; enable a separate Unity calibration
 only after its resolved live metric schema is verified.
 

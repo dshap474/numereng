@@ -1,0 +1,80 @@
+@layer components {
+  .nui-numeric-chart {
+    min-height: 180px;
+  }
+  .nui-numeric-overlay {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+  }
+  .nui-numeric-overlay text {
+    fill: var(--numereng-chart-axis-label);
+    font: 11px var(--numereng-chart-font-data);
+  }
+  .numereng-gpu-chart > .nui-numeric-interaction {
+    position: absolute;
+    inset: 0;
+  }
+  .nui-numeric-highlights {
+    opacity: 0;
+    transition: opacity 100ms ease;
+  }
+  .nui-numeric-highlights[data-visible="true"] {
+    opacity: 1;
+  }
+  .nui-numeric-crosshair {
+    stroke: var(--numereng-chart-crosshair);
+    stroke-width: 1;
+    stroke-dasharray: 2 2;
+  }
+  .nui-numeric-tooltip {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: var(--numereng-chart-z-tooltip);
+    pointer-events: none;
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 24px);
+    overflow: hidden;
+    box-sizing: border-box;
+    padding: 12px;
+    border: 1px solid var(--numereng-chart-border);
+    border-radius: var(--numereng-chart-radius-control);
+    background: var(--numereng-chart-popover-surface);
+    color: var(--numereng-chart-tooltip-text);
+    box-shadow: var(--numereng-chart-popover-shadow);
+    font-family: var(--numereng-chart-font-sans);
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 100ms ease,
+      visibility 0s linear 100ms;
+  }
+  .nui-numeric-tooltip[data-visible="true"] {
+    opacity: 1;
+    visibility: visible;
+    transition-delay: 0s;
+  }
+  .nui-numeric-tooltip > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .nui-numeric-default-tooltip {
+    display: grid;
+    gap: 6px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .nui-numeric-default-tooltip > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .nui-numeric-highlights,
+    .nui-numeric-tooltip {
+      transition: none;
+    }
+  }
+}

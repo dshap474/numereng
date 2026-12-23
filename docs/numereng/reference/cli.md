@@ -21,14 +21,17 @@ This page maps the public `numereng` CLI surface to the workflow pages where eac
 
 ### Runs
 
-- `numereng run train --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--experiment-id <id>] [--workspace <path>]`
+- `numereng run train --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|purged_walk_forward_52w|purged_walk_forward_104w|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--experiment-id <id>] [--workspace <path>]`
 - `numereng run score --run-id <run_id> [--stage <all|run_metric_series|post_fold|post_training_core|post_training_full|fnc>] [--workspace <path>]`
-- `numereng run submit --model-name <name> (--run-id <id> | --predictions <path>) [--workspace <path>] [--tournament <classic|signals|crypto>] [--allow-non-live-artifact] [--neutralize --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--no-neutralization-rank]]`
+- `numereng run score-benchmark --output-dir <fresh-path> [--data-version v6.0] [--split <train|validation>] [--dates <YYYY-MM-DD,...>] [--workspace <path>]`
+- `numereng run submit --model-name <name> (--run-id <id> | --predictions <path>) [--workspace <path>] [--tournament <classic|signals|crypto>] [--data-version <v>] [--round <n>] [--allow-non-live-artifact] [--neutralize --neutralizer-path <path> [--neutralization-proportion <0..1>] [--neutralization-mode <era|global>] [--neutralizer-cols <csv>] [--no-neutralization-rank]]`
 - `numereng run cancel --run-id <run_id> [--workspace <path>]`
 
 See:
+
 - [Training Models](../workflows/training.md)
 - [Submissions](../workflows/submission.md)
+- [Unity benchmark scoring](../unity-readiness.md#scoring-without-training)
 
 ### Baselines
 
@@ -39,13 +42,13 @@ See:
 
 ### Experiments
 
-- `numereng experiment create --id <YYYY-MM-DD_slug> [--name <text>] [--hypothesis <text>] [--tags <csv>] [--workspace <path>]`
+- `numereng experiment create --id <YYYY-MM-DD_slug> [--name <text>] [--hypothesis <text>] [--tags <csv>] [--holdout-n-eras <n>] [--holdout-era-gap <n>] [--workspace <path>]`
 - `numereng experiment list [--status <draft|active|complete|archived>] [--format <table|json>] [--workspace <path>]`
 - `numereng experiment details --id <id> [--format <table|json>] [--workspace <path>]`
 - `numereng experiment archive --id <id> [--workspace <path>]`
 - `numereng experiment unarchive --id <id> [--workspace <path>]`
-- `numereng experiment train --id <id> --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--workspace <path>]`
-- `numereng experiment run-plan --id <id> [--start-index <n>] [--end-index <n>] [--score-stage <post_training_core|post_training_full>] [--resume] [--workspace <path>]`
+- `numereng experiment train --id <id> --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|purged_walk_forward_52w|purged_walk_forward_104w|full_history_refit>] [--post-training-scoring <none|core|full|round_core|round_full>] [--workspace <path>]`
+- `numereng experiment run-plan --id <id> [--start-index <n>] [--end-index <n>] [--score-stage <post_training_core|post_training_full>] [--resume] [--format <table|json>] [--workspace <path>]`
 - `numereng experiment score-round --id <id> --round <rN> --stage <post_training_core|post_training_full> [--workspace <path>]`
 - `numereng experiment promote --id <id> [--run <run_id>] [--metric <metric_key>] [--workspace <path>]`
 - `numereng experiment report --id <id> [--metric <metric_key>] [--limit <n>] [--format <table|json>] [--workspace <path>]`
@@ -58,6 +61,7 @@ See:
 
 - `numereng research status --experiment-id <id> [--format <table|json>] [--workspace <path>]`
 - `numereng research run --experiment-id <id> [--config <path.json>] [--budget-rounds <n>] [--max-rounds <n>] [--workspace <path>]`
+- `numereng research closeout --experiment-id <id> [--allow-incomplete] [--format <table|json>] [--workspace <path>]`
 
 See:
 - [Agentic Research](../workflows/agentic-research.md)
@@ -105,6 +109,17 @@ See:
 - [Features](../concepts/features.md)
 - [Submissions](../workflows/submission.md)
 
+### Saved Submissions And Calibration
+
+- `numereng submissions refresh [--model <name>]... [--dry-run] [--format <table|json>] [--workspace <path>]`
+- `numereng submissions calibration materialize [--dry-run] [--format <table|json>] [--workspace <path>]`
+- `numereng submissions calibration report [--resolved-only] [--format <table|json>] [--workspace <path>]`
+- `numereng submissions calibration update [--model <name>]... [--dry-run] [--resolved-only] [--format <table|json>] [--workspace <path>]`
+
+These read Numerai scores or saved artifacts and maintain local snapshots; they do
+not submit predictions or change stakes. `update --dry-run` previews the network
+pull without rebuilding calibration. See [Submissions](../workflows/submission.md).
+
 ### Dataset Tools
 
 - `numereng dataset-tools build-downsampled-full [--data-version <v>] [--data-dir <path>] [--downsample-eras-step <n>] [--downsample-eras-offset <n>] [--rebuild]`
@@ -121,6 +136,10 @@ See:
 - `numereng store backfill-run-execution (--run-id <run_id> | --all) [--workspace <path>]`
 - `numereng store repair-run-lifecycles [--run-id <run_id>] [--workspace <path>] [--all]`
 - `numereng store materialize-viz-artifacts --kind <scoring-artifacts|per-era-corr(deprecated)> (--run-id <id> | --experiment-id <id> | --all) [--workspace <path>]`
+- `numereng store prune-predictions (--run-id <id> [--run-id <id> ...] | --experiment-id <id> | --all) [--apply] [--format <table|json>] [--workspace <path>]`
+
+Prediction pruning defaults to a preview. `--apply` deletes eligible saved prediction
+directories; inspect the scope and exclusions first. See [Store Operations](../workflows/store-ops.md#prediction-pruning).
 
 See:
 - [Store Operations](../workflows/store-ops.md)
@@ -168,7 +187,7 @@ See:
 
 - `numereng cloud modal deploy --ecr-image-uri <uri:tag> [--app-name <name>] [--function-name <name>] [--environment-name <name>] [--aws-profile <name>] [--timeout-seconds <n>] [--gpu <value>] [--cpu <n>] [--memory-mb <n>] [--data-volume-name <name>] [--metadata <k=v,...>] [--state-path <path>]`
 - `numereng cloud modal data sync --config <path.json> --volume-name <name> [--force] [--no-create-if-missing] [--metadata <k=v,...>] [--state-path <path>]`
-- `numereng cloud modal train submit --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|full_history_refit>] [--app-name <name>] [--function-name <name>] [--environment-name <name>] [--metadata <k=v,...>] [--state-path <path>]`
+- `numereng cloud modal train submit --config <path.json> [--output-dir <path>] [--profile <simple|purged_walk_forward|purged_walk_forward_52w|purged_walk_forward_104w|full_history_refit>] [--app-name <name>] [--function-name <name>] [--environment-name <name>] [--metadata <k=v,...>] [--state-path <path>]`
 - `numereng cloud modal train status [--call-id <id>] [--timeout-seconds <n>] [--state-path <path>]`
 - `numereng cloud modal train logs [--call-id <id>] [--lines <n>] [--state-path <path>]`
 - `numereng cloud modal train cancel [--call-id <id>] [--state-path <path>]`

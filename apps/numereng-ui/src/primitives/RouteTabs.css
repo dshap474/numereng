@@ -1,0 +1,66 @@
+/**
+ * RouteTabs recipe (.ui-route-tabs, .ui-route-tabs-item): text tabs on a hairline
+ * baseline; hover shows a ghost pill and the shared .ui-tabs-indicator
+ * (SegmentedControl.css) slides under the current route.
+ *
+ * USAGE: imported by RouteTabs.tsx
+ */
+
+@layer numereng-components {
+  /* A strip wider than its host scrolls sideways inside itself instead of wrapping;
+     the component keeps the active tab scrolled into view. */
+  .ui-route-tabs {
+    position: relative;
+    display: flex;
+    max-width: 100%;
+    min-height: var(--control-height);
+    align-items: stretch;
+    gap: 0;
+    padding-bottom: var(--space-1);
+    box-shadow: inset 0 -1px 0 var(--color-border-subtle);
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+
+  .ui-route-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .ui-route-tabs-item {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    min-height: var(--control-height-lg);
+    padding: 0 var(--space-3);
+    border-radius: var(--radius-control);
+    color: color-mix(in oklch, var(--color-fg-primary) 62%, transparent);
+    font-family: var(--font-sans);
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+    font-weight: 500;
+    white-space: nowrap;
+    text-decoration: none;
+  }
+
+  .ui-route-tabs-item:hover {
+    background: var(--color-state-hover);
+    color: var(--color-fg-primary);
+  }
+
+  /* The current route: full-strength label and the shared gold underline. */
+  .ui-route-tabs-item.active {
+    background: transparent;
+    color: var(--color-fg-primary);
+  }
+
+  .ui-route-tabs-item.active:hover {
+    background: var(--color-state-hover);
+  }
+
+  /* The strip scrolls, so the ring sits inside the tab. */
+  .ui-route-tabs-item:focus-visible {
+    outline-offset: -2px;
+  }
+}

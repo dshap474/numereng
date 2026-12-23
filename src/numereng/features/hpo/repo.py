@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.hpo.contracts import (
     HpoStatus,
     HpoStopReason,
@@ -119,7 +120,7 @@ def list_trials(*, store_root: str | Path, study_id: str) -> tuple[HpoTrialRecor
                 status=_coerce_trial_status(row.status),
                 value=row.value,
                 run_id=row.run_id,
-                config_path=Path(row.config_path) if row.config_path else None,
+                config_path=resolve_runtime_path(row.config_path) if row.config_path else None,
                 params=params,
                 error_message=row.error_message,
                 started_at=row.started_at,
@@ -132,7 +133,7 @@ def list_trials(*, store_root: str | Path, study_id: str) -> tuple[HpoTrialRecor
 
 def _study_record_from_row(row: Any) -> HpoStudyRecord:
     spec = _parse_json_object(row.config_json)
-    storage_path = Path(row.storage_path) if row.storage_path else None
+    storage_path = resolve_runtime_path(row.storage_path) if row.storage_path else None
     return HpoStudyRecord(
         study_id=row.study_id,
         experiment_id=row.experiment_id,

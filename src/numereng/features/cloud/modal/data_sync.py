@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.cloud.modal.contracts import ModalDataSyncFile
 from numereng.features.training.errors import TrainingConfigError
 from numereng.features.training.repo import DEFAULT_DATASETS_DIR, load_config, resolve_data_path
@@ -46,7 +47,7 @@ def _optional_path(value: object | None) -> str | None:
 
 
 def _resolve_remote_path(*, source_path: Path, data_root: Path, label: str) -> str:
-    root = data_root.expanduser().resolve()
+    root = resolve_runtime_path(data_root)
     resolved_source = source_path.expanduser().resolve()
     try:
         relative = resolved_source.relative_to(root)
@@ -64,7 +65,7 @@ def resolve_required_data_files(
     data_root: Path = DEFAULT_DATASETS_DIR,
 ) -> tuple[str, str, list[ModalDataSyncFile]]:
     """Return data version, dataset variant, and resolved files required for one training config."""
-    resolved_config_path = Path(config_path).expanduser().resolve()
+    resolved_config_path = resolve_runtime_path(config_path)
     try:
         config = load_config(resolved_config_path)
     except TrainingConfigError as exc:

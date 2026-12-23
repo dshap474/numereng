@@ -1,0 +1,179 @@
+/**
+ * Fixed 32px navigator; the track's horizontal insets line up with the plot it drives.
+ * Square-cornered window whose sides are opaque grip handles, the Highcharts navigator shape:
+ * the window draws only its top and bottom edges, so no outline shows through a handle.
+ *
+ * USAGE: imported by BrushBar.tsx.
+ */
+
+.numereng-brush {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  box-sizing: border-box;
+  flex: 0 0 32px;
+  height: 32px;
+  padding: 0 var(--numereng-brush-inset-right, var(--numereng-chart-inset, 16px)) 0
+    var(--numereng-brush-inset-left, var(--numereng-chart-inset, 16px));
+  background: var(--numereng-chart-surface);
+}
+
+.numereng-brush-track {
+  position: relative;
+  height: 7px;
+  border-radius: var(--numereng-chart-radius-badge);
+  background: var(--numereng-chart-state-hover);
+  overflow: visible;
+}
+
+.numereng-brush-selection {
+  position: absolute;
+  top: -3px;
+  height: 14px;
+  border-radius: var(--numereng-chart-radius-badge);
+  background: var(--numereng-chart-state-selected);
+  border: 1px solid var(--numereng-chart-border-strong);
+  border-inline-width: 0;
+}
+
+.numereng-brush-selection::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 8px;
+  height: 4px;
+  transform: translate(-50%, -50%);
+  border-radius: var(--numereng-chart-radius-pill);
+  background: linear-gradient(
+    90deg,
+    transparent 0 35%,
+    var(--numereng-chart-label) 35% 45%,
+    transparent 45% 55%,
+    var(--numereng-chart-label) 55% 65%,
+    transparent 65% 100%
+  );
+  opacity: 1;
+  pointer-events: none;
+}
+
+.numereng-brush-selection:hover::after {
+  opacity: 1;
+}
+
+.numereng-brush-edge,
+.numereng-brush-grip {
+  position: absolute;
+  top: 50%;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+  touch-action: none;
+  cursor: ew-resize;
+  z-index: var(--numereng-chart-z-handle);
+}
+
+.numereng-brush-edge-start {
+  left: -12px;
+}
+.numereng-brush-edge-end {
+  right: -12px;
+}
+.numereng-brush-grip {
+  left: 50%;
+  transform: translate(-50%, -50%);
+  cursor: grab;
+  z-index: var(--numereng-chart-z-control);
+}
+
+/* An opaque 8x16 handle centred on the window edge, 1px proud of the window above and
+   below, with two short grip stripes (::before) drawn over its body (::after). */
+.numereng-brush-edge::before,
+.numereng-brush-edge::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+}
+
+.numereng-brush-edge::after {
+  z-index: var(--numereng-chart-z-plot);
+  width: 8px;
+  height: 16px;
+  border: 1px solid var(--numereng-chart-border-strong);
+  border-radius: var(--numereng-chart-radius-badge);
+  background: var(--numereng-chart-popover-surface);
+}
+
+.numereng-brush-edge::before {
+  z-index: var(--numereng-chart-z-mark);
+  width: 3px;
+  height: 6px;
+  border-inline: 1px solid var(--numereng-chart-label);
+}
+
+.numereng-brush-edge:hover::after,
+.numereng-brush-edge:active::after {
+  background-color: var(--numereng-chart-popover-surface);
+  background-image: linear-gradient(
+    var(--numereng-chart-state-hover),
+    var(--numereng-chart-state-hover)
+  );
+}
+
+/* Keyboard focus on a range thumb rings its visible handle, and only the handle:
+   the transparent input spans the whole track, so its own ring would box the bar. */
+.numereng-brush .numereng-brush-range:focus-visible {
+  outline: none;
+}
+
+/* Keyboard focus on a range thumb rings its visible handle. */
+.numereng-brush:has(.numereng-brush-range-start:focus-visible) .numereng-brush-edge-start::after,
+.numereng-brush:has(.numereng-brush-range-end:focus-visible) .numereng-brush-edge-end::after {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+/* The 24px thumbs centre on the track ends, so the input overhangs each end by 12px. */
+.numereng-brush-range {
+  position: absolute;
+  left: calc(var(--numereng-brush-inset-left, var(--numereng-chart-inset, 16px)) - 12px);
+  top: 4px;
+  width: calc(
+    100% -
+    var(--numereng-brush-inset-left, var(--numereng-chart-inset, 16px)) -
+    var(--numereng-brush-inset-right, var(--numereng-chart-inset, 16px)) +
+    24px
+  );
+  height: 24px;
+  margin: 0;
+  background: transparent;
+  pointer-events: none;
+  appearance: none;
+}
+
+/* Hosts commonly give every input a hit-area floor; the brush owns its 24px
+   slider geometry, and a taller input hangs below the 32px bar into the frame clip. */
+.numereng-brush .numereng-brush-range[type="range"] {
+  min-height: 0;
+}
+
+.numereng-brush-range::-webkit-slider-thumb {
+  width: 24px;
+  height: 24px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  pointer-events: all;
+  appearance: none;
+}
+
+.numereng-brush-range-start {
+  z-index: var(--numereng-chart-z-thumb-start);
+}
+.numereng-brush-range-end {
+  z-index: var(--numereng-chart-z-thumb-end);
+}

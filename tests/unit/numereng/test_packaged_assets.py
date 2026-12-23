@@ -58,7 +58,27 @@ def test_packaged_shipped_skills_match_packaging_manifest() -> None:
 
     assert expected == shipped_skill_ids()
     assert packaged == tuple(sorted(expected))
-    assert all((Path(".agents/skills") / skill_id / "SKILL.md").is_file() for skill_id in expected)
+    for skill_id in expected:
+        src_dir = Path(".agents/skills") / skill_id
+        dst_dir = shipped_skills_root() / skill_id
+        assert (src_dir / "SKILL.md").is_file()
+        src_files = sorted(
+            p.relative_to(src_dir)
+            for p in src_dir.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+        )
+        dst_files = sorted(
+            p.relative_to(dst_dir)
+            for p in dst_dir.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix != ".pyc"
+        )
+        assert src_files == dst_files, (
+            f"packaged skill file list drift for {skill_id}; run scripts/sync_packaged_assets.sh"
+        )
+        for rel in src_files:
+            assert (src_dir / rel).read_bytes() == (dst_dir / rel).read_bytes(), (
+                f"packaged skill content drift for {skill_id}/{rel}; run scripts/sync_packaged_assets.sh"
+            )
 
 
 def test_machine_specific_remote_profiles_are_not_tracked() -> None:

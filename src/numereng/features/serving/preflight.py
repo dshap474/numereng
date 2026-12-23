@@ -6,6 +6,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 from numereng.config.datasets import scoring_contract
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.serving.contracts import (
     ServingComponentInspection,
     ServingInspectionResult,
@@ -254,7 +255,7 @@ def _pickle_smoke_verified(package: SubmissionPackageRecord) -> bool:
     pickle_path = package.artifacts.get("pickle_path")
     if not pickle_path:
         return False
-    return Path(pickle_path).expanduser().is_file()
+    return resolve_runtime_path(pickle_path).is_file()
 
 
 def _dedupe(items: list[str]) -> list[str]:

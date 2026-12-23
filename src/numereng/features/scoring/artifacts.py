@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 
+from numereng.config.datasets import is_unity
 from numereng.features.scoring.models import CanonicalScoringStage, ScoringArtifactBundle
 from numereng.platform.parquet import write_parquet
 
@@ -186,9 +188,8 @@ def persist_scoring_artifacts(
     manifest_payload["stage_files"] = current_stage_files
     manifest_payload["current_canonical_stages"] = current_canonical_stages(scoring_dir)
     manifest_payload["requested_stage"] = selected_stage
-    manifest_payload["refreshed_canonical_stages"] = refreshed_canonical_stages(
-        selected_stage,
-        available_stage_frames=bundle.stage_frames,
+    manifest_payload["refreshed_canonical_stages"] = persisted_refreshed_stages(
+        bundle.manifest, selected_stage, bundle.stage_frames
     )
     manifest_payload["refreshed_stage_files"] = {
         key: filename
@@ -239,6 +240,57 @@ def refreshed_canonical_stages(
         if all(present) if canonical_stage == "fnc" else any(present):
             refreshed.append(canonical_stage)
     return refreshed
+
+
+def persisted_refreshed_stages(
+    manifest: Mapping[str, object],
+    selected_stage: CanonicalScoringStage,
+    stage_frames: Mapping[str, pd.DataFrame],
+) -> list[str]:
+    """Unity manifests record exactly the executed stages (never an omitted one); Classic keeps its
+    legacy any-file rule for artifact compatibility."""
+    if is_unity(str(manifest.get("data_version", ""))):
+        return executed_canonical_stages(selected_stage, stage_frames)
+    return refreshed_canonical_stages(selected_stage, available_stage_frames=dict(stage_frames))
+
+
+def executed_canonical_stages(stage: str, stage_frames: Mapping[str, object]) -> list[str]:
+    """Return the canonical stages a scoring pass executed: a stage counts only with its own frames."""
+
+    if stage == "fnc":
+        return ["fnc"] if "fnc_summary" in stage_frames else []
+    if stage == "all":
+        refreshed: list[str] = []
+        if "run_metric_series" in stage_frames:
+            refreshed.append("run_metric_series")
+        if "post_fold_per_era" in stage_frames or "post_fold_snapshots" in stage_frames:
+            refreshed.append("post_fold")
+        if "post_training_core_summary" in stage_frames:
+            refreshed.append("post_training_core")
+        if "post_training_full_summary" in stage_frames:
+            refreshed.append("post_training_full")
+        return refreshed
+    if stage == "post_fold":
+        return ["post_fold"] if "post_fold_per_era" in stage_frames or "post_fold_snapshots" in stage_frames else []
+    if stage == "post_training_core":
+        refreshed: list[str] = []
+        if "run_metric_series" in stage_frames:
+            refreshed.append("run_metric_series")
+        if "post_training_core_summary" in stage_frames:
+            refreshed.append("post_training_core")
+        return refreshed
+    if stage == "post_training_full":
+        refreshed: list[str] = []
+        if "run_metric_series" in stage_frames:
+            refreshed.append("run_metric_series")
+        if "post_training_core_summary" in stage_frames:
+            refreshed.append("post_training_core")
+        if "post_training_full_summary" in stage_frames:
+            refreshed.append("post_training_full")
+        return refreshed
+    if stage == "run_metric_series":
+        return ["run_metric_series"] if "run_metric_series" in stage_frames else []
+    return []
 
 
 def current_canonical_stages(scoring_dir: Path) -> list[str]:
@@ -371,7 +423,9 @@ __all__ = [
     "SCORING_MANIFEST_FILENAME",
     "SCORING_STAGE_FILENAMES",
     "current_canonical_stages",
+    "executed_canonical_stages",
     "persist_scoring_artifacts",
+    "persisted_refreshed_stages",
     "refreshed_canonical_stages",
     "resolve_selected_stage_file_keys",
 ]

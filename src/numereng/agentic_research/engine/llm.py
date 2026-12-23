@@ -530,9 +530,9 @@ def _parse_program_decision(payload: dict[str, object]) -> ar_types.ResearchDeci
             changes=(),
             reason=reason,
             memo=memo,
-            candidate_config=candidate.strip() if isinstance(candidate, str) else None,
+            candidate_config=ar_types.config_name(candidate),
         )
-    parent_config = ar_types.optional_str(payload.get("parent_config"))
+    parent_config = ar_types.config_name(payload.get("parent_config"))  # blank refused; the name kept whole
     if parent_config is None:
         raise ar_types.AgenticResearchValidationError("agentic_research_parent_config_missing")
     changes = tuple(_parse_change(item, require_reason=False) for item in ar_types.as_list(payload.get("changes")))

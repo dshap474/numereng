@@ -5,6 +5,9 @@ from __future__ import annotations
 from numereng.config.datasets import is_unity
 from numereng.features.training.errors import TrainingConfigError
 from numereng.features.training.strategies.core.config import (
+    ANNUAL_WINDOW_SIZE_ERAS,
+    BIENNIAL_WINDOW_SIZE_ERAS,
+    OFFICIAL_INITIAL_TRAIN_ERAS,
     OFFICIAL_WINDOW_SIZE_ERAS,
     as_config_mapping,
     default_embargo_for_horizon,
@@ -73,26 +76,49 @@ def resolve_training_engine(
         embargo_eras=embargo_eras,
     )
 
-    if resolved_profile == "purged_walk_forward":
+    if resolved_profile in {"purged_walk_forward", "purged_walk_forward_52w", "purged_walk_forward_104w"}:
         target_horizon = infer_target_horizon(data_config)
         purge_eras = default_embargo_for_horizon(target_horizon)
-        cv_config: dict[str, object] = {
-            "enabled": True,
-            "mode": "official_walkforward",
-            "chunk_size": OFFICIAL_WINDOW_SIZE_ERAS,
-            "n_splits": 0,
-            "embargo": purge_eras,
-            "min_train_size": 1,
-        }
+        if resolved_profile == "purged_walk_forward":
+            window_eras = OFFICIAL_WINDOW_SIZE_ERAS
+            cv_config: dict[str, object] = {
+                "enabled": True,
+                "mode": "official_walkforward",
+                "chunk_size": window_eras,
+                "n_splits": 0,
+                "embargo": purge_eras,
+                "min_train_size": 1,
+            }
+            resolved_cfg: dict[str, object] = {
+                "profile": resolved_profile,
+                "target_horizon": target_horizon,
+                "window_size_eras": window_eras,
+                "embargo_eras": purge_eras,
+            }
+        else:
+            window_eras = (
+                ANNUAL_WINDOW_SIZE_ERAS if resolved_profile == "purged_walk_forward_52w" else BIENNIAL_WINDOW_SIZE_ERAS
+            )
+            cv_config = {
+                "enabled": True,
+                "mode": "official_walkforward",
+                "chunk_size": window_eras,
+                "initial_train_eras": OFFICIAL_INITIAL_TRAIN_ERAS,
+                "n_splits": 0,
+                "embargo": purge_eras,
+                "min_train_size": 1,
+            }
+            resolved_cfg = {
+                "profile": resolved_profile,
+                "target_horizon": target_horizon,
+                "initial_train_eras": OFFICIAL_INITIAL_TRAIN_ERAS,
+                "window_size_eras": window_eras,
+                "embargo_eras": purge_eras,
+            }
         return TrainingEnginePlan(
             mode=resolved_profile,
             cv_config=cv_config,
-            resolved_config={
-                "profile": resolved_profile,
-                "target_horizon": target_horizon,
-                "window_size_eras": OFFICIAL_WINDOW_SIZE_ERAS,
-                "embargo_eras": purge_eras,
-            },
+            resolved_config=resolved_cfg,
             override_sources=override_sources,
         )
 

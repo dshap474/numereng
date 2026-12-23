@@ -4,8 +4,10 @@ Numereng is config-driven. Training and HPO use strict JSON contracts and reject
 
 ## Source Of Truth
 
-- training configs are validated by the live numereng training contract
-- HPO study configs are validated by the live numereng HPO contract
+- training: `src/numereng/config/training/contracts.py` and
+  `src/numereng/config/training/schema/training_config.schema.json`
+- HPO: `src/numereng/config/hpo/contracts.py` and
+  `src/numereng/config/hpo/schema/hpo_study_config.schema.json`
 
 Generated or copied templates must stay aligned with those contracts.
 
@@ -64,12 +66,18 @@ Important fields:
 - `dataset_variant` required: `non_downsampled|downsampled`
 - `feature_set` default `small`
 - `target_col` default `target`
+- `scoring_targets` optional list; Classic defaults to native plus available
+  `target_ender_20`, while Unity defaults to Jupiter60
 - `target_horizon` optional but preferred for purged walk-forward
+- `embargo_eras` optional lower bound on the profile's purge gap
+- `min_era` optional inclusive lower chronological era/date bound pushed down before feature reads
+- `max_era` optional inclusive upper chronological era/date bound pushed down before feature reads (disallowed on `full_history_refit`)
 - `era_col` default `era`
 - `id_col` default `id`
 - `benchmark_source` optional override block for benchmark scoring input
 - `meta_model_data_path` optional override
 - `meta_model_col` default `numerai_meta_model`
+- `baselines_dir` optional baseline storage override
 - `benchmark_source.source` default `active` (`active|path`)
 - `benchmark_source.predictions_path` required only when `source=path`
 - `benchmark_source.pred_col` default `prediction`
@@ -114,6 +122,7 @@ Required:
 Optional:
 
 - `x_groups`
+- `device` optional `cpu|cuda`; see [Native LightGBM CUDA](../workflows/training.md#native-lightgbm-cuda)
 - `data_needed`
 - `module_path`
 - `target_transform`
@@ -134,16 +143,20 @@ Supported values:
 
 - `simple`
 - `purged_walk_forward`
+- `purged_walk_forward_52w`
+- `purged_walk_forward_104w`
 - `full_history_refit`
 
 Current behavior:
 
-- `purged_walk_forward` uses a fixed 156-era walk-forward window
+- `purged_walk_forward` uses a fixed 156-era walk-forward window; `purged_walk_forward_52w` and `purged_walk_forward_104w` keep a 156-era initial training window with 52-era and 104-era walk-forward chunks respectively
 - embargo defaults come from the target horizon: `20d -> 8`, `60d -> 16`
 - Numeric target suffixes `_20` and `_60` determine the inferred horizon. An explicit contradictory horizon is rejected for Classic and Unity.
 - Other numeric suffixes (including Unity `_4`) require an explicit supported `target_horizon` (`20d` or `60d`); the engine does not implement a separate 4-day embargo schedule. `20d` provides a conservative supported choice for 4-day targets.
 - if `target_horizon` is omitted and `target_col` is ambiguous, training fails
 - `simple` requires split train/validation sources
+- Classic `simple` defaults to no purge; Unity `simple` applies its target horizon
+  purge. `data.embargo_eras` can increase the gap for either profile.
 - `full_history_refit` is final-fit only; any scores are explicitly in-sample diagnostics, excluded from automatic champion selection
 
 ### `training.post_training_scoring`
@@ -162,8 +175,9 @@ Behavior:
 - `core` materializes core scores, then independently attempts FNC for Classic. FNC failures never discard core metrics.
 - `full` materializes core and FNC in independent passes for Classic. Unity retains its inclusive full stage.
 - `round_core` and `round_full` are experiment-only policies that defer single-run
-  core scoring (Classic still collects FNC) and trigger one round batch pass after the run is linked into
-  the experiment manifest
+  core scoring (Classic still collects FNC) until the run is linked into the
+  experiment manifest, then score that new run in experiment context. Use explicit
+  `experiment score-round` to refresh the full requested completed population.
 - CLI or API overrides take precedence over the config value
 
 ### `training.resources`
@@ -207,6 +221,10 @@ Optional overrides:
 - `baselines_dir`
 - `predictions_name`
 - `results_name`
+
+`output_dir` selects a runtime store root; the run is still written beneath its
+`runs/<run_id>/` directory. It is not a direct per-run output folder. Experiment
+training enforces its canonical store, so keep experiment-linked artifacts there.
 
 ## HPO Study Config Shape
 
@@ -288,5 +306,8 @@ Minimal example:
 - `sampler.kind=random` only allows `kind` and `seed`; TPE-only fields are invalid
 - `stopping.timeout_seconds` is a per-`hpo create` invocation budget; resumed studies do not accumulate prior wall-clock time
 - HPO defaults to `bmc_last_200_eras.mean`
+- Unity HPO requires an explicit neutral objective such as
+  `neutral_benchmark_contribution_last_200_dates.mean`; its legacy BMC default and
+  prediction-stage HPO neutralization are rejected before training
 - legacy `post_fold_champion_objective` reads `post_fold_snapshots.parquet` first with `corr_ender20_fold_mean -> corr_native_fold_mean` and `bmc_fold_mean -> bmc_ender20_fold_mean` fallback, then falls back to `results.json`
 - repeated identical HPO params reuse a completed trial value or a finished deterministic run when the scoring artifacts are intact; pre-existing non-finished run dirs fail loudly and are not reset automatically

@@ -75,8 +75,8 @@ uv run pytest -q tests/path/to/test_file.py
 - Use a clear title and short problem/solution summary.
 - Include testing notes (what you ran and what passed).
 - Avoid unrelated refactors in the same PR.
-- Update docs when public CLI, API, or workflow behavior changes.
-- Update the affected package `AGENTS.md` guide and `docs/numereng/` pages in the same PR when contracts or flows change.
+- Update the `docs/numereng/` pages when public CLI, API, or workflow behavior changes.
+- Keep package `AGENTS.md` files to short rules that the code cannot show.
 
 ## Security
 

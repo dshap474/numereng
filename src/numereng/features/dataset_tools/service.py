@@ -11,6 +11,7 @@ import pyarrow as pa  # type: ignore[import-untyped]
 import pyarrow.parquet as pq  # type: ignore[import-untyped]
 
 from numereng.config.datasets import is_unity
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.dataset_tools.contracts import (
     BuildDownsampledFullRequest,
     BuildDownsampledFullResult,
@@ -305,7 +306,7 @@ def build_downsampled_full(
 
     if is_unity(request.data_version):
         raise DatasetToolsValidationError("unity_downsampled_dataset_unavailable")
-    data_dir = Path(request.data_dir).expanduser().resolve()
+    data_dir = resolve_runtime_path(request.data_dir)
     version_dir = (data_dir / request.data_version).resolve()
     version_dir.mkdir(parents=True, exist_ok=True)
     train_path = _ensure_dataset_file(

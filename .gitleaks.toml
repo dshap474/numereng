@@ -1,0 +1,7 @@
+# Secret scan rules for .github/workflows/security.yml: gitleaks defaults plus known false positives.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "WebGPU pipeline cache labels in the built dashboard"
+regexes = ['''bandRenderer/stroke[XY]''']

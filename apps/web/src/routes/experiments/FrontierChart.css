@@ -1,0 +1,14 @@
+.frontier-chart.nui-twmw2p .lc-axis-label {
+  fill: var(--color-foreground);
+  font-size: 14px;
+  font-weight: 600;
+  stroke-width: 0;
+  letter-spacing: 0.01em;
+}
+.frontier-chart.nui-twmw2p .lc-axis-tick-label {
+  fill: var(--color-foreground);
+  opacity: 0.85;
+  font-size: 12px;
+  font-weight: 500;
+  stroke-width: 0;
+}

@@ -1,0 +1,15 @@
+.alt-scatter.nui-q2owhe .lc-axis-label {
+  fill: var(--color-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  stroke-width: 0;
+  letter-spacing: 0.01em;
+}
+.alt-scatter.nui-q2owhe .lc-axis-tick-label,
+.comp-chart.nui-q2owhe .lc-axis-tick-label {
+  fill: var(--color-foreground);
+  opacity: 0.85;
+  font-size: 11px;
+  font-weight: 500;
+  stroke-width: 0;
+}

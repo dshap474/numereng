@@ -28,6 +28,6 @@ Repo-internal schema and loader paths, only if you are editing numereng itself:
   the last `rN_*` config in a round when one deferred batch scoring pass should
   run after that config links into the experiment manifest
 - prefer `data.benchmark_source.source = "path"` when a machine has not yet seeded
-  `.numereng/datasets/baselines/active_benchmark/`
+  `<store>/datasets/baselines/active_benchmark/`
 - use default `benchmark_source.source = "active"` only when the shared active
   benchmark artifact is known to exist

@@ -56,6 +56,33 @@ Training configs can score against:
 
 Use `active` when the repo already has a trusted shared benchmark. Use `path` when bootstrapping a machine, testing a one-off baseline, or avoiding a repo-wide promotion.
 
+An explicit Classic benchmark block belongs inside `data`:
+
+```json
+{
+  "benchmark_source": {
+    "source": "path",
+    "predictions_path": "v5.2/validation_benchmark_models.parquet",
+    "pred_col": "v52_lgbm_ender20",
+    "name": "official-v52-validation"
+  }
+}
+```
+
+The path is relative to the configured datasets root. Inspect the actual Parquet
+columns before choosing `pred_col`; official names vary by dataset version. A
+validation-only benchmark covers only its overlapping prediction rows, so it
+cannot establish full CV benchmark coverage. Use a matched full-population artifact
+for comparable research.
+
+## Unity benchmark
+
+Unity does not use Classic's active-benchmark contract. Its default is
+`lgbm_jupiter_60` from the version's supplied validation benchmark sidecar, scored
+through official neutral contribution. `benchmark_source.source = "active"` is
+rejected for v6. Validate supplied scores with `run score-benchmark`; see
+[Unity](../unity-readiness.md#scoring-without-training).
+
 ## High-Risk Gotchas
 
 - official `*benchmark_models.parquet` dataset files are not the same thing as numereng’s active benchmark artifact

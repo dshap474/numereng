@@ -15,6 +15,7 @@ from types import ModuleType
 from typing import Any
 
 from numereng.config.settings import load_settings
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.models.lgbm import LGBMRegressor
 from numereng.features.models.xgboost import XGBoostRegressor
 from numereng.features.training.errors import TrainingModelError
@@ -326,7 +327,7 @@ def _resolve_store_root() -> Path:
 
 
 def _resolve_tabpfn_cache_dir(*, store_root: Path | None = None) -> Path:
-    resolved_store_root = store_root.resolve() if store_root is not None else _resolve_store_root()
+    resolved_store_root = resolve_runtime_path(store_root) if store_root is not None else _resolve_store_root()
     return (resolved_store_root / "cache" / "tabpfn").resolve()
 
 

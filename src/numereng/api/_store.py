@@ -16,6 +16,9 @@ from numereng.api.contracts import (
     StorePrunePredictionsRequest,
     StorePrunePredictionsResponse,
     StorePrunePredictionsRunResponse,
+    StorePublishUnityEvalRequest,
+    StorePublishUnityEvalResponse,
+    StorePublishUnityEvalRunResponse,
     StoreRebuildFailureResponse,
     StoreRebuildRequest,
     StoreRebuildResponse,
@@ -231,6 +234,63 @@ def store_backfill_run_execution(
     )
 
 
+def store_publish_unity_eval(request: StorePublishUnityEvalRequest) -> StorePublishUnityEvalResponse:
+    """Publish canonical Unity evaluation runs from per-date comparison parquets."""
+    from numereng import api as api_module
+
+    try:
+        result = api_module.publish_unity_eval_runs(
+            store_root=request.store_root,
+            experiment_id=request.experiment_id,
+            comparison_dir=request.comparison_dir,
+            include_cols=request.include_cols or None,
+            exclude_prefixes=request.exclude_prefixes,
+            rename_map=request.rename_map or None,
+            normalize_seed_suffix=request.normalize_seed_suffix,
+            model_type=request.model_type,
+            model_type_map=request.model_type_map or None,
+            target_col=request.target_col,
+            target_col_map=request.target_col_map or None,
+            feature_set=request.feature_set,
+            data_version=request.data_version,
+            created_at=request.created_at,
+            min_dates=request.min_dates,
+            evaluation_partition=request.evaluation_partition,
+            dry_run=request.dry_run,
+        )
+    except StoreError as exc:
+        raise PackageError(str(exc)) from exc
+
+    return StorePublishUnityEvalResponse(
+        store_root=str(result.store_root),
+        experiment_id=result.experiment_id,
+        comparison_dir=str(result.comparison_dir),
+        dry_run=result.dry_run,
+        published_count=result.published_count,
+        updated_count=result.updated_count,
+        experiment_runs_total=result.experiment_runs_total,
+        runs=[
+            StorePublishUnityEvalRunResponse(
+                run_id=item.run_id,
+                source_column=item.source_column,
+                run_name=item.run_name,
+                seed=item.seed,
+                model_type=item.model_type,
+                target_col=item.target_col,
+                n_dates=item.n_dates,
+                first_date=item.first_date,
+                last_date=item.last_date,
+                nbmc_last_200_mean=item.nbmc_last_200_mean,
+                nbmc_mean=item.nbmc_mean,
+                ncorr_last_200_mean=item.ncorr_last_200_mean,
+                neutral_churn_last_200_mean=item.neutral_churn_last_200_mean,
+                action=item.action,
+            )
+            for item in result.runs
+        ],
+    )
+
+
 __all__ = [
     "store_doctor",
     "store_backfill_run_execution",
@@ -238,6 +298,7 @@ __all__ = [
     "store_init",
     "store_materialize_viz_artifacts",
     "store_prune_predictions",
+    "store_publish_unity_eval",
     "store_repair_run_lifecycles",
     "store_rebuild",
 ]

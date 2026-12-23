@@ -6,11 +6,13 @@ import csv
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from numereng.config.workspace import runtime_spelling
 from numereng.features.experiments.contracts import ExperimentRunPlanResult, ExperimentRunPlanWindow
 from numereng.features.experiments.service import (
     ExperimentError,
@@ -18,9 +20,9 @@ from numereng.features.experiments.service import (
     ExperimentValidationError,
     _as_str,
     _load_manifest,
-    _manifest_to_record,
     _normalize_run_ids,
     _resolved_manifest_path,
+    _update_manifest,
     score_experiment_round,
     train_experiment,
 )
@@ -29,7 +31,6 @@ from numereng.features.store import (
     resolve_store_root,
     resolve_workspace_layout_from_store_root,
     run_has_persisted_predictions,
-    upsert_experiment,
 )
 from numereng.features.training.run_lock import is_lock_payload_active, read_run_lock, resolve_run_lock_path
 
@@ -470,17 +471,28 @@ def _maybe_clear_stale_run_lock(*, root: Path, message: str) -> bool:
 
 
 def _repair_manifest_links_for_round(*, root: Path, experiment_id: str, round_label: str) -> None:
+    """Link this experiment's FINISHED round runs its manifest lost (a crash between training and linking).
+
+    A run is this experiment's orphan only by its own full association, never by a config basename (before repair-31
+    a foreign experiment's run trained from an identically named round config was linked): its manifest names its own
+    directory (`run_id`), names this experiment when it names an owner at all (`experiment_id`; a historical
+    unowned manifest names none), and its recorded config path is one of this round's config files at this
+    experiment's actual location (beside the manifest). Identity is established exactly (repair-32): the manifest's
+    `run_id` is its directory name as spelled (no whitespace stripping), and the recorded config path, as spelled
+    (runtime_spelling: only a legacy store segment rebased, nothing normalized or resolved lexically), must name the
+    very file of a round config (_config_identity: the same device and inode, so the OS walks that spelling's
+    components). Before repair-32 the ID and path were stripped and the path resolved lexically, so an ID with a
+    leading space, a path ending in a space or a slash, or one through a nonexistent directory before `..` linked.
+    The links are merged into the latest image under the manifest lock (_update_manifest)."""
     manifest_path = _resolved_manifest_path(root, experiment_id)
     manifest = _load_manifest(manifest_path)
-    existing_run_ids = _normalize_run_ids(manifest.get("runs"))
-    known_run_ids = set(existing_run_ids)
-    experiment_dir = resolve_workspace_layout_from_store_root(root).experiments_root / experiment_id
-    expected_stems = {
-        row.stem
-        for row in experiment_dir.glob("configs/*.json")
+    known_run_ids = set(_normalize_run_ids(manifest.get("runs")))
+    expected_configs = {
+        _config_identity(row)
+        for row in (manifest_path.parent / "configs").glob("*.json")
         if _ROUND_RE.match(row.stem) and row.stem.startswith(f"{round_label}_")
-    }
-    if not expected_stems:
+    } - {None}
+    if not expected_configs:
         return
 
     candidates: list[tuple[str, str]] = []
@@ -488,14 +500,16 @@ def _repair_manifest_links_for_round(*, root: Path, experiment_id: str, round_la
         if not run_dir.is_dir():
             continue
         run_manifest = _read_json_dict(run_dir / "run.json")
-        run_id = _as_str(run_manifest.get("run_id"))
-        if run_id is None or run_id in known_run_ids:
+        run_id = run_manifest.get("run_id")
+        if not isinstance(run_id, str) or run_id != run_dir.name or run_id in known_run_ids:
+            continue
+        if "experiment_id" in run_manifest and run_manifest["experiment_id"] != experiment_id:
             continue
         if _as_str(run_manifest.get("status")) != "FINISHED":
             continue
         config_payload = run_manifest.get("config")
-        config_path = _as_str(config_payload.get("path")) if isinstance(config_payload, dict) else None
-        if config_path is None or Path(config_path).stem not in expected_stems:
+        config_path = config_payload.get("path") if isinstance(config_payload, dict) else None
+        if not isinstance(config_path, str) or not config_path or _config_identity(config_path) not in expected_configs:
             continue
         if not run_has_persisted_predictions(root=root, run_id=run_id, run_manifest=run_manifest):
             continue
@@ -505,28 +519,43 @@ def _repair_manifest_links_for_round(*, root: Path, experiment_id: str, round_la
     if not candidates:
         return
     candidates.sort()
+    orphans: list[str] = []
     for _created_at, run_id in candidates:
         if run_id not in known_run_ids:
-            existing_run_ids.append(run_id)
+            orphans.append(run_id)
             known_run_ids.add(run_id)
             try:
                 index_run(store_root=root, run_id=run_id)
             except Exception:
                 pass
 
-    manifest["runs"] = existing_run_ids
-    manifest["updated_at"] = _utc_now_iso()
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-    record = _manifest_to_record(manifest_path, manifest)
-    upsert_experiment(
-        store_root=root,
-        experiment_id=record.experiment_id,
-        name=record.name,
-        status=record.status,
-        created_at=record.created_at,
-        updated_at=record.updated_at,
-        metadata=record.metadata,
-    )
+    def link(latest: dict[str, object]) -> bool:
+        # Applied to the latest image under the experiment's manifest lock (_update_manifest): only the orphan links
+        # are added, so a metadata merge that completed after the read above is kept (before repair-30 this wrote the
+        # whole image read earlier and removed a successful budget-30 merge).
+        runs = _normalize_run_ids(latest.get("runs"))
+        added = [run_id for run_id in orphans if run_id not in runs]
+        if not added:
+            return False
+        latest["runs"] = [*runs, *added]
+        latest["updated_at"] = _utc_now_iso()
+        return True
+
+    _update_manifest(root, experiment_id, link)
+
+
+def _config_identity(path: str | Path) -> tuple[int, int] | None:
+    """The file a config path names as spelled (runtime_spelling: a legacy store segment rebased onto the configured
+    store, made absolute, nothing else normalized), by device and inode from the OS's own walk of that spelling;
+    None when the spelling names no regular file (a missing component before `..`, a trailing space) or is not its
+    own canonical rendering (os.fspath(Path(raw)) == raw: a trailing slash, `./` or `//` a Path would silently drop)."""
+    if os.fspath(Path(path)) != os.fspath(path):
+        return None
+    try:
+        status = os.stat(runtime_spelling(path))
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return (status.st_dev, status.st_ino) if stat.S_ISREG(status.st_mode) else None
 
 
 def _read_json_dict(path: Path) -> dict[str, Any]:

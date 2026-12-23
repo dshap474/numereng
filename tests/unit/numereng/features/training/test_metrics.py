@@ -1417,13 +1417,21 @@ def test_summarize_prediction_file_with_scores_materialized_reads_predictions_on
     meta.to_parquet(meta_path)
 
     original_read_table = metrics_module._read_table
+    original_read_image = metrics_module._read_image_parquet
     read_calls: list[tuple[Path, tuple[str, ...] | None]] = []
 
     def _track_read_table(path: Path, columns: list[str] | None = None) -> pd.DataFrame:
-        read_calls.append((path.expanduser().resolve(), tuple(columns) if columns is not None else None))
+        if metrics_module.pinned_file(path) is None:  # an image read is counted once, by _track_read_image
+            read_calls.append((path.expanduser().resolve(), tuple(columns) if columns is not None else None))
         return original_read_table(path, columns=columns)
 
+    def _track_read_image(pinned, columns: list[str] | None = None) -> pd.DataFrame:
+        # The scored predictions are decoded from the call's image, handed to each stage as an explicit loan.
+        read_calls.append((Path(pinned.resolved), tuple(columns) if columns is not None else None))
+        return original_read_image(pinned, columns=columns)
+
     monkeypatch.setattr(metrics_module, "_read_table", _track_read_table)
+    monkeypatch.setattr(metrics_module, "_read_image_parquet", _track_read_image)
 
     summarize_prediction_file_with_scores(
         predictions_path=predictions_path,

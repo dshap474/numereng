@@ -13,6 +13,7 @@ import pandas as pd
 from numerai_tools.submissions import validate_submission_numerai
 
 from numereng.config.datasets import is_unity
+from numereng.config.workspace import resolve_recorded_store_path, resolve_runtime_path
 from numereng.features.feature_neutralization import (
     NeutralizationMode,
     neutralize_predictions_file,
@@ -112,7 +113,7 @@ def _resolve_model_id(*, model_name: str, client: SubmissionClient) -> str:
 
 
 def _resolve_predictions_path(predictions_path: str | Path) -> Path:
-    path = Path(predictions_path)
+    path = resolve_runtime_path(predictions_path)
     if not path.is_file():
         raise SubmissionPredictionsFileNotFoundError(str(path))
     if path.suffix.lower() != ".parquet":
@@ -121,7 +122,7 @@ def _resolve_predictions_path(predictions_path: str | Path) -> Path:
 
 
 def _resolve_pickle_path(pickle_path: str | Path) -> Path:
-    path = Path(pickle_path)
+    path = resolve_runtime_path(pickle_path)
     if not path.is_file():
         raise SubmissionModelUploadFileNotFoundError(str(path))
     if path.suffix.lower() != ".pkl":
@@ -164,10 +165,9 @@ def _resolve_manifest_predictions_path(*, run_dir: Path) -> Path | None:
     if not isinstance(predictions_ref, str) or not predictions_ref:
         return None
 
-    candidate = Path(predictions_ref)
-    if not candidate.is_absolute():
-        candidate = run_dir / candidate
-    resolved_candidate = candidate.resolve()
+    resolved_candidate = resolve_recorded_store_path(
+        predictions_ref, store_root=run_dir.parent.parent, relative_to=run_dir
+    )
     if not _is_within(resolved_candidate, root=run_dir):
         raise SubmissionRunPredictionsPathUnsafeError("submission_run_predictions_path_unsafe")
     if resolved_candidate.is_file():
@@ -389,7 +389,8 @@ def submit_run_predictions(
 ) -> SubmissionResult:
     """Resolve run artifacts and submit the discovered predictions file."""
     submission_client = create_submission_client(tournament=tournament) if client is None else client
-    resolved_predictions_path = _resolve_run_predictions_path(store_root=Path(store_root), run_id=run_id)
+    store_root = resolve_runtime_path(store_root)
+    resolved_predictions_path = _resolve_run_predictions_path(store_root=store_root, run_id=run_id)
     manifest_path = Path(store_root) / "runs" / run_id / "run.json"
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text())

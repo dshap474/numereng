@@ -1,3 +1,0 @@
-interface:
-  display_name: "numereng::UtilityCleanupReport"
-  default_prompt: "Use $numereng::utility-cleanup-report to produce a read-only report of heavy local and PC artifacts and cleanup candidates."

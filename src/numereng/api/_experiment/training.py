@@ -15,7 +15,7 @@ from numereng.features.training import (
     TrainingMetricsError,
     TrainingModelError,
 )
-from numereng.platform.errors import NumeraiClientError, PackageError
+from numereng.platform.errors import NumeraiClientError, PackageError, chained_reasons
 
 
 def experiment_train(request: ExperimentTrainRequest) -> ExperimentTrainResponse:
@@ -47,7 +47,7 @@ def experiment_train(request: ExperimentTrainRequest) -> ExperimentTrainResponse
     except TrainingConfigError as exc:
         raise PackageError(str(exc)) from exc
     except TrainingDataError as exc:
-        raise PackageError(str(exc)) from exc
+        raise PackageError(str(exc), reasons=chained_reasons(exc)) from exc
     except TrainingModelError as exc:
         message = str(exc)
         if "training_model_backend_missing_lightgbm" in message:

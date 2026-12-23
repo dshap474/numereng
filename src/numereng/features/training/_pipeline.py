@@ -18,7 +18,13 @@ import pandas as pd
 
 from numereng.config.datasets import is_unity
 from numereng.config.training.contracts import PostTrainingScoringPolicy
-from numereng.features import holdout
+from numereng.config.workspace import resolve_runtime_path
+from numereng.features.feature_neutralization.benchmark import (
+    benchmark_paths,
+    ensure_benchmark_paths,
+    neutralize_benchmark_history,
+)
+from numereng.features.scoring import score_events
 from numereng.features.scoring.metrics import append_post_fold_artifacts
 from numereng.features.scoring.models import BenchmarkSource, CanonicalScoringStage, PostTrainingScoringRequest
 from numereng.features.scoring.service import run_scoring
@@ -61,13 +67,15 @@ from numereng.features.training.models import (
     normalize_x_groups,
 )
 from numereng.features.training.repo import (
-    DEFAULT_DATASETS_DIR,
     apply_missing_all_twos_as_nan,
+    baselines_dir_name,
+    config_from_image,
     ensure_split_dataset_paths,
     list_lazy_source_eras,
     load_config,
     load_features,
     load_full_data,
+    resolve_baselines_dir,
     resolve_fold_lazy_source_paths,
     resolve_metrics_path,
     resolve_output_locations,
@@ -134,6 +142,8 @@ from numereng.features.training.service import (
     resolve_post_training_scoring_policy,
 )
 from numereng.features.training.strategies import TrainingEnginePlan, TrainingProfile, resolve_training_engine
+from numereng.platform.errors import chained_reasons
+from numereng.platform.parquet import write_parquet
 from numereng.platform.run_execution import build_local_run_execution, merge_run_execution
 
 logger = logging.getLogger(__name__)
@@ -150,6 +160,7 @@ _STAGE_PROGRESS_STARTS: dict[str, float] = {
     "initializing": 5.0,
     "load_data": 15.0,
     "train_model": 15.0,
+    "neutralize_predictions": 80.0,
     "score_predictions": 80.0,
     "persist_artifacts": 85.0,
     "index_run": 92.0,
@@ -163,6 +174,7 @@ _PROGRESS_LABELS: dict[str, str] = {
     "initializing": "Initializing",
     "load_data": "Loading data",
     "train_model": "Training model",
+    "neutralize_predictions": "Neutralizing predictions",
     "score_predictions": "Scoring predictions",
     "persist_artifacts": "Persisting artifacts",
     "index_run": "Indexing run",
@@ -185,6 +197,9 @@ class TrainingPipelineState:
     embargo_eras: int | None
     experiment_id: str | None
     allow_round_batch_post_training_scoring: bool = False
+    # The caller's already-read config image (say the payload a research round verified): training resolves this
+    # image (validated, a fresh dump) and never rereads `config_path`, which still names the run's config.
+    config_image: dict[str, object] | None = None
     config: dict[str, object] | None = None
     data_config: dict[str, object] = field(default_factory=dict)
     preprocessing_config: dict[str, object] = field(default_factory=dict)
@@ -200,6 +215,8 @@ class TrainingPipelineState:
     meta_model_data_path: str | Path | None = None
     meta_model_col: str = "numerai_meta_model"
     data_embargo_eras: int | None = None
+    min_era: str | None = None
+    max_era: str | None = None
     dataset_scope: str = "train_only"
     nan_missing_all_twos: bool = False
     missing_value: float = 2.0
@@ -214,6 +231,7 @@ class TrainingPipelineState:
     config_hash: str = ""
     output_root: Path | None = None
     baselines_dir: Path | None = None
+    baselines_dir_name: str | None = None
     results_dir: Path | None = None
     predictions_dir: Path | None = None
     scoring_dir: Path | None = None
@@ -231,6 +249,7 @@ class TrainingPipelineState:
     results_path: Path | None = None
     score_provenance_relative: Path | None = None
     run_store_root: Path | None = None
+    data_root: Path | None = None
     telemetry_session: LocalRunTelemetrySession | None = None
     telemetry_sampler: LocalResourceSampler | None = None
     completed_stages: list[str] = field(default_factory=list)
@@ -269,6 +288,7 @@ class TrainingPipelineState:
     run_execution: dict[str, object] = field(default_factory=dict)
     model_artifact_path: Path | None = None
     model_manifest_path: Path | None = None
+    benchmark_neutralization: float | None = None
 
 
 def _stage_progress_payload(
@@ -320,12 +340,15 @@ def _resolve_train_model_progress_total(
     cv_mode_raw = cv_config.get("mode")
     cv_mode = str(cv_mode_raw).strip() if isinstance(cv_mode_raw, str) else ""
     try:
+        raw_initial_train = cv_config.get("initial_train_eras")
+        initial_train_eras = None if raw_initial_train is None else _coerce_int(raw_initial_train, default=156)
         splits = era_cv_splits(
             state.all_eras,
             embargo=_coerce_int(cv_config.get("embargo"), default=0),
             mode=cv_mode or "official_walkforward",
             min_train_size=_coerce_int(cv_config.get("min_train_size"), default=0),
             chunk_size=_coerce_int(cv_config.get("chunk_size"), default=156),
+            initial_train_eras=initial_train_eras,
             holdout_train_eras=cast(list[object] | None, cv_config.get("train_eras")),
             holdout_val_eras=cast(list[object] | None, cv_config.get("val_eras")),
         )
@@ -366,11 +389,13 @@ def prepare_training_run(
     experiment_id: str | None = None,
     allow_round_batch_post_training_scoring: bool = False,
     state: TrainingPipelineState | None = None,
+    config: dict[str, object] | None = None,
 ) -> TrainingPipelineState:
-    """Resolve config, run identity, runtime policy, and persistent run scaffolding."""
+    """Resolve config, run identity, runtime policy, and persistent run scaffolding. `config` is the caller's
+    already-read image of `config_path` (TrainingPipelineState.config_image)."""
     if state is None:
         state = TrainingPipelineState(
-            config_path=Path(config_path).expanduser().resolve(),
+            config_path=resolve_runtime_path(config_path),
             output_dir=Path(output_dir).expanduser() if output_dir is not None else None,
             client=client,
             profile=profile,
@@ -380,6 +405,7 @@ def prepare_training_run(
             embargo_eras=embargo_eras,
             experiment_id=experiment_id,
             allow_round_batch_post_training_scoring=allow_round_batch_post_training_scoring,
+            config_image=config,
         )
 
     state = _resolve_training_preview_state(state)
@@ -492,6 +518,34 @@ def prepare_training_run(
     return state
 
 
+def _owning_data_root(state: TrainingPipelineState) -> Path:
+    """Datasets of the store that owns this run, resolved once: fit inputs (features, full or lazy frames,
+    simple-profile splits), scoring, benchmark resolution and benchmark neutralization never fall back to the
+    process CWD's default store. Explicitly configured paths and supplied frames keep their own resolution."""
+    if state.data_root is None:
+        from numereng.features.scoring.run_service import store_datasets_root
+
+        store_root = state.run_store_root or _resolve_store_root_for_run(cast(Path, state.output_root))
+        state.data_root = store_datasets_root(store_root)
+    return state.data_root
+
+
+def _assert_consumed_baseline_identity(state: TrainingPipelineState, consumed: dict[str, object]) -> None:
+    """A frozen experiment's fit consumes exactly the baseline bytes its evaluation identity names: the digest of the
+    joined bytes (not a path hash taken before or after, which a cache or an A-B-A replacement could defeat) is
+    compared before any model sees the rows. Runs outside an experiment, or before its identity is frozen, pass."""
+    if state.experiment_id is None:
+        return
+    from numereng.features.scoring.run_service import experiment_policy
+
+    store_root = state.run_store_root or _resolve_store_root_for_run(cast(Path, state.output_root))
+    evaluation = experiment_policy(
+        store_root=store_root, run_manifest={"experiment_id": state.experiment_id}
+    ).evaluation
+    if evaluation is not None and consumed != evaluation.get("model_baseline"):
+        raise TrainingError("training_model_baseline_identity_mismatch")
+
+
 def preview_training_run(
     *,
     config_path: str | Path,
@@ -508,7 +562,7 @@ def preview_training_run(
     """Resolve deterministic training run identity and artifact paths without executing."""
 
     state = TrainingPipelineState(
-        config_path=Path(config_path).expanduser().resolve(),
+        config_path=resolve_runtime_path(config_path),
         output_dir=Path(output_dir).expanduser() if output_dir is not None else None,
         client=client,
         profile=profile,
@@ -538,11 +592,15 @@ def preview_training_run(
 def _resolve_training_preview_state(state: TrainingPipelineState) -> TrainingPipelineState:
     """Resolve config, run identity, and artifact paths without side effects."""
 
-    state.config = load_config(state.config_path)
+    state.config = (
+        load_config(state.config_path) if state.config_image is None else config_from_image(state.config_image)
+    )
     state.data_config = _as_dict(state.config.get("data"))
     state.preprocessing_config = _as_dict(state.config.get("preprocessing"))
     state.training_config = _as_dict(state.config.get("training"))
     state.model_config = _as_dict(state.config.get("model"))
+    neutralization_config = _as_dict(state.config.get("prediction_neutralization"))
+    state.benchmark_neutralization = float(neutralization_config["proportion"]) if neutralization_config else None
     config = state.config
 
     state.data_version = str(state.data_config.get("data_version", "v5.3"))
@@ -551,13 +609,13 @@ def _resolve_training_preview_state(state: TrainingPipelineState) -> TrainingPip
     state.target_col = str(state.data_config.get("target_col", "target"))
     state.era_col = str(state.data_config.get("era_col", "era"))
     state.id_col = str(state.data_config.get("id_col", "id"))
-    state.benchmark_source = resolve_benchmark_source(
-        data_config=state.data_config,
-        data_root=DEFAULT_DATASETS_DIR,
-    )
     state.meta_model_data_path = _optional_path(state.data_config.get("meta_model_data_path"))
     state.meta_model_col = str(state.data_config.get("meta_model_col", "numerai_meta_model"))
     state.data_embargo_eras = _coerce_optional_int(state.data_config.get("embargo_eras"))
+    raw_min_era = state.data_config.get("min_era")
+    raw_max_era = state.data_config.get("max_era")
+    state.min_era = str(raw_min_era).strip() if isinstance(raw_min_era, str) and raw_min_era.strip() else None
+    state.max_era = str(raw_max_era).strip() if isinstance(raw_max_era, str) and raw_max_era.strip() else None
 
     state.nan_missing_all_twos = bool(state.preprocessing_config.get("nan_missing_all_twos", False))
     state.missing_value = _coerce_float(state.preprocessing_config.get("missing_value"), default=2.0)
@@ -584,6 +642,8 @@ def _resolve_training_preview_state(state: TrainingPipelineState) -> TrainingPip
         window_size_eras=state.window_size_eras,
         embargo_eras=state.embargo_eras,
     )
+    if _is_full_history_refit_profile(state.engine_plan.mode) and state.max_era is not None:
+        raise TrainingConfigError("training_full_history_refit_disallows_max_era")
     state.dataset_scope = _resolve_dataset_scope_for_profile(
         profile=state.engine_plan.mode,
         dataset_variant=state.dataset_variant,
@@ -636,11 +696,26 @@ def _resolve_training_preview_state(state: TrainingPipelineState) -> TrainingPip
     state.resolved_snapshot_path = resolve_resolved_config_path(output_root)
     state.metrics_path = resolve_metrics_path(output_root)
     state.score_provenance_path = resolve_score_provenance_path(output_root)
+    state.benchmark_source = resolve_benchmark_source(
+        data_config=state.data_config,
+        data_root=_owning_data_root(state),
+    )
+    # Explicit baseline directories keep their own resolution; the default is the run store's, spelled like its data
+    # root. The frozen baseline identity and evaluation attachment use this same resolver with the same root. The
+    # directory's configured name travels with its selection: the training read looks a relative teacher up under
+    # it, as the identity does, so an alias the kernel cannot reach (`missing/../dir`) reaches no teacher.
+    state.baselines_dir = resolve_baselines_dir(config, data_root=_owning_data_root(state))
+    state.baselines_dir_name = baselines_dir_name(config, data_root=_owning_data_root(state))
+    data_runtime_meta: dict[str, object] = {
+        "dataset_scope": state.dataset_scope,
+        "dataset_variant": state.dataset_variant,
+    }
+    if state.min_era is not None:
+        data_runtime_meta["min_era"] = state.min_era
+    if state.max_era is not None:
+        data_runtime_meta["max_era"] = state.max_era
     state.training_runtime_metadata = {
-        "data": {
-            "dataset_scope": state.dataset_scope,
-            "dataset_variant": state.dataset_variant,
-        },
+        "data": data_runtime_meta,
         "scoring": _initial_scoring_metadata(
             policy=state.post_training_scoring_policy,
             requested_stage=state.post_training_requested_stage,
@@ -669,6 +744,12 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
         attempt_id=state.run_attempt_id,
         extra_payload=_stage_progress_payload(state, stage_name="load_data"),
     )
+    if state.benchmark_neutralization:
+        ensure_benchmark_paths(
+            client=cast(TrainingDataClient, state.training_client),
+            data_root=_owning_data_root(state),
+            data_version=state.data_version,
+        )
 
     if state.model_type == "LGBMRegressor" and state.model_params.get("device_type") == "cuda":
         from numereng.features.models.lgbm import validate_cuda_runtime
@@ -680,8 +761,18 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
         state.data_version,
         state.feature_set,
         dataset_variant=state.dataset_variant,
+        data_root=_owning_data_root(state),
     )
     fold_loading = not state.nan_missing_all_twos and prefers_lazy_fold_loading(state.model_type, state.model_config)
+    load_full_kwargs: dict[str, object] = {
+        "dataset_scope": state.dataset_scope,
+        "metadata_only": fold_loading,
+        "data_root": _owning_data_root(state),
+    }
+    if state.min_era is not None:
+        load_full_kwargs["min_era"] = state.min_era
+    if state.max_era is not None:
+        load_full_kwargs["max_era"] = state.max_era
     state.full = load_full_data(
         cast(TrainingDataClient, state.training_client),
         state.data_version,
@@ -690,8 +781,7 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
         state.era_col,
         state.target_col,
         state.id_col,
-        dataset_scope=state.dataset_scope,
-        metadata_only=fold_loading,
+        **load_full_kwargs,  # type: ignore[arg-type]
     )
     if state.nan_missing_all_twos:
         state.full = apply_missing_all_twos_as_nan(
@@ -711,7 +801,9 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
             era_col=state.era_col,
             id_col=state.id_col,
             baselines_dir=cast(Path, state.baselines_dir),
+            baselines_dir_name=state.baselines_dir_name,
         )
+        _assert_consumed_baseline_identity(state, attachment.identity())
         state.baseline_name = attachment.baseline_name
         state.baseline_predictions_path = attachment.baseline_predictions_path
         state.baseline_pred_col = attachment.baseline_pred_col
@@ -735,6 +827,7 @@ def load_training_data(state: TrainingPipelineState) -> TrainingPipelineState:
             state.data_version,
             dataset_variant=state.dataset_variant,
             dataset_scope=state.dataset_scope,
+            data_root=_owning_data_root(state),
         )
         joins = (
             [FoldJoinColumn(state.baseline, state.baseline_col)]
@@ -783,13 +876,23 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
             cast(TrainingDataClient, state.training_client),
             state.data_version,
             dataset_variant=state.dataset_variant,
-            data_root=DEFAULT_DATASETS_DIR,
+            data_root=_owning_data_root(state),
         )
         simple_train_eras = list_lazy_source_eras(
-            (train_path,), era_col=state.era_col, include_validation_only=False, target_col=state.target_col
+            (train_path,),
+            era_col=state.era_col,
+            include_validation_only=False,
+            target_col=state.target_col,
+            min_era=state.min_era,
+            max_era=state.max_era,
         )
         simple_val_eras = list_lazy_source_eras(
-            (validation_path,), era_col=state.era_col, include_validation_only=True, target_col=state.target_col
+            (validation_path,),
+            era_col=state.era_col,
+            include_validation_only=True,
+            target_col=state.target_col,
+            min_era=state.min_era,
+            max_era=state.max_era,
         )
         if not simple_train_eras or not simple_val_eras:
             raise TrainingConfigError("training_profile_simple_requires_nonempty_split_eras")
@@ -815,14 +918,14 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
     )
     on_fold_complete = None
     on_fold_start = None
-    holdout_spec = (
-        holdout.resolve_active_spec(
+    holdout_spec = None
+    if state.experiment_id is not None:
+        from numereng.features.scoring.run_service import experiment_policy
+
+        holdout_spec = experiment_policy(
             store_root=state.run_store_root or _resolve_store_root_for_run(cast(Path, state.output_root)),
-            experiment_id=state.experiment_id,
-        )
-        if state.experiment_id is not None
-        else None
-    )
+            run_manifest={"experiment_id": state.experiment_id},
+        ).spec
     if (
         state.scoring_dir is not None
         and state.training_client is not None
@@ -888,7 +991,7 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
                     dataset_scope=state.dataset_scope,
                     era_col=state.era_col,
                     id_col=state.id_col,
-                    data_root=DEFAULT_DATASETS_DIR,
+                    data_root=_owning_data_root(state),
                     scoring_dir=state.scoring_dir,
                 )
             except Exception as exc:
@@ -974,6 +1077,7 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
         state.output_root,
     )
     state.artifacts["predictions"] = str(state.predictions_relative)
+    state = neutralize_predictions(state)
     if holdout_spec is not None and not holdout_spec.is_frozen:
         from numereng.features.experiments.service import freeze_experiment_holdout
 
@@ -1058,9 +1162,10 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
     )
     if state.results_path is None:
         raise TrainingError("training_results_path_uninitialized")
+    state.metrics_payload = _extract_metrics_payload(results)
+    _record_unscored_event(state, state.metrics_payload)
     save_results(results, state.results_path)
     state.artifacts["results"] = str(state.results_path.relative_to(state.output_root))
-    state.metrics_payload = _extract_metrics_payload(results)
     save_metrics(state.metrics_payload, state.metrics_path)
     state.artifacts["metrics"] = str(state.metrics_path.relative_to(state.output_root))
     _record_telemetry_stage(
@@ -1077,6 +1182,58 @@ def train_model(state: TrainingPipelineState) -> TrainingPipelineState:
         index_run(store_root=state.run_store_root, run_id=state.run_id)
     except StoreError as exc:
         raise TrainingError(f"training_store_index_failed:{state.run_id}") from exc
+    return state
+
+
+def neutralize_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
+    """Persist raw predictions and apply the recorded recipe before any run scoring."""
+    if state.benchmark_neutralization is None or state.benchmark_neutralization == 0:
+        return state
+    from numereng.features.scoring.unity import fingerprint
+
+    if state.predictions is None or state.predictions_path is None or state.output_root is None:
+        raise TrainingError("training_predictions_uninitialized")
+    _raise_if_cancel_requested(state.telemetry_session, stage_name="neutralize_predictions")
+    _record_telemetry_stage(
+        state.telemetry_session,
+        completed_stages=state.completed_stages,
+        stage_name="neutralize_predictions",
+        message="Removing the official benchmark from raw predictions before scoring.",
+        run_log_path=state.run_log_path,
+        attempt_id=state.run_attempt_id,
+        extra_payload=_stage_progress_payload(state, stage_name="neutralize_predictions"),
+    )
+    paths = benchmark_paths(_owning_data_root(state), state.data_version)
+    sources = [fingerprint(path) for path in paths]
+    adjusted = neutralize_benchmark_history(
+        state.predictions, benchmark_paths=paths, proportion=state.benchmark_neutralization
+    )
+    for path, source in zip(paths, sources, strict=True):
+        if (path.stat().st_size, path.stat().st_mtime_ns) != (source["bytes"], source["mtime_ns"]):
+            raise TrainingError("prediction_neutralization_benchmark_changed")
+    raw_path = state.predictions_path.with_suffix(".raw.parquet")
+    state.predictions_path.replace(raw_path)
+    temporary_path = state.predictions_path.with_suffix(".pending.parquet")
+    write_parquet(adjusted, temporary_path)
+    temporary_path.replace(state.predictions_path)
+    provenance_path = state.predictions_path.with_suffix(".neutralization.json")
+    provenance = {
+        "method": "raw_ols_with_intercept",
+        "benchmark_col": "lgbm_jupiter_60",
+        "proportion": state.benchmark_neutralization,
+        "group_by": "date",
+        "join_keys": ["date", "numerai_ticker"],
+        "rank_before": False,
+        "rank_after": False,
+        "rcond": 1e-6,
+        "raw_predictions": fingerprint(raw_path),
+        "predictions": fingerprint(state.predictions_path),
+        "benchmarks": sources,
+    }
+    save_score_provenance(provenance, provenance_path)
+    state.artifacts["predictions_raw"] = str(raw_path.relative_to(state.output_root))
+    state.artifacts["prediction_neutralization"] = str(provenance_path.relative_to(state.output_root))
+    state.predictions = adjusted
     return state
 
 
@@ -1158,12 +1315,16 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
             _assert_frozen_benchmark_identity,
             _assert_frozen_model_baseline_identity,
             _resolve_loop_visible_era_filter,
+            experiment_policy,
         )
 
         store_root = state.run_store_root or _resolve_store_root_for_run(state.output_root)
         run_identity: dict[str, object] = {"experiment_id": state.experiment_id}
-        _assert_frozen_model_baseline_identity(store_root=store_root, run_manifest=run_identity, resolved=state.config)
-        era_filter = _resolve_loop_visible_era_filter(store_root=store_root, run_manifest=run_identity)
+        policy = experiment_policy(store_root=store_root, run_manifest=run_identity)
+        _assert_frozen_model_baseline_identity(
+            store_root=store_root, run_manifest=run_identity, resolved=state.config, policy=policy
+        )
+        era_filter = _resolve_loop_visible_era_filter(store_root=store_root, run_manifest=run_identity, policy=policy)
         request = PostTrainingScoringRequest(
             run_id=state.run_id,
             config_hash=state.config_hash,
@@ -1185,11 +1346,13 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
             meta_model_data_path=state.meta_model_data_path,
             era_col=state.era_col,
             id_col=state.id_col,
-            data_root=DEFAULT_DATASETS_DIR,
+            data_root=_owning_data_root(state),
             stage=requested_stage,
             era_filter=era_filter,
         )
-        _assert_frozen_benchmark_identity(store_root=store_root, run_manifest=run_identity, request=request)
+        request = _assert_frozen_benchmark_identity(
+            store_root=store_root, run_manifest=run_identity, request=request, policy=policy
+        )
         scoring_result = run_scoring(
             request=request,
             client=state.training_client,
@@ -1208,11 +1371,14 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
             message=str(exc),
             attempt_id=state.run_attempt_id,
         )
+        # Structured causes of an unresolved metric (e.g. "tie", "resource") are kept beside the stable error text.
+        unresolved = {"unresolved_reasons": list(reasons)} if (reasons := chained_reasons(exc)) else {}
         if requested_stage == "fnc":
             scoring_metadata = _as_dict(state.training_runtime_metadata.get("scoring"))
             scoring_metadata["fnc"] = {
                 "status": "unavailable" if "training_fnc_no_eligible_scores" in str(exc) else "failed",
                 "reason": str(exc),
+                **unresolved,
             }
             state.training_runtime_metadata["scoring"] = scoring_metadata
         else:
@@ -1220,13 +1386,17 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
                 "status": "failed",
                 "reason": "post_training_scoring_failed",
                 "error": str(exc),
+                **unresolved,
             }
-            state.training_runtime_metadata["scoring"] = _failed_scoring_metadata(
-                policy=state.post_training_scoring_policy,
-                requested_stage=requested_stage,
-                error=str(exc),
-                reason="post_training_scoring_failed",
-            )
+            state.training_runtime_metadata["scoring"] = {
+                **_failed_scoring_metadata(
+                    policy=state.post_training_scoring_policy,
+                    requested_stage=requested_stage,
+                    error=str(exc),
+                    reason="post_training_scoring_failed",
+                ),
+                **unresolved,
+            }
         _persist_results_with_current_scoring_state(state)
         return state
 
@@ -1236,6 +1406,13 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
         else scoring_result.summaries
     )
     score_provenance = scoring_result.score_provenance
+    # The run's scoring evidence is validated before any artifact is written, and the image this scoring consumed
+    # (its own provenance, before an FNC stage keeps the earlier provenance) is recorded with the event below.
+    try:
+        events = score_events.prepare_event(state.output_root)
+    except score_events.ScoreEventError as exc:
+        raise TrainingError(f"training_score_{exc}:{state.run_id}") from exc
+    scored_image = score_events.prediction_pin(_as_dict(_as_dict(score_provenance.get("sources")).get("predictions")))
     if requested_stage == "fnc" and state.score_provenance_path is not None and state.score_provenance_path.is_file():
         previous_provenance = json.loads(state.score_provenance_path.read_text())
         previous_provenance["fnc"] = score_provenance["fnc"]
@@ -1329,8 +1506,19 @@ def score_predictions(state: TrainingPipelineState) -> TrainingPipelineState:
         scoring_metadata=cast(dict[str, object], state.training_runtime_metadata["scoring"]),
         metrics_status=None,
     )
-    save_results(results, state.results_path)
     state.metrics_payload = _extract_metrics_payload(results)
+    # The producer record precedes the copies (results.json, metrics.json, then run.json at finalize). An FNC stage
+    # scores FNC only: every other key is carried from the earlier event and keeps that event's own image.
+    carried = (
+        {key for key in state.metrics_payload if not (key == "fnc" or key.startswith("fnc_"))}
+        if requested_stage == "fnc"
+        else set()
+    )
+    try:
+        score_events.record_event(events, metrics=state.metrics_payload, predictions=scored_image, carried=carried)
+    except (OSError, score_events.ScoreEventError) as exc:
+        raise TrainingError(f"training_score_run_metrics:{state.run_id}") from exc
+    save_results(results, state.results_path)
     save_metrics(state.metrics_payload, state.metrics_path)
     _record_telemetry_metrics(state.telemetry_session, state.metrics_payload)
     return state
@@ -1381,9 +1569,23 @@ def _persist_results_with_current_scoring_state(state: TrainingPipelineState) ->
         scoring_metadata=cast(dict[str, object], state.training_runtime_metadata["scoring"]),
         metrics_status=state.metrics_status,
     )
-    save_results(results, state.results_path)
     state.metrics_payload = _extract_metrics_payload(results)
+    _record_unscored_event(state, state.metrics_payload)
+    save_results(results, state.results_path)
     save_metrics(state.metrics_payload, state.metrics_path)
+
+
+def _record_unscored_event(state: TrainingPipelineState, payload: dict[str, object]) -> None:
+    """The producer record of a copy write that scores nothing (the initial status payload, a failed scoring's
+    payload): no image of its own, every key carried with the image its earlier producer recorded for it
+    (score_events.record_event), appended before the copies are rewritten."""
+    if state.output_root is None:
+        raise TrainingError("training_scoring_paths_uninitialized")
+    try:
+        events = score_events.prepare_event(state.output_root)
+        score_events.record_event(events, metrics=payload, predictions=None, carried=set(payload))
+    except score_events.ScoreEventError as exc:
+        raise TrainingError(f"training_score_{exc}:{state.run_id}") from exc
 
 
 def _persist_full_history_model_artifact(state: TrainingPipelineState) -> None:
@@ -1414,6 +1616,7 @@ def _persist_full_history_model_artifact(state: TrainingPipelineState) -> None:
         baseline_pred_col=state.baseline_pred_col,
         model_upload_compatible=model_upload_compatible,
         uses_custom_module=bool(state.model_config.get("module_path")) or state.model_type != "LGBMRegressor",
+        benchmark_neutralization=state.benchmark_neutralization,
     )
     try:
         artifact_path, manifest_path = save_model_artifact(
@@ -1607,10 +1810,12 @@ def run_training_pipeline(
     embargo_eras: int | None = None,
     experiment_id: str | None = None,
     allow_round_batch_post_training_scoring: bool = False,
+    config: dict[str, object] | None = None,
 ) -> TrainingRunResult:
-    """Execute the full local train pipeline and persist canonical scoring artifacts."""
+    """Execute the full local train pipeline and persist canonical scoring artifacts. `config` is the caller's
+    already-read image of `config_path`, trained without rereading the file (TrainingPipelineState.config_image)."""
     state = TrainingPipelineState(
-        config_path=Path(config_path).expanduser().resolve(),
+        config_path=resolve_runtime_path(config_path),
         output_dir=Path(output_dir).expanduser() if output_dir is not None else None,
         client=client,
         profile=profile,
@@ -1620,6 +1825,7 @@ def run_training_pipeline(
         embargo_eras=embargo_eras,
         experiment_id=experiment_id,
         allow_round_batch_post_training_scoring=allow_round_batch_post_training_scoring,
+        config_image=config,
     )
     try:
         state = prepare_training_run(

@@ -1,0 +1,715 @@
+/**
+ * Reader frame styles: reading column, sticky rail (table of contents, progress), header,
+ * relaxed document type, reference chips and their preview card.
+ *
+ * USAGE: imported by Reader.tsx
+ */
+
+@layer numereng-components {
+  /* -------------------------------------------------------------------------- */
+  /* Frame: reading column with a sticky rail beside it                         */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader {
+    --numereng-reader-measure: 72ch;
+    --numereng-reader-rail: 15rem;
+    container: numereng-reader / inline-size;
+    min-width: 0;
+  }
+
+  .numereng-reader-layout {
+    display: grid;
+    grid-template-columns: minmax(0, var(--numereng-reader-measure)) var(--numereng-reader-rail);
+    grid-template-areas: "column rail";
+    justify-content: start;
+    column-gap: var(--space-9);
+  }
+
+  .numereng-reader[data-align="center"] .numereng-reader-layout {
+    justify-content: center;
+  }
+
+  .numereng-reader-column {
+    grid-area: column;
+    min-width: 0;
+    padding-block: var(--space-4) var(--space-9);
+  }
+
+  .numereng-reader-rail {
+    position: sticky;
+    top: 0;
+    grid-area: rail;
+    align-self: start;
+    display: flex;
+    max-height: calc(100vh - var(--shell-bar-height) - var(--space-6));
+    flex-direction: column;
+    gap: var(--space-5);
+    /* Inline room for focus rings, which a scroll box would otherwise clip. */
+    margin-inline: calc(-1 * var(--space-1));
+    padding: var(--space-4) var(--space-1);
+    overflow-y: auto;
+    scrollbar-width: none;
+  }
+
+  .numereng-reader-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  /* The document title joins the rail once the header has scrolled away. */
+  .numereng-reader-rail-title {
+    display: none;
+    margin: 0;
+    color: var(--color-fg-primary);
+    font-size: var(--text-label);
+    line-height: var(--text-label--line-height);
+    font-weight: var(--text-label--font-weight);
+    text-wrap: balance;
+  }
+
+  .numereng-reader-rail-title[data-shown] {
+    display: block;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Table of contents: numbered markers on one vertical line                   */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-toc-label {
+    margin: 0;
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-overline);
+    line-height: var(--text-overline--line-height);
+    font-weight: var(--text-overline--font-weight);
+    letter-spacing: var(--text-overline--letter-spacing);
+    text-transform: uppercase;
+  }
+
+  .numereng-reader-toc-label {
+    margin-bottom: var(--space-3);
+  }
+
+  .numereng-reader-toc-list {
+    --numereng-reader-marker: 1.25rem;
+    position: relative;
+    display: grid;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  /* The thread through every marker's center. */
+  .numereng-reader-toc-list::before {
+    position: absolute;
+    top: var(--space-3);
+    bottom: var(--space-3);
+    left: calc(var(--numereng-reader-marker) / 2);
+    width: 1px;
+    background: var(--color-border-strong);
+    content: "";
+  }
+
+  .numereng-reader-toc-item,
+  .numereng-reader-toc-subitem {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+    padding-block: var(--space-1);
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+    text-decoration: none;
+    transition: none;
+  }
+
+  .numereng-reader-toc-item:hover,
+  .numereng-reader-toc-subitem:hover {
+    color: var(--color-fg-primary);
+  }
+
+  .numereng-reader-toc-item:focus-visible,
+  .numereng-reader-toc-subitem:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: 2px;
+    border-radius: var(--radius-control);
+  }
+
+  .numereng-reader-toc-marker {
+    display: inline-flex;
+    width: var(--numereng-reader-marker);
+    height: var(--numereng-reader-marker);
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    color: var(--color-fg-secondary);
+    background: var(--color-surface-control);
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-caption);
+    line-height: 1;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .numereng-reader-toc-text {
+    min-width: 0;
+    text-wrap: pretty;
+  }
+
+  .numereng-reader-toc-item:hover .numereng-reader-toc-marker {
+    color: var(--color-fg-primary);
+    border-color: var(--color-fg-tertiary);
+  }
+
+  .numereng-reader-toc-item[data-on-path] {
+    color: var(--color-fg-primary);
+    font-weight: 500;
+  }
+
+  .numereng-reader-toc-item[data-on-path] .numereng-reader-toc-marker {
+    color: var(--color-surface-canvas);
+    background: var(--color-fg-primary);
+    border-color: var(--color-fg-primary);
+  }
+
+  /* Subsections of the section being read hang off the thread with a tree branch. */
+  .numereng-reader-toc-sublist {
+    display: grid;
+    margin: 0 0 var(--space-1);
+    padding: 0 0 0 calc(var(--numereng-reader-marker) + var(--space-3));
+    list-style: none;
+  }
+
+  .numereng-reader-toc-subitem {
+    gap: var(--space-2);
+    padding-block: 1px;
+  }
+
+  .numereng-reader-toc-subitem::before {
+    flex: none;
+    color: var(--color-fg-disabled);
+    content: "└";
+  }
+
+  .numereng-reader-toc-subitem[aria-current="location"] {
+    color: var(--color-fg-primary);
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Reading progress                                                           */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-progress-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+
+  .numereng-reader-progress-bar > span:not(.numereng-reader-progress-value) {
+    width: 4px;
+    height: 10px;
+    background: var(--color-border-strong);
+  }
+
+  .numereng-reader-progress-bar > span[data-filled] {
+    background: var(--color-fg-primary);
+  }
+
+  .numereng-reader-progress-value {
+    margin-left: var(--space-2);
+    color: var(--color-fg-secondary);
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The sequence's previous and next documents, under the progress bar. */
+  .numereng-reader-rail-pager {
+    display: grid;
+    gap: var(--space-1);
+    padding-top: var(--space-4);
+    border-top: 1px solid var(--color-border-subtle);
+  }
+
+  .numereng-reader-rail-pager .numereng-reader-rail-pager-link {
+    display: flex;
+    flex-direction: column;
+    /* Inset by the rail's own inline room, so the hover wash is never clipped. */
+    padding: var(--space-2) var(--space-1);
+    margin-inline: calc(-1 * var(--space-1));
+    color: var(--color-fg-secondary);
+    text-decoration: none;
+    border-radius: var(--radius-control);
+  }
+
+  .numereng-reader-rail-pager .numereng-reader-rail-pager-link:hover {
+    color: var(--color-fg-primary);
+    background: var(--color-state-hover);
+  }
+
+  .numereng-reader-rail-pager-title {
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+    text-wrap: pretty;
+  }
+
+  /* Narrow panes: the rail stacks above the column and scrolls with the page. */
+  @container numereng-reader (max-width: 60rem) {
+    .numereng-reader-layout {
+      grid-template-columns: minmax(0, var(--numereng-reader-measure));
+      grid-template-areas: "rail" "column";
+    }
+
+    .numereng-reader-rail {
+      position: static;
+      max-height: none;
+      margin-inline: 0;
+      padding-inline: 0;
+      padding-bottom: var(--space-4);
+      overflow: visible;
+      border-bottom: 1px solid var(--color-border-subtle);
+    }
+
+    .numereng-reader-rail-title,
+    .numereng-reader-progress-bar {
+      display: none;
+    }
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Header: title, lede, labelled metadata                                     */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-header {
+    margin-bottom: var(--space-8);
+    padding-bottom: var(--space-6);
+    border-bottom: 1px solid var(--color-border-subtle);
+  }
+
+  .numereng-reader-title {
+    margin: 0;
+    color: var(--color-fg-primary);
+    font-size: var(--text-display);
+    font-weight: 600;
+    line-height: var(--text-display--line-height);
+    letter-spacing: var(--text-display--letter-spacing);
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+  }
+
+  .numereng-reader-lede {
+    margin: var(--space-4) 0 0;
+    color: var(--color-fg-secondary);
+    font-size: var(--text-reading);
+    line-height: var(--text-reading--line-height);
+    text-wrap: pretty;
+  }
+
+  .numereng-reader-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4) var(--space-8);
+    margin: var(--space-6) 0 0;
+  }
+
+  .numereng-reader-meta-item {
+    display: grid;
+    gap: var(--space-1);
+    min-width: 0;
+  }
+
+  .numereng-reader-meta-item dt {
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-overline);
+    line-height: var(--text-overline--line-height);
+    font-weight: var(--text-overline--font-weight);
+    letter-spacing: var(--text-overline--letter-spacing);
+    text-transform: uppercase;
+  }
+
+  .numereng-reader-meta-item dd {
+    display: flex;
+    gap: var(--space-2);
+    margin: 0;
+    color: var(--color-fg-primary);
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+  }
+
+  .numereng-reader-meta-item dd::before {
+    color: var(--color-fg-disabled);
+    content: "└";
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Document type inside the column                                            */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-body .prose-dark {
+    font-size: var(--text-reading);
+    line-height: var(--text-reading--line-height);
+  }
+
+  .numereng-reader-body .prose-dark p,
+  .numereng-reader-body .prose-dark ul,
+  .numereng-reader-body .prose-dark ol,
+  .numereng-reader-body .prose-dark blockquote {
+    margin-bottom: var(--space-4);
+  }
+
+  .numereng-reader-body .prose-dark li {
+    margin-bottom: var(--space-2);
+  }
+
+  .numereng-reader-body .prose-dark h2 {
+    position: relative;
+    margin-top: var(--space-9);
+    margin-bottom: var(--space-4);
+    font-size: var(--text-title);
+    line-height: var(--text-title--line-height);
+    letter-spacing: var(--text-title--letter-spacing);
+    scroll-margin-top: var(--space-6);
+  }
+
+  .numereng-reader-body .prose-dark h3 {
+    position: relative;
+    margin-top: var(--space-7);
+    margin-bottom: var(--space-2);
+    color: var(--color-fg-primary);
+    font-size: var(--text-section);
+    line-height: var(--text-section--line-height);
+    scroll-margin-top: var(--space-6);
+  }
+
+  .numereng-reader-body .prose-dark > :first-child {
+    margin-top: 0;
+  }
+
+  .numereng-reader-body .prose-dark strong {
+    color: var(--color-fg-primary);
+    font-weight: 600;
+  }
+
+  /* A back-of-book index (Prose layout="index"): body type, entries set solid, plain weight;
+     sub-entries are told apart by their indent. */
+  .numereng-reader-body .prose-dark.prose-index {
+    font-size: var(--text-body);
+    line-height: var(--text-body--line-height);
+  }
+  .numereng-reader-body .prose-index p,
+  .numereng-reader-body .prose-index ul,
+  .numereng-reader-body .prose-index li {
+    margin-bottom: 0;
+  }
+  .numereng-reader-body .prose-index strong {
+    color: inherit;
+    font-weight: inherit;
+  }
+  .numereng-reader-body .prose-index h2 {
+    margin-top: var(--space-5);
+    margin-bottom: var(--space-1);
+  }
+  .numereng-reader-body .prose-index > h2:first-of-type {
+    margin-top: 0;
+  }
+
+  .numereng-reader-body .prose-dark table {
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+  }
+
+  /* Booktabs: no frame or fills, a strong rule above and below, the head ruled off, and
+     the outer columns flush with the text column. */
+  .numereng-reader-body .prose-dark .ui-table-markup-frame {
+    margin-block: var(--space-6);
+    border: 0;
+    border-block: 1px solid var(--color-border-strong);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .numereng-reader-body .prose-dark :is(.ui-table-header, .ui-table-body) {
+    background: transparent;
+  }
+
+  .numereng-reader-body .prose-dark .ui-table-header > .ui-table-row {
+    border-bottom-color: var(--color-border-strong);
+  }
+
+  .numereng-reader-body .prose-dark .ui-table-head {
+    color: var(--color-fg-primary);
+  }
+
+  /* A quantity (1800–1862, −0.42%) never breaks across lines. */
+  .numereng-reader-body .prose-dark .ui-table-cell[data-numeric] {
+    white-space: nowrap;
+  }
+
+  .numereng-reader-body .prose-dark :is(.ui-table-head, .ui-table-cell):first-child {
+    padding-inline-start: 0;
+  }
+
+  .numereng-reader-body .prose-dark :is(.ui-table-head, .ui-table-cell):last-child {
+    padding-inline-end: 0;
+  }
+
+  /* Acronyms (host markup: span.numereng-caps) sit a step below the capitals around them. */
+  .numereng-reader-body .numereng-caps {
+    font-size: var(--text-caps);
+    letter-spacing: var(--text-caps--letter-spacing);
+  }
+
+  /* Equation numbers (host markup: .numereng-math[data-eq], a flex row) sit in the right margin. */
+  .numereng-reader-body .prose-dark .numereng-math[data-eq]::after {
+    content: "(" attr(data-eq) ")";
+    flex: none;
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-ui-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .numereng-reader-body .prose-dark .numereng-math[id] {
+    scroll-margin-top: var(--space-6);
+  }
+
+  .numereng-reader-body .prose-dark .numereng-math:target {
+    background: var(--color-state-selected);
+    border-radius: var(--radius-control);
+  }
+
+  /* Opens elsewhere: a small arrow after the link text. */
+  .numereng-reader-body .prose-dark a[target="_blank"]::after {
+    margin-left: var(--space-1);
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-caption);
+    content: "↗";
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Heading index and anchor (host markup: .numereng-heading-index, .numereng-heading-anchor) */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-body .numereng-heading-index {
+    margin-right: var(--space-3);
+    color: var(--color-fg-tertiary);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* After the text, not in the left margin, which the sidebar can cover. */
+  .numereng-reader-body .prose-dark .numereng-heading-anchor {
+    margin-left: var(--space-2);
+    color: var(--color-fg-tertiary);
+    font-weight: 400;
+    text-decoration: none;
+    opacity: 0;
+    transition: none;
+  }
+
+  .numereng-reader-body .prose-dark h2:hover .numereng-heading-anchor,
+  .numereng-reader-body .prose-dark h3:hover .numereng-heading-anchor,
+  .numereng-reader-body .prose-dark .numereng-heading-anchor:focus-visible {
+    opacity: 1;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* References (host markup: a.numereng-ref, a.numereng-ref-source, li.numereng-ref-entry;       */
+  /* and for a converted book's notes, a.numereng-note-ref and ol.numereng-notes)           */
+  /* -------------------------------------------------------------------------- */
+
+  /* A numbered citation: a small raised chip that previews its claim. */
+  .numereng-reader-body .prose-dark a.numereng-ref {
+    display: inline-flex;
+    min-width: 1.125rem;
+    height: 1rem;
+    margin-inline: 1px;
+    padding-inline: var(--space-1);
+    align-items: center;
+    justify-content: center;
+    color: var(--color-fg-secondary);
+    background: var(--color-surface-control);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-badge);
+    font-size: var(--text-overline);
+    line-height: 1;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+    vertical-align: text-top;
+  }
+
+  .numereng-reader-body .prose-dark a.numereng-ref:hover,
+  .numereng-reader-body .prose-dark a.numereng-ref:focus-visible {
+    color: var(--color-surface-canvas);
+    background: var(--color-fg-primary);
+    border-color: var(--color-fg-primary);
+  }
+
+  /* A citation that names its source: a quiet pill linking to the cited text. */
+  .numereng-reader-body .prose-dark a.numereng-ref-source {
+    display: inline;
+    padding: 1px var(--space-2);
+    color: var(--color-fg-tertiary);
+    background: var(--color-surface-raised);
+    border: 1px solid var(--color-border-subtle);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+    text-decoration: none;
+    white-space: nowrap;
+    box-decoration-break: clone;
+  }
+
+  .numereng-reader-body .prose-dark a.numereng-ref-source:hover {
+    color: var(--color-fg-primary);
+    border-color: var(--color-border-strong);
+  }
+
+  /* A converted book's note marks (a.numereng-note-ref, previewing their note) read as marks. */
+  .numereng-reader-body .prose-dark a.numereng-note-ref {
+    color: var(--color-fg-secondary);
+    text-decoration: none;
+    scroll-margin-top: var(--space-6);
+  }
+
+  .numereng-reader-body .prose-dark a.numereng-note-ref:hover {
+    color: var(--color-fg-primary);
+  }
+
+  /* A search's words in the text (host markup: mark.numereng-search-hit). */
+  .numereng-reader-body .prose-dark mark.numereng-search-hit {
+    background: var(--color-state-selected);
+    color: var(--color-fg-primary);
+    border-radius: var(--radius-badge);
+    scroll-margin-block: var(--space-6);
+  }
+
+  .numereng-reader-body .prose-dark ol.numereng-notes {
+    list-style: none;
+    padding-left: 0;
+  }
+
+  .numereng-reader-body .prose-dark li.numereng-ref-entry {
+    scroll-margin-top: var(--space-6);
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+  }
+
+  .numereng-reader-body .prose-dark li.numereng-ref-entry:target {
+    color: var(--color-fg-primary);
+  }
+
+  .numereng-reader-body .prose-dark li.numereng-ref-entry .numereng-ref-key {
+    color: var(--color-fg-secondary);
+    font-weight: 500;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Figures (host markup: figure > img + figcaption > .numereng-figure-label)        */
+  /* -------------------------------------------------------------------------- */
+
+  /* No frame: the image sits centered in the column with its caption centered beneath. */
+  .numereng-reader-body .prose-dark figure {
+    margin: var(--space-7) 0;
+    scroll-margin-top: var(--space-6);
+  }
+
+  .numereng-reader-body .prose-dark figure img {
+    display: block;
+    max-width: 100%;
+    margin-inline: auto;
+    border-radius: var(--radius-control);
+  }
+
+  .numereng-reader-body .prose-dark figcaption {
+    max-width: 36rem;
+    margin: var(--space-3) auto 0;
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+    text-align: center;
+    text-wrap: pretty;
+  }
+
+  .numereng-reader-body .numereng-figure-label {
+    margin-right: var(--space-2);
+    color: var(--color-fg-secondary);
+    font-size: var(--text-overline);
+    letter-spacing: var(--text-overline--letter-spacing);
+    text-transform: uppercase;
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Reference preview card                                                     */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-preview {
+    max-width: 24rem;
+    padding: var(--space-3) var(--space-4);
+  }
+
+  .numereng-reader-preview-title {
+    margin: 0 0 var(--space-1);
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-overline);
+    line-height: var(--text-overline--line-height);
+    letter-spacing: var(--text-overline--letter-spacing);
+    text-transform: uppercase;
+  }
+
+  .numereng-reader-preview-text {
+    margin: 0;
+    color: var(--color-fg-secondary);
+  }
+
+  /* -------------------------------------------------------------------------- */
+  /* Pager: previous and next in a sequence                                     */
+  /* -------------------------------------------------------------------------- */
+
+  .numereng-reader-pager {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+    margin-top: var(--space-9);
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--color-border-subtle);
+  }
+
+  .numereng-reader-pager .numereng-reader-pager-link {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+    padding: var(--space-4);
+    color: var(--color-fg-primary);
+    text-decoration: none;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-surface);
+  }
+
+  .numereng-reader-pager .numereng-reader-pager-link[data-direction="next"] {
+    grid-column: 2;
+    align-items: flex-end;
+    text-align: right;
+  }
+
+  .numereng-reader-pager .numereng-reader-pager-link:hover {
+    background: var(--color-state-hover);
+    border-color: var(--color-border-strong);
+  }
+
+  .numereng-reader-pager-label {
+    color: var(--color-fg-tertiary);
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+  }
+
+  .numereng-reader-pager-title {
+    font-size: var(--text-label);
+    font-weight: var(--text-label--font-weight);
+    line-height: var(--text-label--line-height);
+    text-wrap: balance;
+  }
+}

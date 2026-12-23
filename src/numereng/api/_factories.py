@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path, PurePosixPath
 
 from numereng.api.contracts import NumeraiTournament
+from numereng.config.workspace import configured_store_root
 from numereng.features.cloud.aws import CloudAwsManagedService, CloudEc2Service
 from numereng.features.cloud.modal import CloudModalService
 from numereng.platform import NumeraiClient
@@ -28,7 +29,7 @@ def _create_cloud_modal_service() -> CloudModalService:
 
 def _default_dataset_dest_path(filename: str) -> str:
     posix_path = PurePosixPath(filename)
-    return str(Path(".numereng") / "datasets" / Path(*posix_path.parts))
+    return str(Path(configured_store_root()) / "datasets" / Path(*posix_path.parts))
 
 
 __all__ = [

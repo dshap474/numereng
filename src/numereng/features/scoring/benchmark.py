@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from numereng.config.workspace import resolve_runtime_root
 from numereng.features.holdout import EraFilter
 from numereng.features.scoring.artifacts import persist_scoring_artifacts
 from numereng.features.scoring.models import BenchmarkSource, RunScoringRequest
@@ -36,7 +37,7 @@ def validate_unity_benchmark(
     if data_version != "v6.0" or split not in {"train", "validation"}:
         raise ValueError("unity_benchmark_requires_v6_train_or_validation")
     workspace = workspace.resolve()
-    data_root = workspace / ".numereng/datasets"
+    data_root = resolve_runtime_root(workspace) / "datasets"
     root = data_root / data_version
     output_dir = (workspace / output_dir).resolve()
     output_dir.mkdir(parents=True, exist_ok=False)

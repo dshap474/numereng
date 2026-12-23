@@ -1,0 +1,15 @@
+/* Coordinated market canvas uses shared square stack geometry; narrow screens scroll it intact. */
+.numereng-market-context {
+  overflow-x: auto;
+  min-width: 0;
+}
+.numereng-market-context-frame {
+  min-width: 800px;
+}
+
+/* This tooltip is portaled out of the scrolling plot. Reserve its footprint so
+   changing sign or digit count cannot move its right-edge position. */
+.numereng-market-context-tooltip {
+  width: 352px;
+  max-width: calc(100vw - 24px);
+}

@@ -1,0 +1,12 @@
+{
+  "store": { "root": ".numereng" },
+  "research": {
+    "root": ".numereng/notes",
+    "current": "__RESEARCH_MEMORY__/CURRENT.md",
+    "findings": "__RESEARCH_MEMORY__",
+    "calibration": "__RESEARCH_MEMORY__/scoring",
+    "ideas": "hypotheses",
+    "projects": "research",
+    "reports": "research/research-briefs"
+  }
+}

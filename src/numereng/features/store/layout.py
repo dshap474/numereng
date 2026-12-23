@@ -1,9 +1,24 @@
-"""Canonical workspace/store layout constants and path-guard helpers."""
+"""Resolve canonical runtime storage, configured research paths, and output guards.
+
+USAGE:
+    layout = resolve_workspace_layout(".")
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+
+from numereng.config.workspace import (
+    configured_store_root,
+    resolve_research_paths,
+    resolve_runtime_path,
+    resolve_runtime_root,
+)
+
+# --------------------------------------------------------------------------- #
+# Canonical runtime layout
+# --------------------------------------------------------------------------- #
 
 CANONICAL_STORE_TOP_LEVEL_DIRS: tuple[str, ...] = (
     "runs",
@@ -45,9 +60,14 @@ class WorkspaceLayout:
     skills_root: Path
 
 
+# --------------------------------------------------------------------------- #
+# Workspace resolution
+# --------------------------------------------------------------------------- #
+
+
 def resolve_path(value: str | Path) -> Path:
     """Resolve one filesystem path with user-home expansion."""
-    return Path(value).expanduser().resolve()
+    return resolve_runtime_path(value)
 
 
 def resolve_default_workspace_root() -> Path:
@@ -65,42 +85,63 @@ def resolve_workspace_root(workspace_root: str | Path = ".") -> Path:
 def resolve_default_store_root() -> Path:
     """Resolve canonical default store root (`.numereng`)."""
 
-    return resolve_default_workspace_root() / CANONICAL_STORE_DIRNAME
+    return resolve_runtime_root(resolve_default_workspace_root())
 
 
 def resolve_workspace_layout(workspace_root: str | Path = ".") -> WorkspaceLayout:
     """Resolve the canonical layout for one workspace root."""
 
     resolved_workspace_root = resolve_workspace_root(workspace_root)
-    store_root = resolved_workspace_root / CANONICAL_STORE_DIRNAME
+    store_root = resolve_runtime_root(resolved_workspace_root)
     return WorkspaceLayout(
         workspace_root=resolved_workspace_root,
         store_root=store_root,
         experiments_root=store_root / "experiments",
         submissions_root=store_root / "submissions",
-        notes_root=store_root / "notes",
+        notes_root=resolve_research_paths(resolved_workspace_root).root,
         custom_models_root=_BUILTIN_CUSTOM_MODELS_ROOT,
         skills_root=resolved_workspace_root / ".agents" / "skills",
     )
 
 
 def resolve_workspace_layout_from_store_root(store_root: str | Path = CANONICAL_STORE_DIRNAME) -> WorkspaceLayout:
-    """Resolve one workspace layout from the hidden runtime store root."""
+    """Resolve one workspace layout from the hidden runtime store root.
+
+    The store root is resolved once (idempotently, so an already-resolved root is kept) and owns its experiments
+    (`<store>/experiments`, like resolve_workspace_layout). Its physical parent need not be its workspace: a nested
+    profile root (`.numereng/active`) belongs to the workspace above `.numereng`, and a shared store reached through
+    a job workspace's symlink keeps its own experiments rather than the parent directory's default store's."""
 
     resolved_store_root = resolve_path(store_root)
-    workspace_root = resolved_store_root.parent
-    layout = resolve_workspace_layout(workspace_root)
+    layout = resolve_workspace_layout(_owning_workspace(resolved_store_root))
     if resolved_store_root == layout.store_root:
         return layout
     return WorkspaceLayout(
         workspace_root=layout.workspace_root,
         store_root=resolved_store_root,
-        experiments_root=layout.experiments_root,
+        experiments_root=resolved_store_root / "experiments",
         submissions_root=resolved_store_root / "submissions",
         notes_root=layout.notes_root,
         custom_models_root=layout.custom_models_root,
         skills_root=layout.skills_root,
     )
+
+
+def _owning_workspace(store_root: Path) -> Path:
+    """The workspace whose profile configures this resolved store: its parent (`db`, `.numereng`) or, for a nested
+    root under `.numereng`, the directory above that segment; otherwise (an unprofiled shared store) its parent."""
+    candidates = [store_root.parent]
+    if CANONICAL_STORE_DIRNAME in store_root.parts:
+        candidates.append(Path(*store_root.parts[: store_root.parts.index(CANONICAL_STORE_DIRNAME)]))
+    for candidate in candidates:
+        if resolve_runtime_root(candidate) == store_root:
+            return candidate
+    return store_root.parent
+
+
+# --------------------------------------------------------------------------- #
+# Output path guards
+# --------------------------------------------------------------------------- #
 
 
 def is_within(path: Path, root: Path) -> bool:
@@ -297,7 +338,7 @@ def _safe_cloud_token(value: str, *, field: str) -> str:
 def _looks_like_canonical_cloud_state_path(path: Path, *, allow_legacy_cloud: bool) -> bool:
     parts = path.parts
     for index in range(len(parts) - 2):
-        if parts[index] != CANONICAL_STORE_DIRNAME:
+        if parts[index] not in {CANONICAL_STORE_DIRNAME, Path(configured_store_root()).name}:
             continue
         if allow_legacy_cloud and parts[index + 1] == "cloud":
             return True

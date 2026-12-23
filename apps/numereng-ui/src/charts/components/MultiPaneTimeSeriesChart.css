@@ -1,0 +1,119 @@
+/**
+ * Multi-pane chart geometry and shared pane chrome.
+ *
+ * USAGE: imported by MultiPaneTimeSeriesChart.tsx.
+ */
+
+.numereng-multi-pane-chart-layout {
+  display: grid;
+  height: 100%;
+  min-height: 0;
+  background: var(--numereng-chart-surface);
+}
+
+.numereng-multi-pane-chart-stack {
+  position: relative;
+  display: grid;
+  min-height: 0;
+}
+
+.numereng-multi-pane-chart-pane {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--numereng-chart-surface);
+}
+
+.numereng-multi-pane-chart-pane-label {
+  min-width: 0;
+  padding: var(--numereng-chart-space-2) var(--numereng-chart-inset) var(--numereng-chart-space-1);
+  color: var(--numereng-chart-muted-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 500;
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.numereng-multi-pane-chart-pane-content {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* A pane is already sized by the stack; the standalone status floor would push the
+   message below the pane's clip. */
+.numereng-multi-pane-chart-pane-content .numereng-chart-state {
+  min-height: 0;
+}
+
+.numereng-multi-pane-chart-controls {
+  min-width: 0;
+  padding: 0;
+  background: var(--numereng-chart-surface);
+}
+
+/* Unlinked panes are separate charts in one card: the pane label's top padding, not a
+   rule, separates them. */
+
+/* Linked panes: the label floats over the plot so every row is plot height, the plots
+   share one time axis, and the stack carries one crosshair. The divider between panes
+   is drawn like the shared axis line so the stack reads as one chart. */
+.numereng-multi-pane-chart-pane.is-linked {
+  position: relative;
+  grid-template-rows: minmax(0, 1fr);
+  border-bottom: 1px solid var(--numereng-chart-axis);
+}
+
+.numereng-multi-pane-chart-pane.is-linked:last-of-type {
+  border-bottom: 0;
+}
+
+.numereng-multi-pane-chart-pane.is-linked .numereng-multi-pane-chart-pane-label {
+  position: absolute;
+  top: 0;
+  z-index: var(--numereng-chart-z-mark);
+  padding: var(--numereng-chart-space-2) 0 0;
+  pointer-events: none;
+}
+
+.numereng-multi-pane-chart-crosshair {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: var(--numereng-chart-z-mark);
+  width: 1px;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    var(--numereng-chart-crosshair) 0 var(--numereng-chart-crosshair-dash),
+    transparent var(--numereng-chart-crosshair-dash) calc(var(--numereng-chart-crosshair-dash) * 2)
+  );
+  pointer-events: none;
+}
+
+/* One tooltip for the whole stack; sections stack the panes' rows top to bottom. */
+.numereng-multi-pane-chart-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: var(--numereng-chart-z-tooltip);
+  transition: transform var(--numereng-chart-tooltip-motion);
+  pointer-events: none;
+  width: max-content;
+  max-width: min(420px, 100%);
+}
+
+.numereng-multi-pane-chart-tooltip .tooltip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.numereng-multi-pane-chart-tooltip .tooltip-value {
+  flex-shrink: 0;
+}
+
+.numereng-multi-pane-chart-tooltip-section + .numereng-multi-pane-chart-tooltip-section {
+  margin-top: var(--numereng-chart-space-2);
+}

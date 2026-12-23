@@ -1,0 +1,110 @@
+.live-runs.nui-fl8jx3 {
+  flex-shrink: 0;
+  max-height: min(36dvh, 320px);
+  overflow-y: auto;
+  border-bottom: 1px solid var(--color-border);
+  background: #151519;
+  font-variant-numeric: tabular-nums;
+}
+.live-heading.nui-fl8jx3 {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.875rem 1rem 0.25rem;
+  font-size: 12px;
+}
+.last-pulse.nui-fl8jx3 {
+  margin-left: auto;
+  font-size: 11px;
+}
+.live-dot.nui-fl8jx3 {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #7dd3fc;
+}
+.live-dot.idle.nui-fl8jx3 {
+  background: var(--color-muted-foreground);
+}
+.live-dot.paused.nui-fl8jx3 {
+  background: #fde68a;
+}
+.live-run-list.nui-fl8jx3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+.run-link.nui-fl8jx3:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+@media (min-width: 768px) {
+  .live-heading.nui-fl8jx3,
+  .live-content.nui-fl8jx3 {
+    padding-inline: 2rem;
+  }
+  .live-heading.nui-fl8jx3 {
+    padding-bottom: 0.5rem;
+  }
+}
+@media (max-width: 479px) {
+  .last-pulse.nui-fl8jx3 {
+    display: none;
+  }
+}
+.run-link.nui-fl8jx3 {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 40px;
+  margin-block: -0.5rem;
+}
+.run-link.nui-fl8jx3:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+progress.nui-fl8jx3,
+.indeterminate-progress.nui-fl8jx3 {
+  border: none;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.08);
+}
+progress.nui-fl8jx3 {
+  appearance: none;
+}
+progress.nui-fl8jx3::-webkit-progress-bar {
+  background: rgb(255 255 255 / 0.08);
+}
+progress.nui-fl8jx3::-webkit-progress-value {
+  background: #7dd3fc;
+}
+progress.nui-fl8jx3::-moz-progress-bar {
+  background: #7dd3fc;
+}
+.indeterminate-progress.nui-fl8jx3::after {
+  content: "";
+  display: block;
+  width: 30%;
+  height: 100%;
+  border-radius: inherit;
+  background: #7dd3fc;
+  animation: nui-fl8jx3-live-progress 1.8s ease-in-out infinite;
+}
+.indeterminate-progress.paused.nui-fl8jx3::after {
+  animation-play-state: paused;
+}
+@keyframes nui-fl8jx3-live-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .indeterminate-progress.nui-fl8jx3::after {
+    animation: none;
+    margin-inline: auto;
+  }
+}

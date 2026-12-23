@@ -7,10 +7,10 @@ USAGE:
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import math
 import os
+from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
 from typing import cast
@@ -18,11 +18,13 @@ from typing import cast
 import pandas as pd
 
 from numereng.config.training.contracts import PostTrainingScoringPolicy
+from numereng.config.workspace import resolve_runtime_path, runtime_name, runtime_spelling
 from numereng.features.scoring.metrics import (
     attach_benchmark_predictions,
-    load_custom_benchmark_predictions,
+    load_verified_benchmark_predictions,
 )
 from numereng.features.scoring.models import BenchmarkSource, CanonicalScoringStage, ResolvedScoringPolicy
+from numereng.features.scoring.unity_sources import NameNotAcquired, acquire_named
 from numereng.features.telemetry import (
     LocalRunTelemetrySession,
     append_log_line,
@@ -43,10 +45,13 @@ from numereng.features.training.models import (
     TrainingRunResult,
 )
 from numereng.features.training.repo import (
+    active_benchmark_spellings,
+    baselines_dir_name,
+    baselines_dir_spelling,
+    config_from_image,
     load_config,
-    resolve_active_benchmark_metadata_path,
-    resolve_active_benchmark_predictions_path,
-    resolve_output_locations,
+    resolve_active_benchmark_paths,
+    resolve_baselines_dir,
     resolve_variant_dataset_filename,
 )
 from numereng.features.training.run_lock import (
@@ -267,11 +272,13 @@ def resolve_post_training_scoring_policy_from_config(
     *,
     config_path: str | Path,
     override: PostTrainingScoringPolicy | None = None,
+    config: dict[str, object] | None = None,
 ) -> PostTrainingScoringPolicy:
-    """Resolve one post-training scoring policy directly from a config file."""
+    """Resolve one post-training scoring policy directly from a config file, or from the caller's already-read
+    image of it (`config`, the file not reopened)."""
     if override is not None:
         return override
-    config = load_config(Path(config_path).expanduser().resolve())
+    config = load_config(resolve_runtime_path(config_path)) if config is None else config_from_image(config)
     training_config = _as_dict(config.get("training"))
     return resolve_post_training_scoring_policy(training_config=training_config)
 
@@ -300,8 +307,10 @@ def run_training(
     embargo_eras: int | None = None,
     experiment_id: str | None = None,
     allow_round_batch_post_training_scoring: bool = False,
+    config: dict[str, object] | None = None,
 ) -> TrainingRunResult:
-    """Run full training pipeline and return predictions/results artifact paths."""
+    """Run full training pipeline and return predictions/results artifact paths. `config` is the caller's
+    already-read image of `config_path`, trained as given (the file is not reread)."""
     from numereng.features.training import _pipeline as pipeline_module
 
     return pipeline_module.run_training_pipeline(
@@ -315,6 +324,7 @@ def run_training(
         embargo_eras=embargo_eras,
         experiment_id=experiment_id,
         allow_round_batch_post_training_scoring=allow_round_batch_post_training_scoring,
+        **({"config": config} if config is not None else {}),
     )
 
 
@@ -672,30 +682,41 @@ def resolve_benchmark_source(
     *,
     data_config: dict[str, object],
     data_root: Path,
+    root_selected: bool = False,
 ) -> BenchmarkSource:
-    """Resolve the configured benchmark prediction source for scoring."""
+    """Resolve the configured benchmark prediction source for scoring.
+
+    The data root is selected through the workspace profile ONCE (or, with `root_selected`, is already the physical
+    directory a public entry selected: a producer's entry root), and every name below is taken under that one
+    physical root, never selected again: a root link moved during the call cannot give the terminal and its
+    configured name different roots, and a physical `.numereng/datasets` beside a profile-configured `db/datasets`
+    is never re-read as the configured store (selection is not idempotent there)."""
 
     config = _resolve_benchmark_source_config(data_config)
     source = str(config["source"])
     pred_col = str(config["pred_col"])
+    metadata_spelling: Path | None = None
+    root = Path(data_root) if root_selected else resolve_runtime_path(data_root)
     if source == "active":
-        predictions_path = resolve_active_benchmark_predictions_path(data_root=data_root)
-        metadata_path = resolve_active_benchmark_metadata_path(data_root=data_root)
+        predictions_path, metadata_path = resolve_active_benchmark_paths(data_root=root, root_selected=True)
+        spelling, metadata_spelling = active_benchmark_spellings(data_root=root, root_selected=True)
         name = str(config.get("name") or "active_benchmark")
     else:
-        predictions_path = Path(str(config["predictions_path"])).expanduser()
-        if not predictions_path.is_absolute():
-            predictions_path = (data_root.expanduser().resolve() / predictions_path).resolve()
-        else:
-            predictions_path = predictions_path.resolve()
+        spelling = Path(str(config["predictions_path"])).expanduser()
+        if not spelling.is_absolute():
+            spelling = root / spelling
+        predictions_path = spelling.resolve()
         metadata_path = None
         name = str(config.get("name") or predictions_path.stem)
+    # The configured names (unresolved, under the same resolved data root) travel with the terminals they selected.
     return BenchmarkSource(
         mode=source,
         name=name,
         predictions_path=predictions_path,
         pred_col=pred_col,
         metadata_path=metadata_path,
+        predictions_spelling=spelling,
+        metadata_spelling=metadata_spelling,
     )
 
 
@@ -785,15 +806,82 @@ def _optional_path(value: object) -> str | Path | None:
     raise TrainingConfigError("training_config_path_value_invalid")
 
 
-def _resolve_baseline_path(path: str, baselines_dir: Path) -> Path:
+def baseline_predictions_spelling(path: str, baselines_dir: Path) -> Path:
+    """The absolute configured NAME of a baseline predictions file, symlinks kept (`_resolve_baseline_path(p, d) ==
+    baseline_predictions_spelling(p, d).resolve()`): an absolute caller spelling keeps its workspace-profile
+    selection (runtime_spelling), a relative one is taken under the baseline directory, which is already selected
+    (resolve_baselines_dir), so a holder can pin the configured name beside the file it selected."""
     candidate = Path(path).expanduser()
     if candidate.is_absolute():
-        return candidate.resolve()
-    return (baselines_dir / candidate).resolve()
+        return runtime_spelling(candidate)
+    return (baselines_dir / candidate).absolute()
 
 
-def resolve_model_baseline_identity(config: dict[str, object]) -> dict[str, object] | None:
-    """Hash the fixed baseline actually consumed by training, using its canonical path rules."""
+def baseline_predictions_name(path: str, baselines_dir: str | os.PathLike[str]) -> str:
+    """The configured NAME of a baseline predictions file exactly as the kernel must look it up: the configuration's
+    spelling kept whole, never normalized by pathlib (a `.` component, a repeated `/`, a terminal `/` or `/.`). An
+    absolute spelling keeps its workspace-profile selection (runtime_name: only a rebased legacy store prefix is
+    replaced); a relative one is joined, as a string, under `baselines_dir`, the directory's own name (an explicit
+    alias kept: baselines_dir_name, or an already-selected directory). So `Path(name)` is baseline_predictions_spelling
+    for an absolute spelling or one under the selected directory itself (under an explicit alias it is the alias's
+    spelling of the same configured name), while a spelling the kernel refuses stays refused: `t.parquet/` (ENOTDIR),
+    a directory alias through `missing/..` (ENOENT), or a name whose interior `./` components make it longer than the
+    kernel accepts (ENAMETOOLONG), all of which pathlib would compose into a reachable name. Before repair-24 the name
+    was the pathlib spelling plus only the terminal markers, composed under the selected (physical) directory by the
+    training read."""
+    expanded = os.path.expanduser(path)
+    if os.path.isabs(expanded):
+        return runtime_name(expanded)
+    directory = os.fspath(baselines_dir)
+    if not os.path.isabs(directory):
+        directory = os.path.join(os.fspath(Path.cwd()), directory)
+    return os.path.join(directory, expanded)
+
+
+def _resolve_baseline_path(path: str, baselines_dir: Path) -> Path:
+    return baseline_predictions_spelling(path, baselines_dir).resolve()
+
+
+def resolve_baseline_predictions_file(path: str, baselines_dir: Path) -> Path:
+    """The file the training baseline loader reads for one configured spelling: the attach resolution, selected
+    exactly once (the loader reads the file it is given; an already-selected physical path is never selected
+    again). Hashing it pre-checks a configuration; the consumed identity is BaselineAttachment.identity(), digested
+    from the very bytes that were joined."""
+    return _resolve_baseline_path(path, baselines_dir)
+
+
+@dataclass(frozen=True)
+class BaselineSelection:
+    """One configured model baseline, selected once: its spec, the selected (physical) directory a relative name is
+    taken under, the configured name (absolute, symlinks kept: a relative name is taken under the CONFIGURED
+    directory, an explicit directory alias kept), the file it selected, and `name`: that configured name exactly as
+    the kernel must look it up (baseline_predictions_name under the directory's own name: the configuration's whole
+    spelling, which pathlib's `spelling` normalizes)."""
+
+    spec: dict[str, object]
+    baselines_dir: Path
+    spelling: Path
+    path: Path
+    name: str
+
+
+def select_model_baseline(
+    config: dict[str, object], *, data_root: Path | None = None, baselines_dir: Path | None = None
+) -> BaselineSelection | None:
+    """The configured model baseline, selected with the fit's own resolvers (resolve_baselines_dir with the owning
+    store's data root, then the loader's file), or None when the model reads no baseline. Without a data root a
+    default (unconfigured) directory is the process CWD store's. Nothing is read.
+
+    The directory is selected once, and the file is the loader's file under that selected directory. The configured
+    name (`spelling`) keeps the configuration's own directory spelling (baselines_dir_spelling: an explicit
+    `baselines_dir` symlink stays the alias, profile-rebased, never its target), so a holder that pins it beside the
+    file refuses an alias retargeted after the selection instead of vouching for the target it had then.
+    `baselines_dir` given is an already-selected physical directory (a saved freeze's recorded selection), used as is
+    for both: never selected again through the workspace profile.
+
+    A selection spelling (the file, a configured or given directory) holding a NUL, or one whose links loop, selects
+    no file: the teacher is unreadable (`training_model_baseline_unreadable:<configured name>`), the typed error every
+    consumer of this selection already maps, never a raw ValueError or pathlib's loop RuntimeError."""
     model = config.get("model")
     if not isinstance(model, dict):
         return None
@@ -803,19 +891,67 @@ def resolve_model_baseline_identity(config: dict[str, object]) -> dict[str, obje
     baseline = model.get("baseline")
     if not isinstance(baseline, dict) or not baseline.get("name") or not baseline.get("predictions_path"):
         raise TrainingConfigError("training_baseline_config_missing_name_or_predictions_path")
-    _, baselines_dir, _, _, _ = resolve_output_locations(config, None, "research_identity")
-    path = _resolve_baseline_path(str(baseline["predictions_path"]), baselines_dir)
-    digest = hashlib.sha256()
+    configured = str(baseline["predictions_path"])
+    unreadable = TrainingConfigError(f"training_model_baseline_unreadable:{configured}")
+    configured_dirs = [
+        cast(dict[str, object], block).get("baselines_dir")
+        for block in (config.get("output"), config.get("data"))
+        if isinstance(block, dict)
+    ]
+    if any(
+        isinstance(spelling, (str, Path)) and "\x00" in str(spelling)
+        for spelling in (configured, baselines_dir, *configured_dirs)
+    ):
+        raise unreadable
     try:
-        with path.open("rb") as handle:
-            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-                digest.update(chunk)
-    except OSError as exc:
-        raise TrainingConfigError(f"training_model_baseline_unreadable:{path}") from exc
+        if baselines_dir is None:
+            directory = baselines_dir_spelling(config, data_root=data_root)
+            directory_name = baselines_dir_name(config, data_root=data_root)
+            baselines_dir = resolve_baselines_dir(config, data_root=data_root)
+        else:
+            directory, directory_name = baselines_dir, os.fspath(baselines_dir)
+        path = baseline_predictions_spelling(configured, baselines_dir).resolve()
+        spelling = baseline_predictions_spelling(configured, directory)
+    except RuntimeError as exc:  # pathlib's refusal of a symlink loop
+        raise unreadable from exc
+    return BaselineSelection(
+        dict(baseline), baselines_dir, spelling, path, baseline_predictions_name(configured, directory_name)
+    )
+
+
+def resolve_model_baseline_identity(
+    config: dict[str, object], *, data_root: Path | None = None, baselines_dir: Path | None = None
+) -> dict[str, object] | None:
+    """Hash the fixed baseline actually consumed by training: the same directory resolver as the fit
+    (resolve_baselines_dir with the owning store's data root) and the same file the loader reads
+    (select_model_baseline). Without a data root a default (unconfigured) directory is the process CWD store's.
+    `baselines_dir` given is an already-selected physical directory, used as is (select_model_baseline).
+
+    The teacher is acquired THROUGH its configured name (acquire_named): the kernel's own lookup of that name exactly
+    as configured (selection.name: profile-rebased, a relative name under the configured directory, an explicit
+    `baselines_dir` alias kept, and the configuration's terminal `/` or `/.` kept, which pathlib drops) opens it; the
+    descriptor must be the selected file while it is held; and the digest is of the bytes read from that descriptor,
+    coherent only when they are every byte of an unchanged file the name and the selection still reach afterward. So
+    the identity is of bytes the configured name itself reached, never of a file it could not reach while that file
+    was read (a name through a directory created only after the read, then reaching new bytes written in place).
+
+    Every failure is `training_model_baseline_unreadable:<file>`. A failed lookup is its cause: FileNotFoundError for
+    a missing component (absent, as for a missing file), NotADirectoryError (a component, or a terminal `/` after a
+    file) or an ELOOP OSError otherwise. A name reaching another or a non-regular file, or a file that changed while
+    acquired, has a NameNotAcquired cause (unproven, never absent). Before repair-22 the collapsed file's digest was
+    returned for `missing/..`; before repair-23 the file was hashed through its selection, then the name was looked
+    up once, and a terminal `/` was dropped."""
+    selection = select_model_baseline(config, data_root=data_root, baselines_dir=baselines_dir)
+    if selection is None:
+        return None
+    try:
+        digest, _size = acquire_named(selection.name, selection.path)
+    except (OSError, NameNotAcquired) as exc:
+        raise TrainingConfigError(f"training_model_baseline_unreadable:{selection.path}") from exc
     return {
-        "name": baseline["name"],
-        "pred_col": str(baseline.get("pred_col", "prediction")),
-        "predictions_sha256": digest.hexdigest(),
+        "name": selection.spec["name"],
+        "pred_col": str(selection.spec.get("pred_col", "prediction")),
+        "predictions_sha256": digest,
     }
 
 
@@ -826,13 +962,24 @@ def attach_baseline_predictions_frame(
     era_col: str,
     id_col: str,
     baselines_dir: Path,
+    baselines_dir_name: str | None = None,
 ) -> BaselineAttachment:
     """Resolve, load, and join the configured baseline column onto a training frame.
 
     Single implementation of the training baseline attach, shared by
     `_pipeline.load_training_data` and experiment-local tooling so the two cannot drift.
     The join intersects ids, so callers that need pre-join era coverage must snapshot their
-    era list before calling.
+    era list before calling. The file is read once, uncached: the attachment's digest (and
+    identity()) is of exactly the bytes whose rows were joined, so frozen-identity checks
+    compare the consumed input rather than whatever the path holds before or after. Those
+    bytes are acquired THROUGH the configured name (baseline_predictions_name, the whole
+    configured spelling; acquire_named), as the identity is; an owner's held image is served
+    only once that name's own lookup reaches the held file.
+
+    `baselines_dir` is the selected (physical) directory the file is selected under;
+    `baselines_dir_name` is that directory as configured (baselines_dir_name: an explicit
+    alias kept), under which a relative name is looked up. None: `baselines_dir` is its own
+    name (an already-selected directory, such as a saved freeze's recorded selection).
     """
     baseline_name = baseline_spec.get("name")
     baseline_path = baseline_spec.get("predictions_path")
@@ -842,12 +989,15 @@ def attach_baseline_predictions_frame(
     if not id_col:
         raise TrainingConfigError("training_id_col_required_for_baseline")
     resolved_baseline_path = _resolve_baseline_path(str(baseline_path), baselines_dir)
-    baseline, baseline_col = load_custom_benchmark_predictions(
+    baseline, baseline_col, digest = load_verified_benchmark_predictions(
         resolved_baseline_path,
         str(baseline_name),
         pred_col=pred_col,
         era_col=era_col,
         id_col=id_col,
+        name=baseline_predictions_name(
+            str(baseline_path), baselines_dir if baselines_dir_name is None else baselines_dir_name
+        ),
     )
     if baseline_col is None:
         raise TrainingConfigError("training_baseline_column_missing")
@@ -866,6 +1016,7 @@ def attach_baseline_predictions_frame(
         baseline_name=str(baseline_name),
         baseline_predictions_path=str(resolved_baseline_path),
         baseline_pred_col=pred_col,
+        baseline_predictions_sha256=digest,
     )
 
 

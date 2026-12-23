@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from numereng.config.workspace import resolve_runtime_root
+
 
 @dataclass(frozen=True)
 class StorePaths:
@@ -85,7 +87,7 @@ def load_json_mapping(path: Path) -> dict[str, Any]:
 
 def ensure_paths(workspace_root_raw: str) -> StorePaths:
     workspace_root = Path(workspace_root_raw).expanduser().resolve()
-    store_root = workspace_root / ".numereng"
+    store_root = resolve_runtime_root(workspace_root)
     return StorePaths(
         workspace_root=workspace_root,
         store_root=store_root,

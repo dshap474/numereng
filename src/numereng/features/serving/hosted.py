@@ -38,9 +38,10 @@ from typing import Any, TypedDict
 import cloudpickle
 
 from numereng.config.datasets import is_unity
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.serving.contracts import RankMethod, ServingBlendRule, ServingNeutralizationSpec
 from numereng.features.serving.live_benchmark import attach_live_benchmark
-from numereng.features.serving.neutralization import neutralize_hosted
+from numereng.features.serving.neutralization import neutralize_benchmark, neutralize_hosted
 from numereng.features.serving.runtime import FittedComponent, ServingUnsupportedConfigError
 from numereng.features.training.errors import TrainingModelError
 from numereng.features.training.repo import default_benchmark_model
@@ -96,6 +97,7 @@ class HostedComponentPayload(TypedDict):
     benchmark_model_col: str | None
     accepts_era: bool
     prediction_inversion: str
+    benchmark_neutralization: float | None
 
 
 class HostedBlendPayload(TypedDict):
@@ -205,6 +207,7 @@ def build_hosted_component_payload(
         "benchmark_model_col": benchmark_model_col,
         "accepts_era": bool(getattr(component.model, "accepts_era", False)),
         "prediction_inversion": inversion,
+        "benchmark_neutralization": component.benchmark_neutralization,
     }
     booster = _maybe_lightgbm_booster(component.model)
     if booster is not None:
@@ -409,6 +412,15 @@ def build_pickled_predictor(
                         "prediction": np.asarray(values, dtype=float).ravel(),
                     }
                 )
+                if item["benchmark_neutralization"]:
+                    frame = neutralize_benchmark(
+                        frame,
+                        live,
+                        live_benchmark_models,
+                        id_col=item["id_col"],
+                        era_col=item["era_col"],
+                        proportion=item["benchmark_neutralization"],
+                    )
                 component_predictions.append((item["component_id"], float(item["weight"]), frame))
 
             if not component_predictions:
@@ -433,7 +445,7 @@ def build_pickled_predictor(
     blob = _dump_by_value(predictor, module_names=tuple(dict.fromkeys(by_value)))
     required_roots.update(verify_hosted_payload(blob))
 
-    resolved = Path(pickle_path).expanduser().resolve()
+    resolved = resolve_runtime_path(pickle_path)
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_bytes(blob)
 
@@ -451,6 +463,11 @@ def build_pickled_predictor(
             (item["component_id"], str(item["benchmark_model_col"]))
             for item in hosted_components
             if item["benchmark_model_col"]
+        )
+        + tuple(
+            (item["component_id"] + ".prediction_neutralization", "lgbm_jupiter_60")
+            for item in hosted_components
+            if item["benchmark_neutralization"]
         ),
         serialization_kinds=serialization_kinds,
         neutralizer_cols=tuple(neutralization.neutralizer_cols or ())

@@ -1,6 +1,6 @@
 -- Reset experiment-linked run state in SQL.
 -- REVIEW and edit target IDs before execution.
--- Intended to run inside sqlite3 on .numereng/numereng.db.
+-- Intended to run inside sqlite3 on <store>/numereng.db.
 
 BEGIN;
 

@@ -67,7 +67,13 @@ def build_context(
     configs = aggregate.load_config_cache(memory.configs_dir(experiment))
     journal_entries = memory.journal_all(experiment)
     recipe_groups = aggregate.aggregate_recipes(
-        journal_entries, configs=configs, seed_path=boundary.seed_change_path(experiment)
+        journal_entries,
+        configs=configs,
+        seed_path=boundary.seed_change_path(experiment),
+        runs_dir=root / "runs",
+        baseline=boundary.program_baseline_dispatch(experiment),
+        objective=primary_metric(experiment),
+        last_round=aggregate.progress_bound(state),
     )
     evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
     payout_target = DEFAULT_PAYOUT_TARGET_COL
@@ -110,7 +116,9 @@ def build_context(
         "value_caps": {path: list(bounds) for path, bounds in boundary.program_value_caps(experiment).items()},
         "seed_path": boundary.seed_change_path(experiment),
         "champion": state.get("champion"),
-        "recipe_leaderboard": _recipe_leaderboard(recipe_groups, configs),
+        "recipe_leaderboard": _recipe_leaderboard(
+            recipe_groups, configs, seed_path=boundary.seed_change_path(experiment)
+        ),
         "coverage": _coverage(configs),
         "observed_seed_noise": aggregate.observed_seed_noise(recipe_groups),
         "report": _report_context(report),
@@ -151,11 +159,12 @@ def build_context(
 
 
 def _fixed_model_context(experiment: ExperimentRecord) -> dict[str, object]:
-    """Expose fixed model semantics once, separately from mutable recipe parameters."""
-    path = boundary.pinned_baseline_path(experiment)
-    if path is None:
+    """Expose fixed model semantics once, separately from mutable recipe parameters, from the receipted baseline
+    only once it is verified against its recorded identity (boundary.verified_baseline)."""
+    verified = boundary.verified_baseline(experiment)
+    if verified is None:
         return {}
-    model = load_training_config_json(path).get("model")
+    model = verified[1].get("model")
     if not isinstance(model, dict):
         return {}
     fields = ("type", "module_path", "x_groups", "data_needed", "baseline", "target_transform", "feature_cols")
@@ -213,16 +222,35 @@ def _scout_digest_updated_at(experiment: ExperimentRecord) -> str | None:
 
 
 def _recipe_leaderboard(
-    groups: list[aggregate.RecipeGroup], configs: dict[str, dict[str, object]]
+    groups: list[aggregate.RecipeGroup], configs: dict[str, dict[str, object]], *, seed_path: str | None = None
 ) -> list[dict[str, object]]:
-    """Top recipes by seed-trio mean — the harness-owned replacement for the model's seed ledger."""
+    """Top recipes by seed-trio mean — the harness-owned replacement for the model's seed ledger.
+
+    A group's metrics are the journal's; its parameter view is shown only from an image that keys to the group's
+    recipe (aggregate.recipe_key) and carries the representative row's seed (aggregate.config_seed). Otherwise the
+    file was edited after training: the view is omitted (`params` null) and the filename labelled `historical`
+    (`representative_config_status`). A matching view is `trained` only when the representative row's recipe came
+    from evidence independent of that file (aggregate provenance `run` or `recorded`); a legacy row keyed from the
+    file itself compares the file with itself, so its view is `unverified`. Before repair-29 a two-epoch baseline
+    edited to nine epochs was shown as nine epochs beside the two-epoch run's metric; before repair-30 a file-only
+    historical row was labelled trained."""
     leaderboard: list[dict[str, object]] = []
     for group in groups[: ar_types.RECIPE_LEADERBOARD_LIMIT]:
         config = configs.get(group.representative_config)
+        representative = max(group.per_seed, key=lambda row: float(row["bmc"]))  # type: ignore[arg-type]
+        verified = (
+            config is not None
+            and aggregate.recipe_key(config, seed_path=seed_path) == group.recipe_key
+            and aggregate.config_seed(config, seed_path=seed_path) == representative.get("seed")
+        )
+        status = "historical"
+        if verified:
+            status = "unverified" if representative.get("provenance") == aggregate.PROVENANCE_FILE else "trained"
         leaderboard.append(
             {
                 "representative_config": group.representative_config,
-                "params": _mutable_config_view(config) if config is not None else {},
+                "representative_config_status": status,
+                "params": _mutable_config_view(config) if verified and config is not None else None,
                 "seeds": list(group.seeds),
                 "seed_count": group.count,
                 "trio_mean": group.trio_mean,
@@ -345,15 +373,36 @@ def load_run_metrics(*, root: Path, run_id: str) -> dict[str, object] | None:
 
 
 def metric_from_metrics(metrics: dict[str, object] | None, dotted: str) -> float | None:
-    value = ar_types.get_dotted(metrics, dotted)
-    return float(value) if isinstance(value, (int, float)) else None
+    """The finite number at `dotted` (ar_types.optional_float, the one number rule: a Boolean, non-finite or
+    unrepresentable value is none; before repair-32 `true` read as 1.0), else None."""
+    return ar_types.optional_float(ar_types.get_dotted(metrics, dotted))
 
 
 def primary_metric(experiment: ExperimentRecord) -> str:
     """Read the frozen objective; retain the default for historical research."""
-    evaluation = experiment.metadata.get(ar_types.EVALUATION_METADATA_KEY)
+    return metadata_primary_metric(experiment.metadata)
+
+
+def metadata_primary_metric(metadata: dict[str, object]) -> str:
+    """The frozen objective of an experiment's manifest metadata (primary_metric's rule, for a reader holding only the
+    manifest: the dashboard's release check takes the objective from here, never from the result it checks)."""
+    evaluation = metadata.get(ar_types.EVALUATION_METADATA_KEY)
     metric = evaluation.get("primary_metric") if isinstance(evaluation, dict) else None
     return metric if isinstance(metric, str) else ar_types.PRIMARY_METRIC
+
+
+def event_diagnostics(
+    *, root: Path, experiment: ExperimentRecord, run_id: str, metrics: dict[str, object]
+) -> tuple[float | None, float | None]:
+    """(FNC, benchmark correlation) the round driver derives from a run's scoring event: the target-specific FNC
+    (common_target_metric) and the objective's `avg_corr_with_benchmark`. Shared by the driver and the recovery of a
+    completed outcome (recovery.verify_completed_outcome), so a restored diagnostic is held to the event it came
+    from."""
+    objective = primary_metric(experiment)
+    return (
+        common_target_metric(root=root, run_id=run_id, experiment=experiment, metric="fnc", metrics=metrics),
+        metric_from_metrics(metrics, objective.removesuffix(".mean") + ".avg_corr_with_benchmark"),
+    )
 
 
 def common_target_metric(

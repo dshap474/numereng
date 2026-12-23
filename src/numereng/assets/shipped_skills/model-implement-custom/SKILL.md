@@ -1,10 +1,20 @@
 ---
-name: model-implement-custom
+name: numereng::model-implement-custom
 description: "Implement a numereng custom model plugin under custom_models using the existing wrapper and factory patterns."
 user-invocable: true
 ---
 
 # Implement Custom Model
+
+Resolve `<store>` from the workspace profile before using the paths below:
+
+```bash
+uv run python -c 'from numereng.config.workspace import resolve_runtime_root; print(resolve_runtime_root())'
+```
+
+`<store>` is the configured runtime root. Unconfigured public workspaces default to
+`.numereng/`. Experiment-relative paths are relative to that store.
+
 
 Use this skill to add or update a custom model that works with the current numereng training
 pipeline. Default assumption: you are implementing a workspace-local plugin under
@@ -57,7 +67,7 @@ first-class shared repo default rather than a custom-model plugin.
 - Workspace starter template:
   - `custom_models/template_model.py`
 - Product docs:
-  - `docs/numereng/reference/custom-models.md`
+  - `src/numereng/features/models/AGENTS.md`
 - Repo-internal references, only if you are editing numereng itself:
   - `src/numereng/features/training/model_factory.py`
   - `src/numereng/config/training/contracts.py`
@@ -148,7 +158,7 @@ Example:
 - If you are editing numereng itself rather than only using it, run the repo test gates from the source checkout after the training smoke passes.
 
 7. Verify numereng output.
-- Confirm the run writes under `.numereng/runs/<run_id>/`.
+- Confirm the run writes under `<store>/runs/<run_id>/`.
 - Confirm `run.json` records:
   - `model.type`
   - `model.params`

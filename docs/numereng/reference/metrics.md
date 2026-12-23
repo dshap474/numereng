@@ -12,7 +12,7 @@ For scored runs, the primary scoring artifacts are:
 
 `run score` refreshes those files from persisted predictions and updates the run index rows in SQLite.
 
-## Core Metric Families
+## Classic Metric Families
 
 `metrics.json` exposes these canonical families:
 
@@ -101,7 +101,21 @@ Aliased target families remain available in `metrics.json` even when the dashboa
 
 The dashboard reads canonical FNC metrics first and uses target-checked saved full-scoring summaries for historical runs. Missing FNC remains unavailable; it is never inferred as zero.
 
-## Jupiter Coverage
+## Unity metrics and coverage
+
+Unity's `scoring_contract` is distinct from Classic. Canonical neutral metric
+families include:
+
+- `ncorr`
+- `neutral_benchmark_contribution`
+- `neutral_benchmark_contribution_last_200_dates`
+- `nmmc` when a matched historical meta-model is supplied
+
+Local NBMC200 is `neutral_benchmark_contribution_last_200_dates.mean`; it requires
+200 eligible scored dates in the selected evaluation partition. Missing coverage
+remains unavailable, and frozen holdout dates cannot fill that window. Do not rank
+these values together with Classic CORR/MMC/BMC. See [Unity](../unity-readiness.md)
+for supplied-benchmark validation and training/serving boundaries.
 
 For v6 datasets, omitted `data.scoring_targets` defaults to `target_jupiter_60` in both training and later scoring. Classic retains its run-target plus `target_ender_20` default.
 

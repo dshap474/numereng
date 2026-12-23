@@ -29,7 +29,7 @@ def find_workspace_root(start: Path) -> Path:
             if candidate in checked:
                 continue
             checked.add(candidate)
-            if (candidate / ".numereng").is_dir() or (candidate / "experiments").is_dir():
+            if (candidate / "src/numereng/config/workspace.json").is_file() or (candidate / ".numereng").is_dir():
                 return candidate
     return start.resolve().parents[2]
 

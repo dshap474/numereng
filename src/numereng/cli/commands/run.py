@@ -348,6 +348,13 @@ def _parse_cancel_request(argv: Sequence[str]) -> tuple[api.RunCancelRequest | N
     return request, None
 
 
+def _print_package_error(exc: PackageError) -> None:
+    """The stable error code, then its structured reasons (e.g. `reasons:tie`) when it has any."""
+    print(str(exc), file=sys.stderr)
+    if exc.reasons:
+        print(f"reasons:{','.join(exc.reasons)}", file=sys.stderr)
+
+
 def handle_run_command(args: Sequence[str]) -> int:
     if not args:
         print(USAGE)
@@ -398,7 +405,7 @@ def handle_run_command(args: Sequence[str]) -> int:
             with bind_launch_metadata(source="cli.run.train", operation_type="run", job_type="run"):
                 training_payload = api.run_training(train_request)
         except PackageError as exc:
-            print(str(exc), file=sys.stderr)
+            _print_package_error(exc)
             return 1
 
         print(training_payload.model_dump_json())
@@ -421,7 +428,7 @@ def handle_run_command(args: Sequence[str]) -> int:
             with bind_launch_metadata(source="cli.run.score", operation_type="run", job_type="run"):
                 score_payload = api.score_run(score_request)
         except PackageError as exc:
-            print(str(exc), file=sys.stderr)
+            _print_package_error(exc)
             return 1
 
         print(score_payload.model_dump_json())

@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from numereng.config.workspace import RecordedPathAmbiguousError, resolve_recorded_store_path, resolve_runtime_path
 from numereng.features.store.layout import (
     CANONICAL_STORE_TOP_LEVEL_DIRS,
     CANONICAL_STORE_TOP_LEVEL_FILES,
@@ -736,7 +737,7 @@ class StoreEnsembleMetricRecord:
 def resolve_store_root(store_root: str | Path = ".numereng") -> Path:
     """Resolve one store root path."""
 
-    return Path(store_root).expanduser().resolve()
+    return resolve_runtime_path(store_root)
 
 
 def init_store_db(*, store_root: str | Path = ".numereng") -> StoreInitResult:
@@ -1091,7 +1092,7 @@ def _load_active_tmp_remote_config_paths(
         config_path = _as_nonempty_str(row["config_path"])
         if config_path is None:
             continue
-        resolved_path = Path(config_path).expanduser().resolve()
+        resolved_path = resolve_runtime_path(config_path)
         try:
             resolved_path.relative_to(remote_configs_root)
         except ValueError:
@@ -2455,10 +2456,10 @@ def _resolve_artifact_reference(*, run_dir: Path, reference: str) -> tuple[str, 
     except Exception:
         return None
 
-    if candidate.is_absolute():
-        absolute_path = candidate.resolve()
-    else:
-        absolute_path = (run_root / candidate).resolve()
+    try:
+        absolute_path = resolve_recorded_store_path(candidate, store_root=run_root.parent.parent, relative_to=run_root)
+    except RecordedPathAmbiguousError:
+        return None  # a receipt whose old store boundary cannot be located names no artifact the index can attribute
 
     if absolute_path.is_dir():
         return None

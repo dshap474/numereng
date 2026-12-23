@@ -108,6 +108,7 @@ Do not submit the following as examples of vulnerabilities. We do not consider t
   * Following user-driven links (e.g. users bio links, forum post links, etc.)
   * Gaining physical access to a victim’s computer/device
   * Phishing, social engineering, or public computer concerns
+  * A user publishing their own sensitive information publicly (e.g. on a forum post, a public Github repo, etc.)
 * Our Forum:
   * Using basic HTML tags such as headers (\<h1>) or anchors (\<a>) on our forum
   * Any security issues with the Numerai Forum - we use the Discourse platform, so any security issues should be logged with them. See [here](https://github.com/discourse/discourse/security) for details.
@@ -123,12 +124,10 @@ Reports must include:
 * A step-by-step guide on how to execute an attack.
 * A proof-of-concept video showing how the attack would work (if the attack impacts production services or users other than yourself, the report will be ineligible for a bounty)
 
-Once you have compiled your report, send an email to <mark style="color:blue;">security@numer.ai</mark> with the subject "\[Security Report] Short Title of Report" where "Short Title of Report" is a clear and concise name for the exploit or vulnerability.
+To submit a report, login to your Numerai account and click "New Report" on the [Report Issue page](https://numer.ai/report-issue).
 
-We **will not** respond to emails sent through `bcc`. The report must have <mark style="color:blue;">security@numer.ai</mark> in the `to` field of the email.
+We **will not** respond to emails.
 
 ### How to give feedback and suggestions
 
-Message us on the [Discord](https://discord.gg/numerai).
-
-If you are going for a large bounty, it would be helpful if you wrote up your idea in a document (pdf or google docs) or a notebook (google colab, github).
+Feedback and suggestions are also welcome and can be submitted through the same process as above. We will review all feedback and suggestions but we will not be able to respond to all of them. If your feedback or suggestion leads to a significant improvement to Numerai, we may give you a bounty at our discretion.

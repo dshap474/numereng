@@ -63,6 +63,10 @@ Current constraints:
 
 - `cloud modal deploy` requires a full ECR image URI
 - `cloud modal data sync` expects the config-required datasets to exist locally first
+- the Modal SDK is optional and must be installed separately
+- pass `--data-volume-name <name>` to `cloud modal deploy` to mount the synced volume at
+  `/app/.numereng/datasets`
+- `train logs` and `train pull` return metadata only; they do not download logs or artifacts
 
 ## State Model
 

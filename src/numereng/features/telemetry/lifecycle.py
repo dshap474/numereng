@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.store import StoreError, init_store_db, resolve_store_root
 from numereng.features.telemetry.contracts import (
     LocalRunTelemetrySession,
@@ -538,7 +539,7 @@ def rewrite_runtime_snapshot(conn: sqlite3.Connection, *, run_id: str) -> None:
     if row is None:
         return
     record = _row_to_record(row)
-    runtime_path = Path(record.runtime_path)
+    runtime_path = resolve_runtime_path(record.runtime_path)
     runtime_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": _SNAPSHOT_SCHEMA_VERSION,
@@ -700,7 +701,7 @@ def _rewrite_terminal_run_manifest(
     # Scoring has its own terminal outcome; it must not invalidate a trained model.
     if record.job_type == "scoring":
         return
-    manifest_path = Path(record.run_dir) / "run.json"
+    manifest_path = resolve_runtime_path(record.run_dir) / "run.json"
     if not manifest_path.is_file():
         return
     try:
@@ -724,7 +725,7 @@ def _lifecycle_is_still_active(record: RunLifecycleRecord) -> bool:
     if record.status not in _ACTIVE_STATUSES:
         return False
 
-    run_dir = Path(record.run_dir)
+    run_dir = resolve_runtime_path(record.run_dir)
     lock_payload = read_run_lock(resolve_run_lock_path(run_dir))
     lock_active = is_lock_payload_active(lock_payload)
     pid_active = is_pid_alive(record.pid) if record.pid is not None else False

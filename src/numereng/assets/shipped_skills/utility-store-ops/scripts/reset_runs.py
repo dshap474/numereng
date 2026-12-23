@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from numereng.config.workspace import resolve_runtime_root
 from numereng.features.experiments import service as experiment_service
 from numereng.features.training.run_lock import RUN_LOCK_FILENAME, is_lock_payload_active, read_run_lock
 
@@ -87,7 +88,7 @@ def ensure_safe_run_id(run_id: str) -> str:
 
 def ensure_paths(workspace_root_raw: str) -> StorePaths:
     workspace_root = Path(workspace_root_raw).expanduser().resolve()
-    store_root = workspace_root / ".numereng"
+    store_root = resolve_runtime_root(workspace_root)
     return StorePaths(
         workspace_root=workspace_root,
         store_root=store_root,
@@ -523,30 +524,38 @@ def mutate(paths: StorePaths, scope: Scope) -> dict[str, Any]:
 
     if paths.experiments_dir.is_dir():
         for manifest_path in sorted(paths.experiments_dir.glob("*/experiment.json")):
-            manifest = load_json_mapping(manifest_path)
-            if not manifest:
+            if not load_json_mapping(manifest_path):
                 continue
+            changes: dict[str, bool] = {}
 
-            run_ids = normalize_run_ids(manifest.get("runs"))
-            retained_run_ids = [run_id for run_id in run_ids if run_id not in target_run_set]
-            champion_run_id = manifest.get("champion_run_id")
-            champion_hit = isinstance(champion_run_id, str) and champion_run_id in target_run_set
+            def prune(manifest: dict[str, object], changes: dict[str, bool] = changes) -> bool:
+                changes.clear()
+                run_ids = normalize_run_ids(manifest.get("runs"))
+                retained_run_ids = [run_id for run_id in run_ids if run_id not in target_run_set]
+                champion_run_id = manifest.get("champion_run_id")
+                champion_hit = isinstance(champion_run_id, str) and champion_run_id in target_run_set
+                if retained_run_ids == run_ids and not champion_hit:
+                    return False
+                if champion_hit:
+                    manifest["champion_run_id"] = None
+                manifest["runs"] = retained_run_ids
+                drafted = not retained_run_ids and manifest.get("status") != "draft"
+                if drafted:
+                    manifest["status"] = "draft"
+                manifest["updated_at"] = now
+                changes.update(champion=champion_hit, drafted=drafted)
+                return True
 
-            if retained_run_ids == run_ids and not champion_hit:
+            # The application's one conditional manifest update (under the experiment's manifest lock, applied to the
+            # latest image, reindexed after the write): a concurrent metadata merge is kept, never overwritten by a
+            # whole image read earlier.
+            experiment_service._update_manifest(
+                paths.store_root, manifest_path.parent.name, prune, manifest_path=manifest_path
+            )
+            if not changes:
                 continue
-
-            if champion_hit:
-                manifest["champion_run_id"] = None
-                champion_cleared += 1
-
-            manifest["runs"] = retained_run_ids
-            if not retained_run_ids and manifest.get("status") != "draft":
-                manifest["status"] = "draft"
-                drafted_manifests += 1
-            manifest["updated_at"] = now
-
-            manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
-            experiment_service._index_experiment_manifest(paths.store_root, manifest)
+            champion_cleared += int(changes["champion"])
+            drafted_manifests += int(changes["drafted"])
             updated_manifests += 1
             updated_experiment_ids.append(manifest_path.parent.name)
 

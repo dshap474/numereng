@@ -112,7 +112,7 @@ numereng store doctor
 When CLI output is insufficient, use `assets/sql/impact-queries.sql` with explicit IDs:
 
 ```bash
-sqlite3 .numereng/numereng.db < .agents/skills/utility-store-ops/assets/sql/impact-queries.sql
+sqlite3 <store>/numereng.db < .agents/skills/utility-store-ops/assets/sql/impact-queries.sql
 ```
 
 Prefer read-only queries unless user has explicitly approved mutation.

@@ -41,10 +41,26 @@ Startup fails before training if the program, local datasets, target/feature cat
 parameter support, benchmark identity, split profile, or common evaluation coverage cannot be
 resolved. Startup does not download datasets.
 
-Comparable research currently supports the `purged_walk_forward` profile. Custom wrappers must
+Comparable research currently supports the `purged_walk_forward` and `purged_walk_forward_52w` profiles. Custom wrappers must
 expose the existing defaults, validator, and seed capabilities described in
-[`features/models/CLAUDE.md`](../../../src/numereng/features/models/CLAUDE.md). Parameter research
+[Custom models](../reference/custom-models.md#agentic-research-support). Parameter research
 uses keys already present in the selected config, plus its seed field.
+
+### What the agent can change
+
+By default the agent can change `data.target_col`, `data.feature_set`, and the configured
+`model.params.*` fields. Model identity, module path, output paths, split policy, scoring
+target, benchmark, embargo, and holdout stay frozen.
+
+The model backend is set in `src/numereng/config/openrouter/active-model.py`:
+`claude-code`, `codex-exec`, or `droid-exec`. It must support a proposal-only mode with
+tools disabled; startup fails otherwise and never switches backend. That check does not
+prove you are logged in, so make one real call before starting a long run.
+
+The default evaluation target is `target_ender_20` for Classic data and
+`target_jupiter_60` for Unity. To rank on another local target, set
+`agentic_research_evaluation_target` in the experiment metadata before the first run. It
+is frozen at startup and a changed value is rejected on resume.
 
 ## Resume and budget
 

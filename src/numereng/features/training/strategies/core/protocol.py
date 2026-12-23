@@ -5,7 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-TrainingProfile = Literal["simple", "purged_walk_forward", "full_history_refit"]
+TrainingProfile = Literal[
+    "simple",
+    "purged_walk_forward",
+    "purged_walk_forward_52w",
+    "purged_walk_forward_104w",
+    "full_history_refit",
+]
 # Backward-compatible legacy engine mode type for API/config migration.
 TrainingEngineMode = Literal["official", "custom", "full_history"]
 

@@ -263,6 +263,15 @@ class BaselineAttachment:
     baseline_name: str
     baseline_predictions_path: str
     baseline_pred_col: str
+    baseline_predictions_sha256: str | None = None
+
+    def identity(self) -> dict[str, object]:
+        """The consumed baseline's identity, in resolve_model_baseline_identity's shape, from the joined bytes."""
+        return {
+            "name": self.baseline_name,
+            "pred_col": self.baseline_pred_col,
+            "predictions_sha256": self.baseline_predictions_sha256,
+        }
 
 
 def build_model_data_loader(

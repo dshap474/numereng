@@ -1,0 +1,157 @@
+/**
+ * Network graph recipe (.numereng-network: links, toned circle and diamond nodes, focus dimming,
+ * a label layer above the marks, and the legend in a collapsible rail on the right).
+ *
+ * USAGE: imported by NetworkGraph.tsx
+ */
+
+.numereng-network {
+  position: relative;
+  min-width: 0;
+}
+
+.numereng-network-svg {
+  display: block;
+  width: 100%;
+  height: 34rem;
+  overflow: visible;
+}
+
+/* Links */
+.numereng-network-links {
+  pointer-events: none;
+}
+
+.numereng-network-link {
+  stroke: var(--numereng-chart-border-strong);
+  stroke-width: 1;
+  stroke-opacity: 0.45;
+}
+
+.numereng-network-link.is-on {
+  stroke: var(--numereng-chart-muted-text);
+  stroke-opacity: 0.9;
+  stroke-width: 1.25;
+}
+
+.numereng-network-link.is-off {
+  stroke-opacity: 0.06;
+}
+
+/* Nodes */
+.numereng-network-mark {
+  fill: var(--node-tone);
+  stroke: var(--numereng-chart-surface);
+  stroke-width: 1.5;
+}
+
+.numereng-network-node {
+  cursor: pointer;
+}
+
+.numereng-network-node.is-off {
+  opacity: 0.18;
+}
+
+.numereng-network-node:focus-visible {
+  outline: none;
+}
+
+.numereng-network-node:focus-visible .numereng-network-mark {
+  stroke: var(--numereng-chart-focus-ring);
+  stroke-width: 2;
+}
+
+.numereng-network-node:hover .numereng-network-mark {
+  stroke: var(--numereng-chart-strong-text);
+}
+
+.numereng-network-node.is-selected .numereng-network-mark {
+  stroke: var(--numereng-chart-strong-text);
+  stroke-width: 2;
+}
+
+/* Labels: their own layer above every mark, haloed against the surface. */
+.numereng-network-labels {
+  pointer-events: none;
+}
+
+.numereng-network-label {
+  fill: var(--numereng-chart-muted-text);
+  font-size: var(--numereng-chart-text-caption);
+  paint-order: stroke;
+  stroke: var(--numereng-chart-surface);
+  stroke-width: 3;
+  stroke-linejoin: round;
+}
+
+.numereng-network-label.is-focus {
+  fill: var(--numereng-chart-strong-text);
+  font-weight: 600;
+}
+
+/* Tones (nodes and legend swatches); a `series` sets --node-tone inline instead. */
+.numereng-network .tone-neutral {
+  --node-tone: var(--numereng-chart-tone-neutral);
+}
+.numereng-network .tone-info {
+  --node-tone: var(--numereng-chart-tone-info);
+}
+.numereng-network .tone-success {
+  --node-tone: var(--numereng-chart-positive);
+}
+.numereng-network .tone-warning {
+  --node-tone: var(--numereng-chart-tone-warning);
+}
+.numereng-network .tone-critical {
+  --node-tone: var(--numereng-chart-negative);
+}
+
+/* Legend: a rail on the right; its toggle stays in the top-right corner, open or not. */
+.numereng-network[data-legend="open"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--numereng-chart-legend-width);
+}
+
+.numereng-network-legend {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: var(--numereng-chart-space-1) var(--numereng-chart-space-3);
+  border-left: 1px solid var(--numereng-chart-border-subtle);
+  list-style: none;
+  color: var(--numereng-chart-muted-text);
+  font-size: var(--numereng-chart-text-caption);
+}
+
+/* The first row leaves room for the toggle beside it. */
+.numereng-network-legend li:first-child {
+  padding-inline-end: calc(24px + var(--numereng-chart-space-1));
+}
+
+.legend-collapse-button.is-inline.numereng-network-legend-toggle {
+  position: absolute;
+  z-index: var(--numereng-chart-z-control);
+  top: 0;
+  right: 0;
+}
+
+.numereng-network-legend li {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-2);
+}
+
+.numereng-network-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--node-tone);
+}
+
+.numereng-network-swatch.is-secondary {
+  border-radius: 0;
+  transform: rotate(45deg);
+}

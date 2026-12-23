@@ -9,6 +9,12 @@ from numereng.features.training.errors import TrainingConfigError
 from numereng.features.training.strategies.core.protocol import TrainingProfile
 
 OFFICIAL_WINDOW_SIZE_ERAS = 156
+OFFICIAL_INITIAL_TRAIN_ERAS = 156
+ANNUAL_WINDOW_SIZE_ERAS = 52
+BIENNIAL_WINDOW_SIZE_ERAS = 104
+PURGED_WALK_FORWARD_PROFILES: frozenset[str] = frozenset(
+    {"purged_walk_forward", "purged_walk_forward_52w", "purged_walk_forward_104w"}
+)
 
 
 def as_config_mapping(value: object, *, field: str) -> dict[str, object]:
@@ -55,7 +61,13 @@ def parse_training_profile(value: object) -> TrainingProfile:
     profile = str(value)
     if profile == "submission":
         raise TrainingConfigError("training_profile_renamed:submission->full_history_refit")
-    if profile not in {"simple", "purged_walk_forward", "full_history_refit"}:
+    if profile not in {
+        "simple",
+        "purged_walk_forward",
+        "purged_walk_forward_52w",
+        "purged_walk_forward_104w",
+        "full_history_refit",
+    }:
         raise TrainingConfigError(f"training_profile_unknown:{profile}")
     return profile  # type: ignore[return-value]
 

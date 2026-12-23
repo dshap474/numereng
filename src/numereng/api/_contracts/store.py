@@ -167,6 +167,53 @@ class StorePrunePredictionsResponse(BaseModel):
     excluded: list[StorePrunePredictionsExcludedResponse]
 
 
+class StorePublishUnityEvalRequest(WorkspaceBoundRequest):
+    experiment_id: str
+    comparison_dir: str
+    include_cols: list[str] = Field(default_factory=list)
+    exclude_prefixes: list[str] = Field(default_factory=list)
+    rename_map: dict[str, str] = Field(default_factory=dict)
+    normalize_seed_suffix: bool = True
+    model_type: str = "UnityEvaluation"
+    model_type_map: dict[str, str] = Field(default_factory=dict)
+    target_col: str | None = None
+    target_col_map: dict[str, str] = Field(default_factory=dict)
+    feature_set: str = "all"
+    data_version: str = "v6.0"
+    created_at: str | None = None
+    min_dates: int = Field(default=500, ge=1)
+    evaluation_partition: str | None = None
+    dry_run: bool = False
+
+
+class StorePublishUnityEvalRunResponse(BaseModel):
+    run_id: str
+    source_column: str
+    run_name: str
+    seed: int | None = None
+    model_type: str
+    target_col: str
+    n_dates: int
+    first_date: str
+    last_date: str
+    nbmc_last_200_mean: float | None = None
+    nbmc_mean: float | None = None
+    ncorr_last_200_mean: float | None = None
+    neutral_churn_last_200_mean: float | None = None
+    action: str
+
+
+class StorePublishUnityEvalResponse(BaseModel):
+    store_root: str
+    experiment_id: str
+    comparison_dir: str
+    dry_run: bool
+    published_count: int
+    updated_count: int
+    experiment_runs_total: int
+    runs: list[StorePublishUnityEvalRunResponse]
+
+
 __all__ = [
     "StoreDoctorRequest",
     "StoreDoctorResponse",
@@ -181,6 +228,9 @@ __all__ = [
     "StorePrunePredictionsRequest",
     "StorePrunePredictionsResponse",
     "StorePrunePredictionsRunResponse",
+    "StorePublishUnityEvalRequest",
+    "StorePublishUnityEvalResponse",
+    "StorePublishUnityEvalRunResponse",
     "StoreRebuildFailureResponse",
     "StoreRebuildRequest",
     "StoreRebuildResponse",

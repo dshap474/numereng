@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from numereng.api._contracts_ops import DocsSyncRequest, DocsSyncResponse
+from numereng.api._contracts.docs import DocsSyncRequest, DocsSyncResponse
 from numereng.features.docs_sync import sync_numerai_docs
 from numereng.platform.errors import PackageError
 

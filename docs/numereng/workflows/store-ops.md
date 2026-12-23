@@ -36,7 +36,13 @@ uv run numereng store doctor --fix-strays
 
 ### Restoring artifacts that were pruned
 
-If `store doctor` reports `run_count_mismatch` with `filesystem_runs` far below `indexed_runs`, the SQLite index still has run rows but the on-disk `.numereng/runs/<run_id>/` directories are gone. The dashboard's Performance tab shows empty for those runs because it reads scoring parquet files off disk. If the runs originated on a remote target, recover via `remote experiment pull --mode scoring` — see [Remote Operations → Recovery](./remote-ops.md#recovery-restoring-missing-local-artifacts). Do not use `store rebuild` for this; rebuild only reconciles the SQLite index against whatever is already on disk.
+If `store doctor` reports `run_count_mismatch` with `filesystem_runs` far below
+`indexed_runs`, inspect the canonical `.numereng/runs/<run_id>/` directories on the host
+that owns the live store. An authoring checkout may intentionally lack those files.
+The dashboard reads scoring Parquets from that store; missing artifacts cannot be
+recovered by rebuilding SQLite. Restore the expected files from their original
+backup or the documented [cloud pull/extract workflow](cloud-training.md), verify
+their identity, then index them. `store rebuild` reconciles only files already on disk.
 
 ## Repair And Backfill
 
@@ -80,6 +86,27 @@ uv run numereng store materialize-viz-artifacts \
   --experiment-id <experiment_id>
 ```
 
+## Prediction pruning
+
+Preview one explicit scope before deleting saved predictions:
+
+```bash
+uv run numereng store prune-predictions --experiment-id <experiment_id> --format json
+```
+
+Choose exactly one of repeated `--run-id`, `--experiment-id`, or `--all`. Without
+`--apply`, this command reports eligible paths, bytes, and exclusions. Adding
+`--apply` deletes the eligible `artifacts/predictions/` directories and reindexes
+the affected runs.
+
+The implementation excludes experiment champions, submission-package components,
+unfinished or unindexed runs, missing/invalid manifests, missing predictions, and
+symlinked prediction directories. Those checks do not establish that every other
+run is expendable: review research evidence and any external dependencies first.
+Retained metrics and reports can still be inspected, but rescoring, new ensembles,
+and other prediction-consuming workflows need those files. CV fold checkpoints
+are a separate artifact and are not removed by this command.
+
 ## High-Risk Gotchas
 
 - filesystem artifacts are canonical; SQLite is an index over them
@@ -87,6 +114,7 @@ uv run numereng store materialize-viz-artifacts \
 - `backfill-run-execution` is strict XOR: pass exactly one of `--run-id` or `--all`
 - `repair-run-lifecycles` defaults to active-only repair; `--all` broadens the sweep
 - `--fix-strays` is a cleanup action; do not run it casually on a workspace you have not inspected
+- archiving an experiment changes its location; prediction pruning deletes artifacts
 
 ## Read Next
 

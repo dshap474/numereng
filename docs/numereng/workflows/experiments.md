@@ -20,6 +20,10 @@ This creates `.numereng/experiments/<experiment_id>/` with:
 - `run_plan.csv`
 - `run_scripts/`
 
+To reserve a holdout, add `--holdout-n-eras <n>` and `--holdout-era-gap <n>` at
+creation. The partition freezes when predictions are first saved. See
+[Validation](../concepts/validation.md#frozen-experiment-holdouts) before selecting its size.
+
 ## Train A Config Inside The Experiment
 
 ```bash
@@ -30,7 +34,7 @@ uv run numereng experiment train \
 
 Useful overrides:
 
-- `--profile <simple|purged_walk_forward|full_history_refit>`
+- `--profile <simple|purged_walk_forward|purged_walk_forward_52w|purged_walk_forward_104w|full_history_refit>`
 - `--post-training-scoring <none|core|full|round_core|round_full>`
 - `--workspace <path>`
 
@@ -84,7 +88,7 @@ Archived experiments move under `.numereng/experiments/_archive/<experiment_id>/
 - `round_core` and `round_full` rely on the experiment context and config naming conventions. Automatic post-training scoring processes only the new run; explicit `score-round` refreshes the requested completed population.
 - `experiment score-round` only resolves finished runs that still have persisted predictions
 - requested holdouts freeze as soon as the first prediction artifact is saved, before post-run scoring. Explicit `score-round` also freezes legacy requests. Fold diagnostics are deferred for holdout-enabled experiments so held-out eras never enter the visible artifacts
-- automatic promotion excludes full-history refits and other scores marked in-sample. Reports retain these diagnostics with an evaluation label, below out-of-sample rows; an explicit `promote --run-id` remains available.
+- automatic promotion excludes full-history refits and other scores marked in-sample. Reports retain these diagnostics with an evaluation label, below out-of-sample rows; an explicit `promote --run <run_id>` remains available.
 
 ## Read Next
 

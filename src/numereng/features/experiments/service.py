@@ -2,19 +2,26 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import math
 import re
 import shutil
 from collections import defaultdict
+from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
+from filelock import Timeout
+
 from numereng.config.training.contracts import PostTrainingScoringPolicy
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features import holdout
+from numereng.features.experiments import manifest_store
 from numereng.features.experiments.contracts import (
     ExperimentArchiveResult,
     ExperimentPackResult,
@@ -37,6 +44,7 @@ from numereng.features.store import (
     upsert_experiment,
 )
 from numereng.features.training import TrainingProfile, run_training
+from numereng.features.training.repo import config_from_image
 from numereng.features.training.run_log import log_error, resolve_run_log_path
 from numereng.features.training.service import (
     is_round_post_training_scoring_policy,
@@ -105,6 +113,29 @@ def create_experiment(
     _ensure_experiment_id_format(safe_experiment_id)
 
     root = resolve_store_root(store_root)
+    with manifest_store.experiment_lock(root, safe_experiment_id):
+        return _create_experiment_locked(
+            root=root,
+            experiment_id=safe_experiment_id,
+            name=name,
+            hypothesis=hypothesis,
+            tags=tags,
+            holdout_n_eras=holdout_n_eras,
+            holdout_era_gap=holdout_era_gap,
+        )
+
+
+def _create_experiment_locked(
+    *,
+    root: Path,
+    experiment_id: str,
+    name: str | None,
+    hypothesis: str | None,
+    tags: list[str] | None,
+    holdout_n_eras: int | None,
+    holdout_era_gap: int,
+) -> ExperimentRecord:
+    safe_experiment_id = experiment_id
     existing_paths = _experiment_paths(root, safe_experiment_id)
     if existing_paths.active_dir is not None:
         raise ExperimentAlreadyExistsError(f"experiment_already_exists:{safe_experiment_id}")
@@ -163,18 +194,19 @@ def merge_experiment_metadata(
     """
     safe_experiment_id = _ensure_safe_id(experiment_id)
     root = resolve_store_root(store_root)
-    manifest_path = _resolved_manifest_path(root, safe_experiment_id)
-    manifest = _load_manifest(manifest_path)
-    _ensure_experiment_mutable(manifest)
-    metadata = dict(_normalize_metadata(manifest.get("metadata")))
-    for key, value in updates.items():
-        if not isinstance(key, str) or not key.startswith(_RESEARCH_METADATA_PREFIX):
-            raise ExperimentValidationError(f"experiment_metadata_key_not_research:{key}")
-        metadata[key] = value
-    manifest["metadata"] = metadata
-    manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
-    _index_experiment_manifest(root, manifest)
+
+    def merge(manifest: dict[str, object]) -> bool:
+        _ensure_experiment_mutable(manifest)
+        metadata = dict(_normalize_metadata(manifest.get("metadata")))
+        for key, value in updates.items():
+            if not isinstance(key, str) or not key.startswith(_RESEARCH_METADATA_PREFIX):
+                raise ExperimentValidationError(f"experiment_metadata_key_not_research:{key}")
+            metadata[key] = deepcopy(value)
+        manifest["metadata"] = metadata
+        manifest["updated_at"] = _utc_now_iso()
+        return True
+
+    manifest_path, manifest = _update_manifest(root, safe_experiment_id, merge)
     return _manifest_to_record(manifest_path, manifest)
 
 
@@ -223,41 +255,196 @@ def freeze_experiment_holdout(
         )
     era_order = holdout.read_prediction_era_order(predictions_path, era_col=era_col)
     frozen = holdout.build_spec(era_order=era_order, holdout_n_eras=spec.holdout_n_eras, era_gap=spec.era_gap)
-    _persist_holdout_spec(root=root, manifest_path=manifest_path, manifest=manifest, spec=frozen)
-    return frozen
+    pinned: list[holdout.HoldoutSpec] = []
+
+    def pin(current: dict[str, object]) -> bool:
+        stored = _read_holdout_spec(current)
+        if stored is not None and stored.is_frozen:
+            pinned.append(stored)  # another writer froze it first: keep theirs, write nothing
+            return False
+        _ensure_experiment_mutable(current)
+        if stored is None or stored.to_metadata() != spec.to_metadata():
+            raise holdout.HoldoutChangedError(f"holdout_changed:{safe_experiment_id}")
+        _set_holdout_metadata(current, frozen)
+        pinned.append(frozen)
+        return True
+
+    _update_manifest(root, safe_experiment_id, pin)
+    return pinned[-1]
 
 
-def seal_experiment_holdout(*, store_root: str | Path = ".numereng", experiment_id: str) -> holdout.HoldoutSpec:
-    """Flip the frozen holdout to sealed; refuse if unset, unfrozen, or already sealed."""
+def seal_experiment_holdout(
+    *,
+    store_root: str | Path = ".numereng",
+    experiment_id: str,
+    expected: holdout.HoldoutSpec | None = None,
+    admitted: Callable[[dict[str, object]], bool] | None = None,
+    seal_record: dict[str, object] | None = None,
+) -> holdout.HoldoutSpec:
+    """Flip the frozen holdout to sealed in one conditional manifest update (_update_manifest: under the experiment's
+    manifest lock, decided on the exact image it replaces); refuse if unset, unfrozen, or already sealed.
+
+    `expected` is the spec its caller verified and scored (closeout): the stored spec must still be exactly it, else
+    holdout.HoldoutChangedError (a removed holdout included) and nothing is sealed. `admitted` is the caller's whole
+    admission condition over the metadata being replaced (closeout: the admitted evaluation, holdout, program and
+    seed path are still the ones it read and scored); False is HoldoutChangedError `holdout_admission_changed`.
+    `seal_record` (closeout's digest of its opening record) is stored under holdout.SEAL_RECORD_KEY in the same
+    write, binding the sealed spec to the result it releases."""
     safe_experiment_id = _ensure_safe_id(experiment_id)
     root = resolve_store_root(store_root)
-    manifest_path = _resolved_manifest_path(root, safe_experiment_id)
-    manifest = _load_manifest(manifest_path)
-    spec = _read_holdout_spec(manifest)
-    if spec is None:
-        raise ExperimentValidationError(f"experiment_holdout_absent:{safe_experiment_id}")
-    sealed = holdout.seal(spec)
-    _persist_holdout_spec(root=root, manifest_path=manifest_path, manifest=manifest, spec=sealed)
-    return sealed
+    sealed: list[holdout.HoldoutSpec] = []
+
+    def seal(manifest: dict[str, object]) -> bool:
+        spec = _read_holdout_spec(manifest)
+        if expected is not None and (spec is None or spec.to_metadata() != expected.to_metadata()):
+            raise holdout.HoldoutChangedError(f"holdout_changed:{safe_experiment_id}")
+        if admitted is not None and not admitted(_normalize_metadata(manifest.get("metadata"))):
+            raise holdout.HoldoutChangedError(f"holdout_admission_changed:{safe_experiment_id}")
+        if spec is None:
+            raise ExperimentValidationError(f"experiment_holdout_absent:{safe_experiment_id}")
+        sealed.append(holdout.seal(spec))
+        _set_holdout_metadata(manifest, sealed[-1], seal_record=seal_record)
+        return True
+
+    _update_manifest(root, safe_experiment_id, seal)
+    return sealed[-1]
+
+
+def record_holdout_opening(
+    *,
+    store_root: str | Path = ".numereng",
+    experiment_id: str,
+    expected: holdout.HoldoutSpec,
+    admitted: Callable[[dict[str, object]], bool],
+    receipt: dict[str, object],
+) -> None:
+    """Commit closeout's receipt of its holdout opening (holdout.OPENING_RECEIPT_KEY: the opening's digest, its
+    admission and the scorer's input identities, no values) in one conditional manifest update, before the opening is
+    written: the stored spec must still be exactly `expected` (frozen, unsealed, no seal record), `admitted` must hold
+    on the metadata replaced, and no other receipt may exist (the same receipt is a no-op). Else HoldoutChangedError
+    (`holdout_changed`, `holdout_admission_changed`, `holdout_opening_conflict`) and nothing is written. The receipt is
+    the independent anchor an interrupted opening is recovered by (repair-30): before it, the opening's values were
+    self-asserted until the seal."""
+    safe_experiment_id = _ensure_safe_id(experiment_id)
+    root = resolve_store_root(store_root)
+
+    def commit(manifest: dict[str, object]) -> bool:
+        spec = _read_holdout_spec(manifest)
+        if spec is None or spec.sealed or spec.to_metadata() != expected.to_metadata():
+            raise holdout.HoldoutChangedError(f"holdout_changed:{safe_experiment_id}")
+        metadata = _normalize_metadata(manifest.get("metadata"))
+        if not admitted(metadata):
+            raise holdout.HoldoutChangedError(f"holdout_admission_changed:{safe_experiment_id}")
+        if holdout.SEAL_RECORD_KEY in metadata:
+            raise holdout.HoldoutChangedError(f"holdout_opening_conflict:{safe_experiment_id}")
+        if holdout.OPENING_RECEIPT_KEY in metadata:
+            if _json_identity(metadata[holdout.OPENING_RECEIPT_KEY]) == _json_identity(receipt):
+                return False
+            raise holdout.HoldoutChangedError(f"holdout_opening_conflict:{safe_experiment_id}")
+        metadata[holdout.OPENING_RECEIPT_KEY] = deepcopy(receipt)
+        manifest["metadata"] = metadata
+        manifest["updated_at"] = _utc_now_iso()
+        return True
+
+    _update_manifest(root, safe_experiment_id, commit)
+
+
+def confirm_experiment_admission(
+    *,
+    store_root: str | Path = ".numereng",
+    experiment_id: str,
+    admitted: Callable[[dict[str, object]], bool],
+    then: Callable[[], None] | None = None,
+    location: Path | None = None,
+) -> dict[str, object]:
+    """Check the caller's admission condition against the manifest under the experiment's manifest lock, writing
+    nothing (the no-seal counterpart of seal_experiment_holdout `admitted`): False is HoldoutChangedError
+    `holdout_admission_changed`. `then` runs under the same lock once the condition held (closeout releases a missing
+    public holdout result there, so no admission change can interleave between the confirmation and the release).
+    `location` is the manifest path the caller read the experiment from (closeout: the record it verified): under the
+    same lock, before the condition or `then`, the experiment must still be active exactly there (its manifest
+    resolves to that path and is not archived), else ExperimentValidationError `experiment_location_changed`, so a
+    path the caller derived from that record is the live experiment's (before repair-31 an archive between the read
+    and the release moved the manifest, and the release recreated the former live directory). Returns the metadata
+    it confirmed."""
+    safe_experiment_id = _ensure_safe_id(experiment_id)
+    root = resolve_store_root(store_root)
+    confirmed: list[dict[str, object]] = []
+
+    def confirm(manifest: dict[str, object]) -> bool:
+        if location is not None and (
+            manifest.get("status") == "archived" or _resolved_manifest_path(root, safe_experiment_id) != Path(location)
+        ):
+            raise ExperimentValidationError(f"experiment_location_changed:{safe_experiment_id}")
+        metadata = _normalize_metadata(manifest.get("metadata"))
+        if not admitted(metadata):
+            raise holdout.HoldoutChangedError(f"holdout_admission_changed:{safe_experiment_id}")
+        confirmed.append(metadata)
+        if then is not None:
+            then()
+        return False
+
+    _update_manifest(root, safe_experiment_id, confirm)
+    return confirmed[-1]
 
 
 def _read_holdout_spec(manifest: dict[str, object]) -> holdout.HoldoutSpec | None:
     metadata = manifest.get("metadata")
     if not isinstance(metadata, dict):
         return None
-    return holdout.spec_from_metadata(metadata.get(holdout.METADATA_KEY))
+    return holdout.metadata_spec(metadata)
 
 
-def _persist_holdout_spec(
-    *, root: Path, manifest_path: Path, manifest: dict[str, object], spec: holdout.HoldoutSpec
+def _json_identity(value: object) -> str:
+    """Type-sensitive JSON identity (sorted keys): 1 and true, 16 and 16.0 differ."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _set_holdout_metadata(
+    manifest: dict[str, object], spec: holdout.HoldoutSpec, *, seal_record: dict[str, object] | None = None
 ) -> None:
     metadata = manifest.get("metadata")
     metadata = dict(metadata) if isinstance(metadata, dict) else {}
     metadata[holdout.METADATA_KEY] = spec.to_metadata()
+    if seal_record is not None:
+        metadata[holdout.SEAL_RECORD_KEY] = deepcopy(seal_record)
     manifest["metadata"] = metadata
     manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
-    _index_experiment_manifest(root, manifest)
+
+
+def _update_manifest(
+    root: Path,
+    experiment_id: str,
+    mutate: Callable[[dict[str, object]], bool],
+    *,
+    manifest_path: Path | None = None,
+) -> tuple[Path, dict[str, object]]:
+    """The one read-modify-write path for an experiment manifest: under the experiment's manifest lock
+    (manifest_store.experiment_lock, shared by every writer here), resolve the live or archived manifest, read its
+    exact bytes, and apply `mutate` to the parsed image (it validates and edits in place; False writes nothing). The
+    edited image replaces the manifest only if the bytes are still those read (manifest_store.replace_if_unchanged);
+    a raw write in between restarts from a fresh read, at most manifest_store.MAX_ATTEMPTS times, then
+    `experiment_manifest_changed`. Reindexes after a write. Returns the manifest path and the image read or written.
+    `manifest_path` pins the file instead of resolving it (the shipped store maintenance scripts name the live
+    manifest they reset); the lock and comparison are the same."""
+    pinned = manifest_path
+    with manifest_store.experiment_lock(root, experiment_id):
+        for _ in range(manifest_store.MAX_ATTEMPTS):
+            manifest_path = pinned if pinned is not None else _resolved_manifest_path(root, experiment_id)
+            try:
+                raw = manifest_path.read_bytes()
+                manifest = holdout.decode_manifest(raw)
+            except (OSError, ValueError):  # unreadable, not UTF-8 JSON, or a repeated key (holdout.decode_manifest)
+                manifest = None
+            if not isinstance(manifest, dict) or not manifest:
+                raise ExperimentValidationError(f"experiment_manifest_invalid:{manifest_path}")
+            manifest = cast(dict[str, object], manifest)
+            if not mutate(manifest):
+                return manifest_path, manifest
+            if manifest_store.replace_if_unchanged(manifest_path, manifest, expected=raw):
+                _index_experiment_manifest(root, manifest)
+                return manifest_path, manifest
+    raise ExperimentValidationError(f"experiment_manifest_changed:{experiment_id}")
 
 
 def _resolve_run_predictions_path(*, root: Path, run_id: str) -> Path:
@@ -325,20 +512,31 @@ def train_experiment(
     engine_mode: str | None = None,
     window_size_eras: int | None = None,
     embargo_eras: int | None = None,
+    config: dict[str, object] | None = None,
 ) -> ExperimentTrainResult:
-    """Execute one training run linked to an experiment."""
+    """Execute one training run linked to an experiment. `config` is the caller's already-read image of
+    `config_path` (say a research round's verified payload): the scoring policy and the run are resolved from that
+    image and the file is never reread, while `config_path` still names the run's config (round label, names).
+
+    A supplied image is captured once, here, as a private canonical copy (repo.config_from_image: validated, a fresh
+    dump sharing nothing with the caller's mapping; invalid is TrainingConfigError). The policy reads its own copy and
+    training (its config, its run ID) consumes the captured one, which nothing else references, so a caller changing
+    its mapping after this call began changes nothing that trains. Before repair-28 the policy validated a copy and
+    training received the caller's mapping: a mapping changed in between trained nine epochs under another run ID."""
 
     safe_experiment_id = _ensure_safe_id(experiment_id)
     root = resolve_store_root(store_root)
     manifest_path = _resolved_manifest_path(root, safe_experiment_id)
 
-    config_resolved = Path(config_path).expanduser().resolve()
+    config_resolved = resolve_runtime_path(config_path)
     if not config_resolved.is_file():
         raise ExperimentValidationError(f"experiment_config_not_found:{config_resolved}")
+    image = config_from_image(config) if config is not None else None
     output_dir_resolved = _resolve_experiment_output_dir(output_dir=output_dir, store_root=root)
     resolved_post_training_scoring = resolve_post_training_scoring_policy_from_config(
         config_path=config_resolved,
         override=post_training_scoring,
+        config=deepcopy(image) if image is not None else None,
     )
     resolved_round = _resolve_round_label_from_config_path(config_resolved)
     if is_round_post_training_scoring_policy(resolved_post_training_scoring) and resolved_round is None:
@@ -358,6 +556,7 @@ def train_experiment(
             embargo_eras=embargo_eras,
             experiment_id=safe_experiment_id,
             allow_round_batch_post_training_scoring=True,
+            **({"config": image} if image is not None else {}),
         )
     else:
         result = run_training(
@@ -370,6 +569,7 @@ def train_experiment(
             embargo_eras=embargo_eras,
             experiment_id=safe_experiment_id,
             allow_round_batch_post_training_scoring=True,
+            **({"config": image} if image is not None else {}),
         )
 
     link_run_to_experiment(root=root, manifest_path=manifest_path, run_id=result.run_id)
@@ -410,17 +610,18 @@ def link_run_to_experiment(*, root: Path, manifest_path: Path, run_id: str) -> N
     the manifest without the index write leaves the run invisible to `experiment details`.
     """
 
-    manifest = _load_manifest(manifest_path)
-    run_ids = _normalize_run_ids(manifest.get("runs"))
-    if run_id in run_ids:
-        return
-    run_ids.append(run_id)
-    manifest["runs"] = run_ids
-    if cast(str, manifest.get("status", "draft")) == "draft":
-        manifest["status"] = "active"
-    manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
-    _index_experiment_manifest(root, manifest)
+    def link(manifest: dict[str, object]) -> bool:
+        run_ids = _normalize_run_ids(manifest.get("runs"))
+        if run_id in run_ids:
+            return False
+        run_ids.append(run_id)
+        manifest["runs"] = run_ids
+        if cast(str, manifest.get("status", "draft")) == "draft":
+            manifest["status"] = "active"
+        manifest["updated_at"] = _utc_now_iso()
+        return True
+
+    _update_manifest(root, manifest_path.parent.name, link)
 
 
 def score_experiment_round(
@@ -451,10 +652,11 @@ def score_experiment_round(
         stage=stage,
     )
 
-    manifest = _load_manifest(manifest_path)
-    manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
-    _index_experiment_manifest(root, manifest)
+    def touch(manifest: dict[str, object]) -> bool:
+        manifest["updated_at"] = _utc_now_iso()
+        return True
+
+    _update_manifest(root, safe_experiment_id, touch)
     return ExperimentScoreRoundResult(
         experiment_id=safe_experiment_id,
         round=safe_round,
@@ -499,10 +701,15 @@ def promote_experiment(
             raise ExperimentRunNotFoundError(f"experiment_runs_missing_metric:{metric}")
         selected_run_id, selected_value = selected
 
-    manifest["champion_run_id"] = selected_run_id
-    manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
-    _index_experiment_manifest(root, manifest)
+    def promote(current: dict[str, object]) -> bool:
+        _ensure_experiment_mutable(current)
+        if selected_run_id not in _normalize_run_ids(current.get("runs")):
+            raise ExperimentRunNotFoundError(f"experiment_run_not_found:{selected_run_id}")
+        current["champion_run_id"] = selected_run_id
+        current["updated_at"] = _utc_now_iso()
+        return True
+
+    _update_manifest(root, safe_experiment_id, promote)
 
     return ExperimentPromotionResult(
         experiment_id=safe_experiment_id,
@@ -633,34 +840,45 @@ def archive_experiment(
     store_root: str | Path = ".numereng",
     experiment_id: str,
 ) -> ExperimentArchiveResult:
-    """Archive one experiment by moving its directory under the archive root."""
+    """Archive one experiment by moving its directory under the archive root.
+
+    The move is coordinated with the experiment's research artifacts: under the manifest lock, the research-artifact
+    lock (manifest_store.research_lock, a stable path outside the moving directories) is taken without waiting and
+    held across the status update and the move, so an active research session or closeout refuses the archive
+    (`experiment_research_active`) instead of writing its opening, result, summary or memo into a recreated former
+    live directory after the move (before repair-31 a closeout archived mid-release recreated the live directory and
+    its public result), and a session that read the live record before the move refuses once it holds the lock
+    (memory.exclusive_research). Before repair-32 the lock was taken only when its file existed inside the directory
+    being moved."""
 
     safe_experiment_id = _ensure_safe_id(experiment_id)
     root = resolve_store_root(store_root)
-    paths = _experiment_paths(root, safe_experiment_id)
-    if paths.active_dir is None:
-        raise ExperimentNotFoundError(f"experiment_not_found:{safe_experiment_id}")
-    if paths.is_archived:
-        raise ExperimentValidationError(f"experiment_already_archived:{safe_experiment_id}")
-    if paths.archived_dir.exists():
-        raise ExperimentValidationError(f"experiment_archive_destination_exists:{safe_experiment_id}")
-    paths.archived_dir.parent.mkdir(parents=True, exist_ok=True)
+    with manifest_store.experiment_lock(root, safe_experiment_id), contextlib.ExitStack() as held:
+        paths = _experiment_paths(root, safe_experiment_id)
+        if paths.active_dir is None:
+            raise ExperimentNotFoundError(f"experiment_not_found:{safe_experiment_id}")
+        if paths.is_archived:
+            raise ExperimentValidationError(f"experiment_already_archived:{safe_experiment_id}")
+        if paths.archived_dir.exists():
+            raise ExperimentValidationError(f"experiment_archive_destination_exists:{safe_experiment_id}")
+        _hold_research(held, paths.live_dir.parent, safe_experiment_id)
+        paths.archived_dir.parent.mkdir(parents=True, exist_ok=True)
 
-    manifest_path = paths.live_dir / "experiment.json"
-    manifest = _load_manifest(manifest_path)
-    metadata = _normalize_metadata(manifest.get("metadata"))
-    current_status = _coerce_status(_as_str(manifest.get("status")) or "draft")
-    metadata[_PRE_ARCHIVE_STATUS_KEY] = current_status
-    manifest["metadata"] = metadata
-    manifest["status"] = "archived"
-    manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
+        def archive(manifest: dict[str, object]) -> bool:
+            metadata = _normalize_metadata(manifest.get("metadata"))
+            current_status = _coerce_status(_as_str(manifest.get("status")) or "draft")
+            metadata[_PRE_ARCHIVE_STATUS_KEY] = current_status
+            manifest["metadata"] = metadata
+            manifest["status"] = "archived"
+            manifest["updated_at"] = _utc_now_iso()
+            return True
 
-    shutil.move(str(paths.live_dir), str(paths.archived_dir))
+        _update_manifest(root, safe_experiment_id, archive)
+        shutil.move(str(paths.live_dir), str(paths.archived_dir))
 
-    archived_manifest_path = paths.archived_dir / "experiment.json"
-    archived_manifest = _load_manifest(archived_manifest_path)
-    _index_experiment_manifest(root, archived_manifest)
+        archived_manifest_path = paths.archived_dir / "experiment.json"
+        archived_manifest = _load_manifest(archived_manifest_path)
+        _index_experiment_manifest(root, archived_manifest)
     return ExperimentArchiveResult(
         experiment_id=safe_experiment_id,
         status="archived",
@@ -674,40 +892,51 @@ def unarchive_experiment(
     store_root: str | Path = ".numereng",
     experiment_id: str,
 ) -> ExperimentArchiveResult:
-    """Restore one archived experiment to the live experiments root."""
+    """Restore one archived experiment to the live experiments root, holding the research-artifact lock
+    (manifest_store.research_lock) across the move as archive does."""
 
     safe_experiment_id = _ensure_safe_id(experiment_id)
     root = resolve_store_root(store_root)
-    paths = _experiment_paths(root, safe_experiment_id)
-    if paths.active_dir is None:
-        raise ExperimentNotFoundError(f"experiment_not_found:{safe_experiment_id}")
-    if not paths.is_archived:
-        raise ExperimentValidationError(f"experiment_not_archived:{safe_experiment_id}")
-    if paths.live_dir.exists():
-        raise ExperimentValidationError(f"experiment_unarchive_destination_exists:{safe_experiment_id}")
-    paths.live_dir.parent.mkdir(parents=True, exist_ok=True)
+    with manifest_store.experiment_lock(root, safe_experiment_id), contextlib.ExitStack() as held:
+        paths = _experiment_paths(root, safe_experiment_id)
+        if paths.active_dir is None:
+            raise ExperimentNotFoundError(f"experiment_not_found:{safe_experiment_id}")
+        if not paths.is_archived:
+            raise ExperimentValidationError(f"experiment_not_archived:{safe_experiment_id}")
+        if paths.live_dir.exists():
+            raise ExperimentValidationError(f"experiment_unarchive_destination_exists:{safe_experiment_id}")
+        _hold_research(held, paths.live_dir.parent, safe_experiment_id)
+        paths.live_dir.parent.mkdir(parents=True, exist_ok=True)
 
-    manifest_path = paths.archived_dir / "experiment.json"
-    manifest = _load_manifest(manifest_path)
-    metadata = _normalize_metadata(manifest.get("metadata"))
-    restored_status = _coerce_status(_as_str(metadata.pop(_PRE_ARCHIVE_STATUS_KEY, None)) or "active")
-    if restored_status == "archived":
-        restored_status = "active"
-    manifest["metadata"] = metadata
-    manifest["status"] = restored_status
-    manifest["updated_at"] = _utc_now_iso()
-    _save_manifest(manifest_path, manifest)
+        def restore(manifest: dict[str, object]) -> bool:
+            metadata = _normalize_metadata(manifest.get("metadata"))
+            restored_status = _coerce_status(_as_str(metadata.pop(_PRE_ARCHIVE_STATUS_KEY, None)) or "active")
+            if restored_status == "archived":
+                restored_status = "active"
+            manifest["metadata"] = metadata
+            manifest["status"] = restored_status
+            manifest["updated_at"] = _utc_now_iso()
+            return True
 
-    shutil.move(str(paths.archived_dir), str(paths.live_dir))
+        _update_manifest(root, safe_experiment_id, restore)
+        shutil.move(str(paths.archived_dir), str(paths.live_dir))
 
-    live_manifest = _load_manifest(paths.live_dir / "experiment.json")
-    _index_experiment_manifest(root, live_manifest)
+        live_manifest = _load_manifest(paths.live_dir / "experiment.json")
+        _index_experiment_manifest(root, live_manifest)
     return ExperimentArchiveResult(
         experiment_id=safe_experiment_id,
         status=cast(ExperimentStatus, live_manifest.get("status")),
         manifest_path=paths.live_dir / "experiment.json",
         archived=False,
     )
+
+
+def _hold_research(held: contextlib.ExitStack, experiments_root: Path, experiment_id: str) -> None:
+    """Take the experiment's research-artifact lock into `held` without waiting, else `experiment_research_active`."""
+    try:
+        held.enter_context(manifest_store.research_lock(experiments_root, experiment_id))
+    except Timeout as exc:
+        raise ExperimentValidationError(f"experiment_research_active:{experiment_id}") from exc
 
 
 def _ensure_safe_id(value: str) -> str:
@@ -884,10 +1113,17 @@ def _ensure_experiment_mutable(manifest: dict[str, object]) -> None:
 
 
 def _load_manifest(path: Path) -> dict[str, object]:
-    payload = _load_json_mapping(path)
-    if not payload:
+    """An experiment manifest decoded by the one strict rule every manifest consumer shares (holdout.decode_manifest:
+    a repeated key is invalid, never last-wins), so the record a policy reader refuses is never the record a research
+    or closeout read admits (before repair-30 a holdout key repeated false-then-null was absent here and refused by the
+    policy reader). Missing, unreadable, non-object or empty is `experiment_manifest_invalid`."""
+    try:
+        payload = holdout.decode_manifest(path.read_bytes()) if path.is_file() else None
+    except (OSError, ValueError) as exc:
+        raise ExperimentValidationError(f"experiment_manifest_invalid:{path}") from exc
+    if not isinstance(payload, dict) or not payload:
         raise ExperimentValidationError(f"experiment_manifest_invalid:{path}")
-    return payload
+    return cast(dict[str, object], payload)
 
 
 def _load_json_mapping(path: Path) -> dict[str, object]:
@@ -910,8 +1146,7 @@ def _require_json_mapping(path: Path, *, error_code: str) -> dict[str, object]:
 
 
 def _save_manifest(path: Path, payload: dict[str, object]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
+    manifest_store.write_atomic(path, payload)
 
 
 def _record_round_batch_scoring_failure(
@@ -1288,7 +1523,8 @@ def _render_launch_all_py(*, experiment_id: str) -> str:
             "            if candidate in checked:",
             "                continue",
             "            checked.add(candidate)",
-            '            if (candidate / ".numereng").is_dir() or (candidate / "experiments").is_dir():',
+            '            profile = candidate / "src/numereng/config/workspace.json"',
+            '            if profile.is_file() or (candidate / ".numereng").is_dir():',
             "                return candidate",
             "    return start.resolve().parents[2]",
             "",

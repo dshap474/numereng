@@ -1,7 +1,11 @@
-"""Workspace-local synced docs mirrors."""
+"""Mirror official Numerai docs and keep local archives in a sibling directory.
+
+USAGE: uv run numereng docs sync numerai [--workspace <checkout>]
+"""
 
 from __future__ import annotations
 
+import filecmp
 import json
 import shutil
 import tempfile
@@ -12,29 +16,18 @@ from pathlib import Path
 from numereng.features.store import resolve_workspace_layout
 from numereng.platform.docs_sync import clone_shallow
 
+# --------------------------------------------------------------------------- #
+# Sync policy and result
+# --------------------------------------------------------------------------- #
+
 _NUMERAI_DOCS_REPO_URL = "https://github.com/numerai/docs.git"
-_PRESERVED_ROOT_NAMES = frozenset({"SYNC_POLICY.md", ".sync-meta.json", ".gitignore", "forum"})
-_SYNC_POLICY_CONTENT = """# Numerai Docs Sync Policy
-
-This directory is a synced copy of upstream Numerai docs.
-
-## Source
-
-- Upstream repository: `https://github.com/numerai/docs.git`
-- Local mirror path: `docs/numerai/`
-- Sync workflow: `uv run numereng docs sync numerai`
-
-## Policy
-
-1. `docs/numerai/` content is synced from upstream and treated as vendor docs.
-2. Local sync metadata is recorded in `.sync-meta.json` and should stay untracked.
-3. This `SYNC_POLICY.md` file is maintained locally.
-4. Do not edit mirrored upstream pages in place; refresh them by re-running sync.
-5. `docs/numerai/forum/` is a local generated export target used by
-   `numereng numerai forum scrape`; it is not part of the upstream mirrored docs pages.
-"""
-
-_SYNC_GITIGNORE_CONTENT = ".sync-meta.json\n"
+_LEGACY_LOCAL_PATHS = (
+    "community/content",
+    "community/numerai-council-of-elders",
+    "forum",
+    "SYNC_POLICY.md",
+    ".gitignore",
+)
 
 
 @dataclass(frozen=True)
@@ -45,6 +38,11 @@ class DocsSyncResult:
     upstream_commit: str
     synced_at: str
     synced_files: int
+
+
+# --------------------------------------------------------------------------- #
+# Numerai docs sync
+# --------------------------------------------------------------------------- #
 
 
 def sync_numerai_docs(*, workspace_root: str | Path = ".") -> DocsSyncResult:
@@ -58,11 +56,11 @@ def sync_numerai_docs(*, workspace_root: str | Path = ".") -> DocsSyncResult:
         tmp_dir = Path(tmp_dir_str)
         clone_root = tmp_dir / "numerai-docs"
         upstream_commit = clone_shallow(repo_url=_NUMERAI_DOCS_REPO_URL, destination=clone_root)
+        _relocate_legacy_local_files(source_root=clone_root, destination_root=destination_root)
         synced_files = _mirror_docs_tree(source_root=clone_root, destination_root=destination_root)
 
-    _ensure_local_policy_files(destination_root)
     synced_at = _utc_now_iso()
-    sync_meta_path = destination_root / ".sync-meta.json"
+    sync_meta_path = destination_root.parent / ".numerai-sync-meta.json"
     sync_meta_path.write_text(
         json.dumps(
             {
@@ -89,54 +87,95 @@ def sync_numerai_docs(*, workspace_root: str | Path = ".") -> DocsSyncResult:
 
 
 def _mirror_docs_tree(*, source_root: Path, destination_root: Path) -> int:
-    source_entries = {path.relative_to(source_root) for path in source_root.rglob("*") if ".git" not in path.parts}
+    source_entries = _mirror_entries(source_root)
+    destination_entries = _mirror_entries(destination_root)
     synced_files = 0
 
     for relative in sorted(source_entries, key=lambda path: (len(path.parts), path.as_posix())):
         target_path = destination_root / relative
-        if _is_preserved_path(relative):
-            continue
         source_path = source_root / relative
-        if source_path.is_dir():
+        if source_entries[relative]:
             target_path.mkdir(parents=True, exist_ok=True)
             continue
         target_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source_path, target_path)
+        if not target_path.is_file() or not filecmp.cmp(source_path, target_path, shallow=False):
+            _copy_atomic(source_path, target_path)
         synced_files += 1
 
-    for target_path in sorted(destination_root.rglob("*"), key=lambda path: len(path.parts), reverse=True):
-        relative = target_path.relative_to(destination_root)
-        if _is_preserved_path(relative):
-            continue
+    for relative in sorted(destination_entries, key=lambda path: len(path.parts), reverse=True):
         if relative not in source_entries:
-            if target_path.is_dir():
-                shutil.rmtree(target_path)
+            target_path = destination_root / relative
+            if destination_entries[relative]:
+                target_path.rmdir()
             else:
                 target_path.unlink()
 
     return synced_files
 
 
-def _is_preserved_path(relative: Path) -> bool:
-    if not relative.parts:
-        return False
-    return relative.parts[0] in _PRESERVED_ROOT_NAMES
+# --------------------------------------------------------------------------- #
+# Filesystem helpers
+# --------------------------------------------------------------------------- #
 
 
-def _ensure_local_policy_files(destination_root: Path) -> None:
-    sync_policy_path = destination_root / "SYNC_POLICY.md"
-    if not sync_policy_path.exists():
-        sync_policy_path.write_text(_SYNC_POLICY_CONTENT, encoding="utf-8")
+def _mirror_entries(root: Path) -> dict[Path, bool]:
+    """Inventory all mirror paths without entering Git internals."""
+    entries: dict[Path, bool] = {}
+    pending = [root]
+    while pending:
+        for path in pending.pop().iterdir():
+            relative = path.relative_to(root)
+            if path.name == ".git":
+                continue
+            if path.is_symlink():
+                raise RuntimeError(f"docs_sync_symlink_unsupported:{relative}")
+            is_directory = path.is_dir()
+            if not is_directory and not path.is_file():
+                raise RuntimeError(f"docs_sync_file_type_unsupported:{relative}")
+            entries[relative] = is_directory
+            if is_directory:
+                pending.append(path)
+    return entries
 
-    sync_gitignore_path = destination_root / ".gitignore"
-    if not sync_gitignore_path.exists():
-        sync_gitignore_path.write_text(_SYNC_GITIGNORE_CONTENT, encoding="utf-8")
-        return
 
-    existing_lines = sync_gitignore_path.read_text(encoding="utf-8").splitlines()
-    if ".sync-meta.json" not in existing_lines:
-        updated_lines = [*existing_lines, ".sync-meta.json"]
-        sync_gitignore_path.write_text("\n".join(updated_lines).rstrip() + "\n", encoding="utf-8")
+def _copy_atomic(source: Path, destination: Path) -> None:
+    """Keep the previous file intact until its replacement has copied fully."""
+    with tempfile.NamedTemporaryFile(prefix=f".{destination.name}.", dir=destination.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+    try:
+        shutil.copy2(source, temporary)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _relocate_legacy_local_files(*, source_root: Path, destination_root: Path) -> None:
+    """Move old local additions out before pruning; never overwrite archive content."""
+    archive_root = destination_root.parent / "numerai-community"
+    for name in _LEGACY_LOCAL_PATHS:
+        source = destination_root / name
+        if source.exists() and not (source_root / name).exists():
+            _move_local_path(source, archive_root / name)
+    legacy_meta = destination_root / ".sync-meta.json"
+    if legacy_meta.exists() and not (source_root / legacy_meta.name).exists():
+        _move_local_path(legacy_meta, destination_root.parent / ".numerai-sync-meta.json")
+
+
+def _move_local_path(source: Path, destination: Path) -> None:
+    """Merge a legacy archive after deployment, failing on differing duplicates."""
+    if source.is_symlink() or destination.is_symlink():
+        raise RuntimeError(f"docs_sync_archive_symlink_unsupported:{source}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if not destination.exists():
+        source.rename(destination)
+    elif source.is_dir() and destination.is_dir():
+        for child in source.iterdir():
+            _move_local_path(child, destination / child.name)
+        source.rmdir()
+    elif source.is_file() and destination.is_file() and filecmp.cmp(source, destination, shallow=False):
+        source.unlink()
+    else:
+        raise RuntimeError(f"docs_sync_archive_conflict:{source}:{destination}")
 
 
 def _utc_now_iso() -> str:

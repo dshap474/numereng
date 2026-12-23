@@ -17,6 +17,7 @@ import numpy as np
 import pandas as pd
 
 from numereng.config.datasets import is_unity
+from numereng.config.workspace import resolve_recorded_store_path
 from numereng.features.ensemble import panel
 from numereng.features.ensemble.contracts import (
     EnsembleSelectionRequest,
@@ -414,7 +415,9 @@ def _load_run_record(*, store_root: Path, run_id: str, experiment_id: str) -> _R
     predictions_rel = manifest.get("artifacts", {}).get("predictions")
     if not isinstance(predictions_rel, str):
         raise EnsembleSelectionExecutionError(f"ensemble_select_run_predictions_missing:{run_id}")
-    predictions_path = (run_dir / predictions_rel).resolve()
+    predictions_path = resolve_recorded_store_path(
+        predictions_rel, store_root=run_dir.parent.parent, relative_to=run_dir
+    )
     if not predictions_path.is_file():
         raise EnsembleSelectionExecutionError(f"ensemble_select_run_predictions_not_found:{run_id}")
     training = manifest.get("training", {})

@@ -2,6 +2,11 @@
 
 This is the shortest useful numereng path: one experiment, one config, one tracked run.
 
+Run these CLI examples on the machine that owns the live store and datasets. The
+[installation guide](installation.md) explains this checkout's execution workflow.
+Edit and commit configs before dispatching compute from an authoring checkout.
+This tutorial uses Classic v5.2; use [Unity preparation](../unity-readiness.md) for v6.0.
+
 ## Step 0: Prerequisites
 
 Before training, make sure you have:
@@ -9,6 +14,8 @@ Before training, make sure you have:
 - bootstrapped the repo with `uv sync --extra dev`
 - initialized `.numereng/` with `uv run numereng store init`
 - populated the required Numerai datasets locally under `.numereng/datasets/<data_version>/`
+- selected a scoring benchmark: an existing shared active benchmark, or an explicit
+  `data.benchmark_source` as described in [Baselines](../workflows/baselines.md)
 
 If datasets are not present yet, use the [Numerai Operations](../workflows/numerai-ops.md) workflow first.
 
@@ -77,11 +84,11 @@ If you deferred scoring:
 uv run numereng run score --run-id <run_id>
 ```
 
-When you have a candidate you want to upload:
-
-```bash
-uv run numereng run submit --model-name MY_MODEL --run-id <run_id>
-```
+The saved predictions from this CV run evaluate historical rows. To submit a
+candidate, use [Serving & Model Uploads](../workflows/serving.md) to build a package
+and current live predictions, or prepare a hosted pickle. A training run's OOF
+predictions are not a current live submission. The [submission guide](../workflows/submission.md)
+explains the eligible sources and explicit dataset-version/round controls.
 
 ## What To Do Next
 

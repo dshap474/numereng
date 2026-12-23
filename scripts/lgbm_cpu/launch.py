@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from numereng.config.workspace import resolve_runtime_root
+
 # --------------------------------------------------------------------------- #
 # Explicit paths and detached child process
 # --------------------------------------------------------------------------- #
@@ -23,7 +25,7 @@ def launch(args):
     config = args.config.resolve()
     work = args.work.resolve()
     experiment = config.parent.parent
-    assert config.parent.name == "configs" and experiment.parent == root / ".numereng/experiments"
+    assert config.parent.name == "configs" and experiment.parent == resolve_runtime_root(root) / "experiments"
     assert work.is_relative_to(experiment / "analysis")
     assert not (experiment / "STOP").exists(), "Experiment STOP file is present"
     environment = os.environ.copy()

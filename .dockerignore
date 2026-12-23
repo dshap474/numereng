@@ -3,8 +3,10 @@
 .env
 .env.*
 .numereng
-docs/numerai/forum
-viz/*.pid
+db
+research
+docs/numerai-community/forum
+db/tmp/dev
 .venv
 .venv-test
 .pytest_cache
@@ -14,5 +16,5 @@ __pycache__
 *.pyc
 dist
 build
-viz/web/node_modules
+apps/web/node_modules
 node_modules

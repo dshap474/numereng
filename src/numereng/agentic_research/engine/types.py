@@ -9,8 +9,10 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from fractions import Fraction
 from pathlib import Path
 from typing import Literal, cast
 
@@ -48,6 +50,8 @@ STOP_REASON_FAILED = "failed"
 
 PRIMARY_METRIC, PRIMARY_METRIC_FIELD = "bmc_last_200_eras.mean", "bmc_last_200_eras_mean"
 SCORING_STAGE = "post_training_full"
+# finite_root_mean_square: a spread of finite values whose exact value lies beyond float range (repair-33).
+AGGREGATE_UNREPRESENTABLE = "agentic_research_aggregate_unrepresentable"
 RUN_PLAN_FIELDS = ("plan_index", "round", "seed", "target", "horizon", "config_path", "score_stage_default")
 
 REPORT_LIMIT, RECENT_JOURNAL_LIMIT, CONFIG_CONTEXT_RECENT = 25, 12, 40
@@ -175,6 +179,15 @@ def optional_str(value: object) -> str | None:
     return None
 
 
+def config_name(value: object) -> str | None:
+    """A config filename exactly as given, or None when it is not a non-blank string. Unlike optional_str nothing is
+    stripped: `" nn_config.json"` is a different file from `nn_config.json`, so a name is validated for blankness and
+    otherwise kept whole through parsing, storage, recovery and materialization."""
+    if isinstance(value, str) and value.strip():
+        return value
+    return None
+
+
 def required_str(payload: dict[str, object], key: str) -> str:
     value = payload.get(key)
     if not isinstance(value, str) or not value.strip():
@@ -183,16 +196,78 @@ def required_str(payload: dict[str, object], key: str) -> str:
 
 
 def optional_float(value: object) -> float | None:
+    """A finite JSON number as a float, else None: Booleans, non-finite floats and integers beyond float range (JSON
+    10**400, which float() cannot represent: before repair-31 the OverflowError escaped) are no number."""
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        typed = float(value)
+        try:
+            typed = float(value)
+        except OverflowError:
+            return None
         return typed if math.isfinite(typed) else None
     return None
 
 
+def json_identity(value: object) -> str:
+    """Type-sensitive JSON identity (sorted keys): integer 16 and float 16.0, or true and 1, are different values
+    here, as they are to every consumer that checks a type (boundary._apply_program_evaluation installs only an
+    integer embargo); Python equality calls them equal."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def is_program_marker(value: object) -> bool:
+    """Whether a workflow-version value is the producer's marker: exactly the integer PROGRAM_WORKFLOW_VERSION (startup
+    writes that int). JSON 3.0 or true equal 3 in Python but are not the marker (before repair-29 3.0 classified a
+    record as a program)."""
+    return type(value) is int and value == PROGRAM_WORKFLOW_VERSION
+
+
 def is_finite_number(value: object) -> bool:
     return optional_float(value) is not None
+
+
+def finite_mean(values: Sequence[float]) -> float:
+    """The mean of finite numbers (is_finite_number), always finite: `sum / len` in the given order whenever that is
+    finite (every ordinary mean, bit for bit as before), else the correctly rounded mean of the exact sum (Fraction),
+    which a mean of finite values never overflows. Before repair-32 two values of 1e308 averaged to Infinity."""
+    try:
+        mean = sum(values) / len(values)
+    except OverflowError:  # an integer sum beyond float range
+        mean = math.inf
+    if math.isfinite(mean):
+        return mean
+    return float(sum((Fraction(value) for value in values), Fraction(0)) / len(values))
+
+
+def finite_root_mean_square(
+    pairs: Sequence[tuple[float, float | Fraction]], dof: int, *, plain: Callable[[], float]
+) -> float:
+    """sqrt(sum((a - b)**2 for a, b in pairs) / dof) of finite numbers, always finite: `plain()` (the caller's
+    ordinary expression, its order unchanged) whenever it is finite, else the exact value: the Fraction sum of
+    squared deviations over `dof`, its integer square root taken after scaling by a power of four, so any
+    representable result is returned (two equal values of 1e308 have deviation 0; +-1e200 have 1.414e200, whose
+    squares alone overflow). A result beyond float range is `agentic_research_aggregate_unrepresentable`. Before
+    repair-33 the plain expression was published as Infinity or raised a raw OverflowError."""
+    try:
+        value = plain()
+    except OverflowError:
+        value = math.inf
+    if math.isfinite(value):
+        return value
+    exact = sum(((Fraction(a) - Fraction(b)) ** 2 for a, b in pairs), Fraction(0)) / dof
+    if exact == 0:
+        return 0.0
+    # sqrt(exact) = isqrt(exact * 4**k) / 2**k with ~66 significant bits in the integer root, rounded once to float.
+    k = 66 - (exact.numerator.bit_length() - exact.denominator.bit_length()) // 2
+    scaled = exact * Fraction(4) ** k if k >= 0 else exact / Fraction(4) ** -k
+    try:
+        result = math.ldexp(float(math.isqrt(scaled.numerator // scaled.denominator)), -k)
+    except OverflowError as exc:
+        raise AgenticResearchValidationError(AGGREGATE_UNREPRESENTABLE) from exc
+    if not math.isfinite(result):
+        raise AgenticResearchValidationError(AGGREGATE_UNREPRESENTABLE)
+    return result
 
 
 def status_value(value: object) -> ResearchStatus:

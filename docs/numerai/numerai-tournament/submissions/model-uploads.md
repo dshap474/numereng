@@ -144,8 +144,6 @@ Yes, on the [submissions page](https://numer.ai/submissions), on the right, clic
 
 <figure><img src="../../.gitbook/assets/Screenshot 2025-12-02 at 09.42.40.png" alt=""><figcaption></figcaption></figure>
 
-
-
 ## Terms of service
 
 Numerai reserves the right to disable your model for any reason, including (but not limited to) security, abuse, account inactivity, poor performance, etc.

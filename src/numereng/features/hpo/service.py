@@ -18,6 +18,7 @@ import pandas as pd
 from numereng.config.datasets import is_unity
 from numereng.config.hpo.contracts import canonicalize_hpo_sampler_payload, canonicalize_hpo_study_payload
 from numereng.config.training import TrainingConfigLoaderError, ensure_json_config_path, load_training_config_json
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.feature_neutralization import (
     NeutralizationDataError,
     NeutralizationValidationError,
@@ -124,7 +125,7 @@ def create_study(
     except TrainingConfigLoaderError as exc:
         raise HpoValidationError(str(exc)) from exc
 
-    config_path = request.config_path.expanduser().resolve()
+    config_path = resolve_runtime_path(request.config_path)
     if not config_path.is_file():
         raise HpoValidationError(f"hpo_config_not_found:{config_path}")
 

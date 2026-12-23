@@ -1,4 +1,6 @@
-"""Numerai command handlers."""
+"""Numerai command handlers.
+
+USAGE: uv run numereng numerai forum scrape"""
 
 from __future__ import annotations
 
@@ -9,6 +11,10 @@ from numereng import api
 from numereng.cli.common import _parse_int_value, _parse_tournament_value
 from numereng.cli.usage import USAGE
 from numereng.platform.errors import PackageError
+
+# --------------------------------------------------------------------------- #
+# Numerai command handlers
+# --------------------------------------------------------------------------- #
 
 
 def _parse_datasets_list_request(argv: Sequence[str]) -> tuple[api.NumeraiDatasetListRequest | None, str | None]:
@@ -141,7 +147,7 @@ def _parse_current_round_request(
 
 
 def _parse_forum_scrape_options(argv: Sequence[str]) -> tuple[dict[str, object] | None, str | None]:
-    output_dir = "docs/numerai/forum"
+    output_dir = "docs/numerai-community/forum"
     state_path: str | None = None
     full_refresh = False
 
@@ -316,7 +322,7 @@ def _handle_numerai_forum_command(args: Sequence[str]) -> int:
         print("forum_scrape_options_invalid", file=sys.stderr)
         return 2
 
-    output_dir = str(options.get("output_dir", "docs/numerai/forum"))
+    output_dir = str(options.get("output_dir", "docs/numerai-community/forum"))
     state_path_value = options.get("state_path")
     state_path = str(state_path_value) if isinstance(state_path_value, str) else None
     full_refresh = bool(options.get("full_refresh", False))
@@ -356,5 +362,9 @@ def handle_numerai_command(args: Sequence[str]) -> int:
     print(USAGE, file=sys.stderr)
     return 2
 
+
+# --------------------------------------------------------------------------- #
+# Public exports
+# --------------------------------------------------------------------------- #
 
 __all__ = ["handle_numerai_command"]

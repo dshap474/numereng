@@ -1,0 +1,44 @@
+/* DOM layer of the WebGPU market charts (MarketSceneChart): text, dotted guides, the
+   horizontal crosshair, the price pinned to the value axis and the vertical legend. */
+
+.numereng-gpu-overlay > .numereng-market-text {
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* ECharts' 1px dotted line: 1px dot, 1px gap. */
+.numereng-gpu-overlay > .numereng-market-rule-dotted {
+  background: repeating-linear-gradient(to bottom, currentColor 0 1px, transparent 1px 2px);
+}
+
+/* The horizontal axis pointer: 4px dash, 4px gap (--numereng-chart-crosshair-dash). */
+.numereng-gpu-overlay > .numereng-market-crosshair-y {
+  height: 1px;
+  background: repeating-linear-gradient(to right, currentColor 0 4px, transparent 4px 8px);
+  visibility: hidden;
+  z-index: var(--numereng-chart-z-mark);
+}
+
+/* The value at the crosshair on the value axis, in the tooltip's chrome. */
+.numereng-gpu-overlay > .numereng-market-pointer-label {
+  padding: 2px 6px;
+  border: 1px solid;
+  border-radius: var(--numereng-chart-radius-badge);
+  line-height: 1.2;
+  white-space: nowrap;
+  visibility: hidden;
+  z-index: var(--numereng-chart-z-mark);
+}
+
+.numereng-gpu-overlay > .numereng-market-legend {
+  display: flex;
+  flex-direction: column;
+}
+
+.numereng-market-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 1;
+  white-space: nowrap;
+}

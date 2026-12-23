@@ -1,9 +1,6 @@
-All platform and submission modules must be wired up to src/numereng/api/.
+# numereng package rules
 
-Update src/numereng/cli/ when you are finished updating API code after adding new source code.
-
-API and CLI must use folder-based domain modules (not monolithic single files):
-- API: src/numereng/api/
-- CLI: src/numereng/cli/
-
-No source file in these folders may exceed 500 lines. Split by command/domain before crossing the limit.
+- Wire every new platform or submission capability through `api/`, then expose it in `cli/`.
+- Keep `api/` and `cli/` as folders split by domain. Split a file there before it passes 500 lines.
+- After changing `config/{training,hpo}/contracts.py`, re-export the JSON schema beside it with that package's
+  `export_*_config_schema(canonical_schema_path())`. No test catches a stale schema.

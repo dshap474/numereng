@@ -1,0 +1,125 @@
+.live-runs.nui-qc6vht {
+  flex-shrink: 0;
+  max-height: min(36dvh, 320px);
+  overflow-y: auto;
+  border-bottom: 1px solid var(--color-border);
+  background: #151519;
+  font-variant-numeric: tabular-nums;
+}
+.live-heading.nui-qc6vht {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.75rem 1rem 0.25rem;
+  font-size: 12px;
+}
+.live-heading-meta.nui-qc6vht {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  font-size: 11px;
+}
+.live-ops-link.nui-qc6vht {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: #7dd3fc;
+  white-space: nowrap;
+}
+.live-ops-link.nui-qc6vht:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.live-ops-link.nui-qc6vht:focus-visible,
+.run-link.nui-qc6vht:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+.live-dot.nui-qc6vht {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #7dd3fc;
+}
+.live-dot.idle.nui-qc6vht {
+  background: var(--color-muted-foreground);
+}
+.live-dot.paused.nui-qc6vht {
+  background: #fde68a;
+}
+.live-run-list.nui-qc6vht {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+}
+.run-link.nui-qc6vht {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 32px;
+  margin-block: -0.25rem;
+}
+.run-link.nui-qc6vht:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (min-width: 768px) {
+  .live-heading.nui-qc6vht,
+  .live-content.nui-qc6vht {
+    padding-inline: 2rem;
+  }
+  .live-heading.nui-qc6vht {
+    padding-bottom: 0.375rem;
+  }
+}
+@media (max-width: 560px) {
+  .last-pulse.nui-qc6vht {
+    display: none;
+  }
+}
+progress.nui-qc6vht,
+.indeterminate-progress.nui-qc6vht {
+  border: none;
+  border-radius: 3px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.08);
+}
+progress.nui-qc6vht {
+  appearance: none;
+}
+progress.nui-qc6vht::-webkit-progress-bar {
+  background: rgb(255 255 255 / 0.08);
+}
+progress.nui-qc6vht::-webkit-progress-value {
+  background: #7dd3fc;
+}
+progress.nui-qc6vht::-moz-progress-bar {
+  background: #7dd3fc;
+}
+.indeterminate-progress.nui-qc6vht::after {
+  content: "";
+  display: block;
+  width: 30%;
+  height: 100%;
+  border-radius: inherit;
+  background: #7dd3fc;
+  animation: nui-qc6vht-live-progress 1.8s ease-in-out infinite;
+}
+.indeterminate-progress.paused.nui-qc6vht::after {
+  animation-play-state: paused;
+}
+@keyframes nui-qc6vht-live-progress {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(334%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .indeterminate-progress.nui-qc6vht::after {
+    animation: none;
+    margin-inline: auto;
+  }
+}

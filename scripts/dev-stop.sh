@@ -15,11 +15,11 @@ set -eu
 # --------------------------------------------------------------------------- #
 
 stopped=0
-if pid=$(owned_pid "$API_PID_FILE" "$ROOT_DIR" 'uvicorn viz.api:app'); then
+if pid=$(owned_pid "$API_PID_FILE" "$ROOT_DIR" 'uvicorn apps.api.serve:app'); then
 	stop_tree "$pid"
 	stopped=1
 fi
-if pid=$(owned_pid "$VITE_PID_FILE" "$VIZ_WEB" 'npm run dev'); then
+if pid=$(owned_pid "$VITE_PID_FILE" "$VIZ_WEB" 'pnpm run dev'); then
 	stop_tree "$pid"
 	stopped=1
 fi

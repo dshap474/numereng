@@ -1,0 +1,166 @@
+/**
+ * Date-range picker styles (.ui-date-range): control-shaped trigger and the
+ * popover month calendar it opens.
+ *
+ * USAGE: imported by DateRangePicker.tsx
+ */
+
+@layer numereng-components {
+  .ui-date-range {
+    position: relative;
+    align-self: stretch;
+  }
+
+  /* One ring per composite: the wrapper rings the trigger (.numereng-focus-within); while focus is
+     inside the calendar panel the focused day draws its own inset ring instead. */
+  .ui-date-range:has(.ui-date-range-panel :focus-visible) {
+    outline: none;
+  }
+
+  .ui-date-range > summary {
+    position: relative;
+    width: var(--control-height);
+    height: 100%;
+    min-height: var(--control-height);
+    justify-content: center;
+    padding: 0;
+    list-style: none;
+    cursor: pointer;
+  }
+
+  /* The trigger is a control button wearing the field recipe (see Input.css). */
+  .ui-date-range > summary.ui-button-control {
+    background: var(--color-surface-control);
+    color: var(--color-fg-primary);
+  }
+
+  .ui-date-range > summary.ui-button-control:hover {
+    background: var(--color-surface-control);
+    border-color: var(--color-border-strong);
+  }
+
+  .ui-date-range > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .ui-date-range > summary.ui-button-control:active {
+    background-image: linear-gradient(var(--color-state-pressed), var(--color-state-pressed));
+  }
+
+  .ui-date-range-dot {
+    position: absolute;
+    top: var(--space-1);
+    right: var(--space-1);
+  }
+
+  .ui-date-range-panel {
+    position: absolute;
+    z-index: var(--z-dropdown);
+    top: calc(100% + var(--space-1));
+    left: 0;
+    display: grid;
+    gap: 0.5rem;
+    width: 19.5rem;
+    margin: 0;
+    padding: var(--space-3);
+    border: 0;
+    border-radius: var(--radius-surface);
+    background: var(--color-surface-overlay);
+    box-shadow: var(--shadow-overlay);
+  }
+
+  .ui-date-range-header,
+  .ui-date-range-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .ui-date-range-header .ui-button {
+    min-width: var(--control-height-sm);
+    min-height: var(--control-height-sm);
+  }
+
+  .ui-date-range-weekdays,
+  .ui-date-range-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+  }
+
+  .ui-date-range-weekdays span {
+    display: grid;
+    place-items: center;
+    height: 1.5rem;
+    color: var(--color-fg-tertiary);
+    font-family: var(--font-sans);
+    font-size: var(--text-caption);
+    line-height: var(--text-caption--line-height);
+  }
+
+  .ui-date-range-grid {
+    user-select: none;
+  }
+
+  .ui-date-range-day {
+    display: grid;
+    place-items: center;
+    min-width: var(--control-height);
+    min-height: var(--control-height);
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-control);
+    background: transparent;
+    color: var(--color-fg-primary);
+    font-family: var(--font-sans);
+    font-size: var(--text-ui-sm);
+    line-height: var(--text-ui-sm--line-height);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+  }
+
+  .ui-date-range-day:hover,
+  .ui-date-range-day:focus-visible {
+    background: var(--color-state-hover);
+  }
+
+  /* Days tile edge to edge inside the grid, so the ring is inset. */
+  .ui-date-range-day:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: -2px;
+  }
+
+  .ui-date-range-day.outside {
+    color: var(--color-muted-foreground);
+    opacity: 0.45;
+  }
+
+  /* The band is square so it reads as one run across the week. */
+  .ui-date-range-day.in-range {
+    border-radius: 0;
+    background: var(--color-state-selected);
+  }
+
+  /* The solid edge chip replaces the wash, so it must stay square where the band
+     continues; only the outer corners of the run are rounded. */
+  .ui-date-range-day.range-edge {
+    border-radius: 0;
+    background: var(--color-fg-primary);
+    color: var(--color-surface-canvas);
+  }
+
+  .ui-date-range-day.range-start {
+    border-start-start-radius: var(--radius-control);
+    border-end-start-radius: var(--radius-control);
+  }
+
+  .ui-date-range-day.range-end {
+    border-start-end-radius: var(--radius-control);
+    border-end-end-radius: var(--radius-control);
+  }
+
+  .ui-date-range-footer {
+    min-height: var(--control-height);
+    padding-top: var(--space-1);
+    border-top: 1px solid var(--color-border-subtle);
+  }
+}

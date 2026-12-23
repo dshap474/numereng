@@ -198,12 +198,13 @@ def test_pipeline_keeps_raw_era_coverage_and_joins_before_feature_loading(
         monkeypatch.setattr(model_factory, "_resolve_model_class", lambda *args: Model)
     monkeypatch.setattr(pipeline, "load_features", lambda *args, **kwargs: ["feature_a", "feature_b"])
     monkeypatch.setattr(
-        pipeline, "load_full_data", lambda *args, **kwargs: load_full_data(*args, **kwargs, data_root=tmp_path)
+        pipeline, "load_full_data", lambda *args, **kwargs: load_full_data(*args, **{**kwargs, "data_root": tmp_path})
     )
     monkeypatch.setattr(pipeline, "resolve_fold_lazy_source_paths", lambda *args, **kwargs: paths)
     monkeypatch.setattr(pipeline, "_record_telemetry_stage", lambda *args, **kwargs: None)
     state = pipeline.TrainingPipelineState(Path("test.json"), None, None, None, None, None, None, None, None)
     state.training_client = _NoDownload()
+    state.data_root = tmp_path  # fit loaders read the run store's datasets, never the CWD default
     state.model_type = model_type
     state.dataset_scope = "train_plus_validation"
     state.x_groups = ["features", "baseline"]

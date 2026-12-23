@@ -8,7 +8,9 @@ USAGE:
 from __future__ import annotations
 
 import json
+import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import cast
 
@@ -16,7 +18,12 @@ import numpy as np
 import pandas as pd
 
 from numereng.config.datasets import is_unity
-from numereng.config.training import TrainingConfigLoaderError, load_training_config_json
+from numereng.config.training import (
+    TrainingConfigLoaderError,
+    load_training_config_json,
+    validate_training_config_payload,
+)
+from numereng.config.workspace import resolve_runtime_path, runtime_name, runtime_spelling
 from numereng.features.scoring.artifacts import PersistedScoringArtifacts, persist_scoring_artifacts
 from numereng.features.scoring.models import CanonicalScoringStage, ScoringArtifactBundle
 from numereng.features.store.layout import ensure_store_root_not_nested
@@ -63,6 +70,15 @@ def load_config(config_path: Path) -> dict[str, object]:
         raise TrainingConfigError(str(exc)) from exc
 
 
+def config_from_image(image: dict[str, object]) -> dict[str, object]:
+    """The canonical training config of a caller's already-read image of a config file (validated as load_config
+    validates the file; a fresh dump), the file never reopened."""
+    try:
+        return validate_training_config_payload(image)
+    except TrainingConfigLoaderError as exc:
+        raise TrainingConfigError(str(exc)) from exc
+
+
 def resolve_results_path(config: dict[str, object], config_path: Path, results_dir: Path) -> Path:
     """Resolve canonical run results path."""
     _ = (config, config_path)
@@ -85,7 +101,6 @@ def resolve_output_locations(
 ) -> tuple[Path, Path, Path, Path, Path]:
     """Resolve run-scoped output locations from store-root defaults/overrides."""
     output_config = _as_dict(config.get("output"), field="output")
-    data_config = _as_dict(config.get("data"), field="data")
 
     store_root = _resolve_repo_dir(
         output_dir_override or output_config.get("output_dir"),
@@ -99,16 +114,59 @@ def resolve_output_locations(
         )
     except ValueError as exc:
         raise TrainingConfigError(str(exc)) from exc
-    baselines_dir = _resolve_repo_dir(
-        output_config.get("baselines_dir") or data_config.get("baselines_dir"),
-        DEFAULT_BASELINES_DIR,
-    )
+    baselines_dir = resolve_baselines_dir(config)
 
     run_dir = store_root / "runs" / run_id
     results_dir = run_dir
     predictions_dir = run_dir / "artifacts" / "predictions"
     scoring_dir = run_dir / "artifacts" / "scoring"
     return run_dir, baselines_dir, results_dir, predictions_dir, scoring_dir
+
+
+def resolve_baselines_dir(config: dict[str, object], *, data_root: Path | None = None) -> Path:
+    """The baseline-feature directory that training, the frozen baseline identity and evaluation attachment share.
+
+    An explicitly configured `output.baselines_dir` or `data.baselines_dir` keeps its own resolution. Otherwise it is
+    `<data_root>/baselines` of the store that owns the run (the data root spelled as the fit's consumers resolve it,
+    e.g. store_datasets_root); with no data root, the process CWD default of resolve_output_locations."""
+    output_config = _as_dict(config.get("output"), field="output")
+    data_config = _as_dict(config.get("data"), field="data")
+    explicit = output_config.get("baselines_dir") or data_config.get("baselines_dir")
+    if explicit or data_root is None:
+        return _resolve_repo_dir(explicit, DEFAULT_BASELINES_DIR)
+    return Path(data_root) / "baselines"
+
+
+def baselines_dir_spelling(config: dict[str, object], *, data_root: Path | None = None) -> Path:
+    """resolve_baselines_dir's directory as it is configured, before any symlink is followed: an explicitly configured
+    directory's workspace-profile-rebased absolute spelling (runtime_spelling, an alias kept:
+    `resolve_baselines_dir(c, d) == baselines_dir_spelling(c, d).resolve()`), otherwise the very directory
+    resolve_baselines_dir returns. A holder can then pin a teacher's configured name under the configured directory
+    beside the file selected under its resolution."""
+    output_config = _as_dict(config.get("output"), field="output")
+    data_config = _as_dict(config.get("data"), field="data")
+    explicit = output_config.get("baselines_dir") or data_config.get("baselines_dir")
+    if not explicit:
+        return resolve_baselines_dir(config, data_root=data_root)
+    if not isinstance(explicit, (str, Path)):
+        raise TrainingConfigError("training_output_path_invalid_type")
+    return runtime_spelling(Path(explicit).expanduser())
+
+
+def baselines_dir_name(config: dict[str, object], *, data_root: Path | None = None) -> str:
+    """baselines_dir_spelling's directory as the kernel must look it up: an explicitly configured directory's own
+    spelling kept whole (runtime_name: profile-rebased at a legacy store component only, no `.` component, repeated
+    `/` or terminal marker normalized away), otherwise the very directory resolve_baselines_dir returns. A relative
+    teacher name is looked up under it (baseline_predictions_name), so a directory alias whose target the kernel
+    cannot reach (`missing/../dir`) reaches no teacher, as the frozen identity already judged it."""
+    output_config = _as_dict(config.get("output"), field="output")
+    data_config = _as_dict(config.get("data"), field="data")
+    explicit = output_config.get("baselines_dir") or data_config.get("baselines_dir")
+    if not explicit:
+        return os.fspath(resolve_baselines_dir(config, data_root=data_root))
+    if not isinstance(explicit, (str, Path)):
+        raise TrainingConfigError("training_output_path_invalid_type")
+    return runtime_name(explicit)
 
 
 def resolve_metrics_path(run_dir: Path) -> Path:
@@ -126,22 +184,58 @@ def resolve_runtime_snapshot_path(run_dir: Path) -> Path:
     return run_dir / "runtime.json"
 
 
-def resolve_active_benchmark_dir(*, data_root: Path = DEFAULT_DATASETS_DIR) -> Path:
-    """Resolve the canonical active-benchmark directory."""
+def _selected_root(data_root: Path, root_selected: bool) -> Path:
+    """The physical dataset root: `data_root` itself when a public entry already selected it (selecting a physical
+    `.numereng/datasets` again beside a profile-configured `db/datasets` would name the other store: selection is
+    not idempotent there), else the caller's spelling selected through the workspace profile once."""
+    return Path(data_root) if root_selected else resolve_runtime_path(data_root)
 
-    return (resolve_data_path(DEFAULT_ACTIVE_BENCHMARK_DIR, data_root=data_root)).resolve()
+
+def resolve_active_benchmark_dir(*, data_root: Path = DEFAULT_DATASETS_DIR, root_selected: bool = False) -> Path:
+    """The canonical active-benchmark directory of one dataset root: the root is resolved through the workspace
+    profile exactly once (or is already selected: `root_selected`), then joined with `baselines/active_benchmark`.
+    (Matching the default `.numereng/datasets` spelling against a configured root such as `db/datasets` nested the
+    store's datasets inside itself.)"""
+
+    relative = DEFAULT_ACTIVE_BENCHMARK_DIR.relative_to(DEFAULT_DATASETS_DIR)
+    return (_selected_root(data_root, root_selected) / relative).resolve()
+
+
+def active_benchmark_spellings(
+    *, data_root: Path = DEFAULT_DATASETS_DIR, root_selected: bool = False
+) -> tuple[Path, Path]:
+    """The active-benchmark predictions and metadata NAMES: absolute under the data root resolved exactly as
+    resolve_active_benchmark_dir resolves it, with nothing below the root followed (resolve_active_benchmark_paths is
+    exactly these, resolved), so a reader can hold the configured location to the files it selected."""
+
+    active_dir = _selected_root(data_root, root_selected) / DEFAULT_ACTIVE_BENCHMARK_DIR.relative_to(
+        DEFAULT_DATASETS_DIR
+    )
+    return active_dir / DEFAULT_ACTIVE_BENCHMARK_PREDICTIONS.name, active_dir / DEFAULT_ACTIVE_BENCHMARK_METADATA.name
+
+
+def resolve_active_benchmark_paths(
+    *, data_root: Path = DEFAULT_DATASETS_DIR, root_selected: bool = False
+) -> tuple[Path, Path]:
+    """The active-benchmark predictions parquet and metadata json, both from one resolved directory."""
+
+    active_dir = resolve_active_benchmark_dir(data_root=data_root, root_selected=root_selected)
+    return (
+        (active_dir / DEFAULT_ACTIVE_BENCHMARK_PREDICTIONS.name).resolve(),
+        (active_dir / DEFAULT_ACTIVE_BENCHMARK_METADATA.name).resolve(),
+    )
 
 
 def resolve_active_benchmark_predictions_path(*, data_root: Path = DEFAULT_DATASETS_DIR) -> Path:
     """Resolve the canonical active-benchmark predictions parquet path."""
 
-    return (resolve_active_benchmark_dir(data_root=data_root) / DEFAULT_ACTIVE_BENCHMARK_PREDICTIONS.name).resolve()
+    return resolve_active_benchmark_paths(data_root=data_root)[0]
 
 
 def resolve_active_benchmark_metadata_path(*, data_root: Path = DEFAULT_DATASETS_DIR) -> Path:
     """Resolve the canonical active-benchmark metadata json path."""
 
-    return (resolve_active_benchmark_dir(data_root=data_root) / DEFAULT_ACTIVE_BENCHMARK_METADATA.name).resolve()
+    return resolve_active_benchmark_paths(data_root=data_root)[1]
 
 
 def resolve_run_manifest_path(run_dir: Path) -> Path:
@@ -171,27 +265,32 @@ def resolve_resolved_config_path(run_dir: Path) -> Path:
 
 def resolve_data_path(path: str | Path | None, *, data_root: Path = DEFAULT_DATASETS_DIR) -> Path:
     """Resolve one data path relative to default dataset root."""
+    return data_path_spelling(path, data_root=data_root).resolve()
+
+
+def data_path_spelling(path: str | Path | None, *, data_root: Path = DEFAULT_DATASETS_DIR) -> Path:
+    """The absolute spelling resolve_data_path reads, with the symlinks it names kept (`resolve_data_path(p) ==
+    data_path_spelling(p).resolve()`): a reader holding the resolved file can pin the name it was given beside it."""
     if path is None:
         raise TrainingDataError("training_data_path_missing")
 
     candidate = Path(path).expanduser()
     if candidate.is_absolute():
-        return candidate.resolve()
+        return runtime_spelling(candidate)
 
-    data_root_resolved = data_root.expanduser().resolve()
+    data_root_resolved = resolve_runtime_path(data_root)
     data_root_suffix = data_root.parts[-2:] if len(data_root.parts) >= 2 else data_root.parts
     if data_root_suffix and candidate.parts[: len(data_root_suffix)] == data_root_suffix:
         if len(candidate.parts) > len(data_root_suffix):
             remainder = Path(*candidate.parts[len(data_root_suffix) :])
         else:
             remainder = Path()
-        return (data_root_resolved / remainder).resolve()
+        return data_root_resolved / remainder
 
-    candidate_resolved = candidate.resolve()
-    if candidate_resolved.is_relative_to(data_root_resolved):
-        return candidate_resolved
+    if candidate.resolve().is_relative_to(data_root_resolved):
+        return candidate.absolute()
 
-    return (data_root_resolved / candidate).resolve()
+    return data_root_resolved / candidate
 
 
 def resolve_data_version_root(
@@ -199,9 +298,11 @@ def resolve_data_version_root(
     data_root: Path = DEFAULT_DATASETS_DIR,
     data_version: str,
     dataset_variant: str = DEFAULT_DATASET_VARIANT,
+    root_selected: bool = False,
 ) -> Path:
-    """Resolve dataset-version directory for one data variant."""
-    resolved_root = data_root.expanduser().resolve()
+    """Resolve dataset-version directory for one data variant (`root_selected`: `data_root` is the physical directory
+    a public entry already selected, used as is)."""
+    resolved_root = _selected_root(data_root, root_selected)
     if dataset_variant in _SUPPORTED_DATASET_VARIANTS:
         return (resolved_root / data_version).resolve()
     raise TrainingConfigError("training_data_dataset_variant_invalid")
@@ -224,7 +325,7 @@ def resolve_derived_dataset_path(
     filename: str,
 ) -> Path:
     """Resolve path for locally-derived dataset artifacts outside canonical dataset cache."""
-    data_root_resolved = data_root.expanduser().resolve()
+    data_root_resolved = resolve_runtime_path(data_root)
     if data_root_resolved.name == "datasets":
         derived_root = data_root_resolved.parent / "cache" / "derived_datasets"
     else:
@@ -269,8 +370,12 @@ def load_features(
             metadata = json.load(f)
     except json.JSONDecodeError as exc:
         raise TrainingDataError("training_features_json_invalid") from exc
+    return feature_set_columns(metadata, feature_set)
 
-    feature_sets = metadata.get("feature_sets")
+
+def feature_set_columns(metadata: object, feature_set: str) -> list[str]:
+    """The columns of one named feature set in a decoded features.json payload."""
+    feature_sets = metadata.get("feature_sets") if isinstance(metadata, dict) else None
     if not isinstance(feature_sets, dict):
         raise TrainingDataError("training_features_json_missing_feature_sets")
 
@@ -417,14 +522,61 @@ def resolve_fold_lazy_source_paths(
     raise TrainingConfigError("training_data_dataset_scope_invalid")
 
 
+def _era_bound_key(value: object) -> int | str:
+    """Normalize date/Timestamp/ISO-datetime string/integer era labels consistently for bound comparisons."""
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return _era_sort_key(str(isoformat())[:10])
+    if isinstance(value, str):
+        stripped = value.strip()
+        if len(stripped) > 10 and stripped[4:5] == "-" and stripped[7:8] == "-" and stripped[10:11] in {"T", " "}:
+            return _era_sort_key(stripped[:10])
+    return _era_sort_key(value)
+
+
+def _filter_eras_by_bounds(
+    eras: Sequence[object],
+    *,
+    min_era: str | None = None,
+    max_era: str | None = None,
+) -> list[object]:
+    """Filter chronological era labels inclusively to `[min_era, max_era]` using normalized sort keys."""
+    if min_era is None and max_era is None:
+        return list(eras)
+    min_key = _era_bound_key(min_era) if min_era is not None else None
+    max_key = _era_bound_key(max_era) if max_era is not None else None
+    if min_key is not None and max_key is not None:
+        if type(min_key) is not type(max_key):
+            raise TrainingConfigError("training_data_era_bounds_unorderable")
+        if min_key > max_key:  # type: ignore[operator]
+            raise TrainingConfigError("training_data_era_bounds_invalid")
+    filtered: list[object] = []
+    for era in eras:
+        key = _era_bound_key(era)
+        if min_key is not None:
+            if type(key) is not type(min_key):
+                raise TrainingConfigError("training_data_era_bounds_unorderable")
+            if key < min_key:  # type: ignore[operator]
+                continue
+        if max_key is not None:
+            if type(key) is not type(max_key):
+                raise TrainingConfigError("training_data_era_bounds_unorderable")
+            if key > max_key:  # type: ignore[operator]
+                continue
+        filtered.append(era)
+    return filtered
+
+
 def list_lazy_source_eras(
     source_paths: tuple[Path, ...],
     *,
     era_col: str,
     target_col: str | None = None,
     include_validation_only: bool = True,
+    min_era: str | None = None,
+    max_era: str | None = None,
 ) -> list[object]:
-    """Return sorted unique eras from lazy parquet sources."""
+    """Return sorted unique eras from lazy parquet sources, optionally bounded to `[min_era, max_era]`."""
     frame = read_training_parquet(
         [
             (path, _resolve_source_validation_filter(path, include_validation_only=include_validation_only))
@@ -436,7 +588,8 @@ def list_lazy_source_eras(
     )
     if era_col not in frame.columns:
         return []
-    return sorted(set(frame[era_col].tolist()), key=_era_sort_key)
+    ordered = sorted(set(frame[era_col].tolist()), key=_era_sort_key)
+    return _filter_eras_by_bounds(ordered, min_era=min_era, max_era=max_era)
 
 
 # --------------------------------------------------------------------------- #
@@ -457,8 +610,11 @@ def load_fold_data_lazy(
     target_col: str | None = None,
     feature_storage_dir: Path | None = None,
     labeled_only: bool = False,
+    exact_columns: Sequence[str] = (),
 ) -> pd.DataFrame:
-    """Load one fold with bounded decoding and one final feature allocation."""
+    """Load one fold with bounded decoding and one final feature allocation. `exact_columns` keep their stored values
+    (read_training_parquet: decoded from their Parquet type alone), for a caller that compares stored values; every
+    other read is unchanged."""
     if not eras:
         return pd.DataFrame(columns=columns)
 
@@ -476,6 +632,7 @@ def load_fold_data_lazy(
         id_col=id_col,
         feature_storage_dir=feature_storage_dir,
         labeled_only=labeled_only,
+        exact_columns=exact_columns,
     )
 
     return _restore_id_column(merged, id_col)
@@ -494,6 +651,8 @@ def load_full_data(
     *,
     data_root: Path = DEFAULT_DATASETS_DIR,
     metadata_only: bool = False,
+    min_era: str | None = None,
+    max_era: str | None = None,
 ) -> pd.DataFrame:
     """Load selected columns directly into their final combined feature storage."""
     extra_cols = extra_cols or []
@@ -529,16 +688,33 @@ def load_full_data(
     else:
         raise TrainingConfigError("training_data_dataset_scope_invalid")
 
+    bounded_eras: list[object] | None = None
+    if min_era is not None or max_era is not None:
+        era_frame = read_training_parquet(
+            source_specs,
+            columns=[era_col],
+            era_col=era_col,
+            target_col=target_col,
+        )
+        ordered_eras = (
+            sorted(set(era_frame[era_col].tolist()), key=_era_sort_key) if era_col in era_frame.columns else []
+        )
+        bounded_eras = _filter_eras_by_bounds(ordered_eras, min_era=min_era, max_era=max_era)
+        if not bounded_eras:
+            raise TrainingDataError("training_data_era_bounds_empty")
+
     frame = read_training_parquet(
         source_specs,
         columns=projected_columns,
         era_col=era_col,
+        eras=bounded_eras,
         required_columns=[era_col, target_col, *features],
         target_col=target_col,
+        id_col=id_col,
     )
 
-    # Upstream Numerai parquets persist `id` as the pandas index, so a projected
-    # read can succeed while leaving `id` out of the columns; restore it either way.
+    # Upstream Numerai parquets persist `id` as the pandas index; the reader copies it to the id column per source
+    # (a mixed train/validation layout keeps every id). A source without the id leaves it to the index fallback.
     return _restore_id_column(frame, id_col)
 
 
@@ -652,8 +828,7 @@ def seed_active_benchmark(
 
     active_dir = resolve_active_benchmark_dir(data_root=data_root)
     active_dir.mkdir(parents=True, exist_ok=True)
-    predictions_dest = resolve_active_benchmark_predictions_path(data_root=data_root)
-    metadata_dest = resolve_active_benchmark_metadata_path(data_root=data_root)
+    predictions_dest, metadata_dest = resolve_active_benchmark_paths(data_root=data_root)
     predictions_dest.write_bytes(source_predictions.read_bytes())
     metadata_payload = json.loads(source_metadata.read_text(encoding="utf-8"))
     if not isinstance(metadata_payload, dict):
@@ -685,7 +860,7 @@ def save_run_manifest(manifest: dict[str, object], manifest_path: Path) -> None:
 
 def _resolve_repo_dir(path: object, default: Path) -> Path:
     if not path:
-        return default.resolve()
+        return resolve_runtime_path(default)
 
     if isinstance(path, Path):
         candidate = path.expanduser()
@@ -695,9 +870,9 @@ def _resolve_repo_dir(path: object, default: Path) -> Path:
         raise TrainingConfigError("training_output_path_invalid_type")
 
     if candidate.is_absolute():
-        return candidate.resolve()
+        return resolve_runtime_path(candidate)
 
-    return candidate.resolve()
+    return resolve_runtime_path(candidate)
 
 
 def _safe_download(client: TrainingDataClient, *, filename: str, dest_path: str) -> None:

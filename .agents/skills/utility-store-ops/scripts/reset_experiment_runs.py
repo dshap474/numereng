@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from numereng.config.workspace import resolve_runtime_root
 from numereng.features.experiments import service as experiment_service
 from numereng.features.training.run_lock import RUN_LOCK_FILENAME, is_lock_payload_active, read_run_lock
 
@@ -125,7 +126,7 @@ def detect_active_writers() -> list[str]:
 
 def ensure_paths(workspace_root_raw: str) -> StorePaths:
     workspace_root = Path(workspace_root_raw).expanduser().resolve()
-    store_root = workspace_root / ".numereng"
+    store_root = resolve_runtime_root(workspace_root)
     return StorePaths(
         workspace_root=workspace_root,
         store_root=store_root,
@@ -624,23 +625,28 @@ def mutate(paths: StorePaths, scope: Scope, preserve_policy: str) -> dict[str, A
     rewritten_docs = 0
     for experiment_id in scope.experiment_ids:
         manifest_path = paths.experiments_dir / experiment_id / "experiment.json"
-        manifest = load_json_mapping(manifest_path)
-        if not manifest:
+        if not load_json_mapping(manifest_path):
             continue
 
-        manifest["status"] = "draft"
-        manifest["runs"] = []
-        manifest["champion_run_id"] = None
-        manifest["updated_at"] = now
-        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True), encoding="utf-8")
+        def reset(manifest: dict[str, object]) -> bool:
+            manifest["status"] = "draft"
+            manifest["runs"] = []
+            manifest["champion_run_id"] = None
+            manifest["updated_at"] = now
+            return True
+
+        # The application's one conditional manifest update (under the experiment's manifest lock, applied to the
+        # latest image, reindexed after the write): a concurrent metadata merge is kept, never overwritten by a whole
+        # image read earlier.
+        _, manifest = experiment_service._update_manifest(
+            paths.store_root, experiment_id, reset, manifest_path=manifest_path
+        )
         updated_manifests += 1
 
         if preserve_policy == PRESERVE_ONLY_CONFIGS:
             doc_path = manifest_path.parent / "EXPERIMENT.md"
             doc_path.write_text(render_experiment_doc(manifest), encoding="utf-8")
             rewritten_docs += 1
-
-        experiment_service._index_experiment_manifest(paths.store_root, manifest)
 
     conn.close()
 

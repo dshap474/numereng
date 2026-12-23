@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from numereng.api._contracts_viz import VizAppRequest
+from numereng.api._contracts.viz import VizAppRequest
 from numereng.platform.errors import PackageError
 
 

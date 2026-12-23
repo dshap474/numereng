@@ -2,7 +2,7 @@
 -- Edit VALUES lists before running.
 
 -- Example:
--- sqlite3 .numereng/numereng.db < .agents/skills/utility-store-ops/assets/sql/impact-queries.sql
+-- sqlite3 <store>/numereng.db < .agents/skills/utility-store-ops/assets/sql/impact-queries.sql
 
 WITH
   target_experiments(experiment_id) AS (

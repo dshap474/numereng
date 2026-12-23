@@ -13,8 +13,8 @@ surface.
 - `experiments/<experiment_id>/run_scripts/*`
 - optional `experiments/<experiment_id>/analysis/`
 - optional `experiments/<experiment_id>/deployment/<deployment_id>/`
-- `.numereng/runs/<run_id>/`
-- `.numereng/numereng.db`
+- `<store>/runs/<run_id>/`
+- `<store>/numereng.db`
 
 ## Manifest Expectations
 
@@ -25,7 +25,7 @@ surface.
 - `EXPERIMENT.md` is the durable narrative for findings, decisions, anti-patterns, and next steps.
 - `EXPERIMENT.pack.md` is a generated snapshot that embeds `EXPERIMENT.md` plus one dashboard-aligned scalar run-metrics table; it excludes per-era/time-series metrics.
 - Optional `analysis/` and `deployment/<deployment_id>/` areas hold experiment-local decision evidence and handoff artifacts. Load `references/experiment-local-artifacts.md` for that contract.
-- Use `experiment-finalize` for completed-report rewrite and pack rendering once scoring artifacts are complete.
+- Update `EXPERIMENT.md` and run `numereng experiment pack --id <id>` once scoring artifacts are complete.
 
 ## Valid Command Families
 

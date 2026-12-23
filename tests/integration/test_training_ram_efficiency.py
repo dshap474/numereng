@@ -213,7 +213,7 @@ def test_run_training_materialized_smoke_indexes_and_writes_artifacts(
     monkeypatch.setattr(
         training_pipeline_module,
         "load_features",
-        lambda client, data_version, feature_set, dataset_variant="non_downsampled": dataset.features,
+        lambda client, data_version, feature_set, dataset_variant="non_downsampled", data_root=None: dataset.features,
     )
 
     response = api_module.run_training(
@@ -297,7 +297,7 @@ def test_run_training_defaults_post_training_scoring_to_none(
     monkeypatch.setattr(
         training_pipeline_module,
         "load_features",
-        lambda client, data_version, feature_set, dataset_variant="non_downsampled": dataset.features,
+        lambda client, data_version, feature_set, dataset_variant="non_downsampled", data_root=None: dataset.features,
     )
 
     response = api_module.run_training(
@@ -394,7 +394,7 @@ def test_parallel_memmap_outputs_match_single_worker(
     monkeypatch.setattr(
         training_pipeline_module,
         "load_features",
-        lambda client, data_version, feature_set, dataset_variant="non_downsampled": dataset.features,
+        lambda client, data_version, feature_set, dataset_variant="non_downsampled", data_root=None: dataset.features,
     )
 
     config_single_path = tmp_path / "train_single.json"

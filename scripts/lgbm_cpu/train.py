@@ -26,6 +26,8 @@ import guard
 import native_runtime
 import psutil
 
+from numereng.config.workspace import resolve_runtime_root
+
 NATIVE_RUNTIME = native_runtime.activate()
 
 for key in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
@@ -99,7 +101,7 @@ def source_inventory():
     features = load_json(SOURCE / "features.json")["feature_sets"]["all"]
     assert len(features) == len(set(features)) and features
     path = Path(config["data"]["benchmark_source"]["predictions_path"])
-    benchmark = path if path.is_absolute() else ROOT / ".numereng/datasets" / path
+    benchmark = path if path.is_absolute() else resolve_runtime_root(ROOT) / "datasets" / path
     paths = [*SOURCES, SOURCE / "features.json", benchmark, SOURCE / "meta_model.parquet"]
     code = sorted((ROOT / "src/numereng").rglob("*.py")) + sorted(SCRIPT.parent.glob("*.py"))
     receipt = {
@@ -477,12 +479,12 @@ def canonical_run():
     manifest = load_json(EXP / "experiment.json")
     matching = []
     for rid in manifest["runs"]:
-        run = load_json(ROOT / ".numereng/runs" / rid / "run.json")
+        run = load_json(resolve_runtime_root(ROOT) / "runs" / rid / "run.json")
         if Path(run["config"]["path"]).name == ARGS.config.name:
             matching.append(rid)
     assert len(matching) == 1, "Ambiguous completed run identity"
     save("training-complete.json", {"run_id": matching[0], "at": guard.now()})
-    scoring.score_run(run_id=matching[0], store_root=ROOT / ".numereng", stage="post_training_core")
+    scoring.score_run(run_id=matching[0], store_root=resolve_runtime_root(ROOT), stage="post_training_core")
     save(
         "result.json",
         {
@@ -624,7 +626,7 @@ def supervise():
     import msvcrt
 
     # One bounded training job per checkout, including different experiments.
-    lock_path = ROOT / ".numereng/lgbm-cpu.lock"
+    lock_path = resolve_runtime_root(ROOT) / "lgbm-cpu.lock"
     with lock_path.open("a+b") as lock:
         lock.seek(0)
         if not lock.read(1):
@@ -714,12 +716,12 @@ def main():
         parser.error("This guarded CPU workflow requires Windows")
     ARGS.config = ARGS.config.resolve()
     EXP = ARGS.config.parent.parent
-    assert ARGS.config.parent.name == "configs" and EXP.parent == ROOT / ".numereng/experiments"
+    assert ARGS.config.parent.name == "configs" and EXP.parent == resolve_runtime_root(ROOT) / "experiments"
     from numereng.config.training import load_training_config_json
 
     config = load_training_config_json(ARGS.config)
     validate_config(config)
-    SOURCE = ROOT / ".numereng/datasets" / config["data"]["data_version"]
+    SOURCE = resolve_runtime_root(ROOT) / "datasets" / config["data"]["data_version"]
     SOURCES = (SOURCE / "train.parquet", SOURCE / "validation.parquet")
     TARGET = config["data"]["target_col"]
     assert (ARGS.score_era_start is None) == (ARGS.score_era_end is None)

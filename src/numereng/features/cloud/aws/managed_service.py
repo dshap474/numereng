@@ -15,6 +15,7 @@ from typing import Literal, cast
 
 from numereng.config.cloud import get_sagemaker_runtime_image
 from numereng.config.training import TrainingConfigLoaderError, load_training_config_json
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.cloud.aws.adapters import (
     BatchAdapter,
     BatchJobSpec,
@@ -125,7 +126,7 @@ class CloudAwsManagedService:
                     allow_legacy_cloud=True,
                 )
         except ValueError as exc:
-            resolved = resolve_path(state_path) if state_path is not None else Path(request.store_root).resolve()
+            resolved = resolve_path(state_path) if state_path is not None else resolve_runtime_path(request.store_root)
             if resolved.suffix.lower() != ".json":
                 raise CloudAwsError(f"aws_state_path_extension_invalid:{resolved}") from exc
             raise CloudAwsError(str(exc)) from exc
@@ -1010,7 +1011,7 @@ class CloudAwsManagedService:
             prefix = f"{src_prefix}/"
         keys = self._s3(region).list_keys(src_bucket, prefix)
 
-        store_root_path = Path(request.store_root).expanduser().resolve()
+        store_root_path = resolve_runtime_path(request.store_root)
         output_root = self._resolve_pull_output_dir(
             output_dir=request.output_dir,
             run_id=run_id,
@@ -1095,7 +1096,7 @@ class CloudAwsManagedService:
         region = self._resolve_region(request.region, state)
         bucket = self._resolve_bucket(request.bucket, state)
 
-        store_root_path = Path(request.store_root).expanduser().resolve()
+        store_root_path = resolve_runtime_path(request.store_root)
         output_root = self._resolve_pull_output_dir(
             output_dir=request.output_dir,
             run_id=run_id,
@@ -1345,7 +1346,7 @@ class CloudAwsManagedService:
         if config_path.startswith("s3://"):
             return config_path
 
-        path = Path(config_path).expanduser().resolve()
+        path = resolve_runtime_path(config_path)
         if not path.is_file():
             raise CloudAwsError(f"config path does not exist: {path}")
 
@@ -1452,7 +1453,7 @@ def _parse_s3_uri(uri: str, *, default_bucket: str) -> tuple[str, str] | None:
 
 def _infer_experiment_id_from_config_path(config_path: str, *, store_root: str) -> str | None:
     path = Path(config_path).expanduser()
-    store_root_path = Path(store_root).expanduser().resolve()
+    store_root_path = resolve_runtime_path(store_root)
     workspace_root = resolve_workspace_layout_from_store_root(store_root_path).workspace_root
     if not path.is_absolute():
         path = (workspace_root / path).resolve()
@@ -1565,7 +1566,7 @@ def _extract_run_tarball(*, archive_path: Path, store_root: Path) -> tuple[list[
     same_hash_existing_run_ids: list[str] = []
     warnings: list[str] = []
     seen_run_ids: set[str] = set()
-    root = store_root.resolve()
+    root = resolve_runtime_path(store_root)
     cloud_tmp_root = (root / "cloud").resolve()
     cloud_tmp_root.mkdir(parents=True, exist_ok=True)
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.cloud.modal.contracts import (
     ModalRuntimePayload,
     ModalRuntimeResult,
@@ -49,7 +50,7 @@ def build_runtime_payload_from_config(
     embargo_eras: int | None = None,
 ) -> ModalRuntimePayload:
     """Build runtime payload from one local config path."""
-    resolved_config_path = Path(config_path).expanduser().resolve()
+    resolved_config_path = resolve_runtime_path(config_path)
     if not resolved_config_path.is_file():
         raise FileNotFoundError(f"config_path_not_found:{resolved_config_path}")
     return ModalRuntimePayload(

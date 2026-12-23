@@ -1,4 +1,6 @@
-"""Deterministic Discourse forum scraper for Numerai markdown exports."""
+"""Deterministic Discourse forum scraper for Numerai markdown exports.
+
+USAGE: scrape_forum_posts(output_dir="docs/numerai-community/forum")"""
 
 from __future__ import annotations
 
@@ -16,6 +18,10 @@ from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from numereng.platform.errors import ForumScraperError
+
+# --------------------------------------------------------------------------- #
+# Forum scraper
+# --------------------------------------------------------------------------- #
 
 _POSTS_ENDPOINT = "/posts.json"
 _POSTS_DIRNAME = "posts"
@@ -38,7 +44,7 @@ FetchPostsPageFn = Callable[[int | None], Sequence[PostPayload]]
 
 def scrape_forum_posts(
     *,
-    output_dir: str | Path = "docs/numerai/forum",
+    output_dir: str | Path = "docs/numerai-community/forum",
     state_path: str | Path | None = None,
     full_refresh: bool = False,
     base_url: str = _DEFAULT_BASE_URL,
@@ -763,5 +769,9 @@ def _coerce_int(value: object) -> int | None:
 def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
+
+# --------------------------------------------------------------------------- #
+# Public exports
+# --------------------------------------------------------------------------- #
 
 __all__ = ["scrape_forum_posts"]

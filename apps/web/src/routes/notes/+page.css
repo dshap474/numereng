@@ -1,0 +1,64 @@
+/* --------------------------------------------------------------------------- */
+/* Retain the reading surface while an uncached document arrives */
+/* --------------------------------------------------------------------------- */
+.reader-prose.nui-cdwcqh {
+  transition: opacity 120ms var(--ease-out);
+}
+.reader-prose-wide.nui-cdwcqh {
+  max-width: 100%;
+}
+.reader-prose-loading.nui-cdwcqh {
+  pointer-events: none;
+  transition-delay: 120ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .reader-prose.nui-cdwcqh {
+    transition: none;
+  }
+}
+
+/* --------------------------------------------------------------------------- */
+/* Offscreen blocks skip style and layout until scrolled near, so opening a */
+/* long document lays out one screen. Placeholder heights are the mean */
+/* rendered height of each block type across the pinned notes, so the */
+/* scrollbar is close to right before blocks render. */
+/* --------------------------------------------------------------------------- */
+.reader-prose.nui-cdwcqh .raw-html
+  > :is(p, h1, h2, h3, h4, h5, h6, pre, blockquote, hr, ul, ol, .md-table-wrap) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 4.5rem;
+}
+.reader-prose.nui-cdwcqh .raw-html > :is(h1, h2, h3, h4, h5, h6) {
+  contain-intrinsic-size: auto 1.125rem;
+}
+.reader-prose.nui-cdwcqh .raw-html > hr {
+  contain-intrinsic-size: auto 1px;
+}
+.reader-prose.nui-cdwcqh .raw-html > :is(ul, ol) {
+  contain-intrinsic-size: auto 13.5rem;
+}
+.reader-prose.nui-cdwcqh .raw-html > .md-table-wrap {
+  contain-intrinsic-size: auto 66rem;
+}
+/* Containment keeps the last item's trailing margins inside the list, where */
+/* they would otherwise collapse into the list's own bottom margin. */
+.reader-prose.nui-cdwcqh .raw-html > :is(ul, ol) > li:last-child,
+.reader-prose.nui-cdwcqh .raw-html > :is(ul, ol) > li:last-child > :last-child,
+.reader-prose.nui-cdwcqh .raw-html > :is(ul, ol) > li:last-child > :last-child > :last-child,
+.reader-prose.nui-cdwcqh
+  .raw-html
+  > :is(ul, ol)
+  > li:last-child
+  > :last-child
+  > :last-child
+  > :last-child,
+.reader-prose.nui-cdwcqh
+  .raw-html
+  > :is(ul, ol)
+  > li:last-child
+  > :last-child
+  > :last-child
+  > :last-child
+  > :last-child {
+  margin-bottom: 0;
+}

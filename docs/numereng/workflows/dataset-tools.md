@@ -24,7 +24,10 @@ For one `data_version`, numereng writes the derived downsampled artifacts under:
 - `.numereng/datasets/<data_version>/downsampled_full.parquet`
 - `.numereng/datasets/<data_version>/downsampled_full_benchmark_models.parquet`
 
-These are derived from the canonical non-downsampled dataset files under the same data-version root.
+These are derived from `train.parquet`, `validation.parquet`,
+`train_benchmark_models.parquet`, and `validation_benchmark_models.parquet` under
+the same data-version root. Existing source files are reused; missing sources
+are downloaded through Numerai before building the derived artifacts.
 
 ## When To Use It
 
@@ -34,7 +37,11 @@ These are derived from the canonical non-downsampled dataset files under the sam
 
 ## High-Risk Gotchas
 
-- this command does not download Numerai datasets for you; the required source parquet files must already exist locally
+- missing Classic source files trigger downloads; run on the dataset-owning host
+  with the required access and disk space
+- Unity v6 downsampling is unsupported and fails before directory creation or downloads
+- the default selection retains every fourth era with offset zero; use the explicit
+  step/offset options to change it
 - the public quantization commands are removed; `build-downsampled-full` is the supported path
 - if you want a clean rebuild of the derived artifact, use `--rebuild`
 

@@ -1,5 +1,0 @@
-name: "numereng::ExperimentKaggleGmWorkflow"
-
-interface:
-  display_name: "numereng::ExperimentKaggleGmWorkflow"
-  default_prompt: "Use $numereng::experiment-kaggle-gm-workflow to develop a tournament-ready Numerai model through the seven-phase workflow."

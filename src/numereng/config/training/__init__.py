@@ -8,6 +8,7 @@ from numereng.config.training.loader import (
     ensure_json_config_uri,
     export_training_config_schema,
     load_training_config_json,
+    validate_training_config_payload,
 )
 
 __all__ = [
@@ -18,5 +19,6 @@ __all__ = [
     "ensure_json_config_uri",
     "export_training_config_schema",
     "load_training_config_json",
+    "validate_training_config_payload",
     "PostTrainingScoringPolicy",
 ]

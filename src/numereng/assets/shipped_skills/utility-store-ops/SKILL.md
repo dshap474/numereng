@@ -1,11 +1,21 @@
 ---
-name: utility-store-ops
+name: numereng::utility-store-ops
 description: "Use for numereng store maintenance, including drift diagnosis, experiment-linked run cleanup/reset, store reindex, and postcondition verification with strict safety gates."
 user-invocable: true
 argument-hint: "<store operation intent> (e.g., reset experiment runs, diagnose store drift, reindex one run)"
 ---
 
 # Store Ops
+
+Resolve `<store>` from the workspace profile before using the paths below:
+
+```bash
+uv run python -c 'from numereng.config.workspace import resolve_runtime_root; print(resolve_runtime_root())'
+```
+
+`<store>` is the configured runtime root. Unconfigured public workspaces default to
+`.numereng/`. Experiment-relative paths are relative to that store.
+
 
 Canonical skill for safe maintenance of numereng local store state.
 
@@ -65,12 +75,7 @@ Out of scope:
 | End-to-end operation procedures | `references/core-workflows.md` |
 | Confirmation flow, guardrails, abort conditions | `references/safety-and-guardrails.md` |
 
-If a task spans multiple domains, load each relevant reference and avoid unrelated files.
-
-Explicit path gates:
-- If task involves store shape/table dependencies, load `references/store-layout-and-schema.md`.
-- If task involves execution sequencing, load `references/core-workflows.md`.
-- If task involves safety decisions or abort logic, load `references/safety-and-guardrails.md`.
+Load only the references relevant to the task and avoid unrelated files.
 
 ## Asset Usage Guide
 
@@ -83,12 +88,6 @@ Explicit path gates:
 | SQL delete-order reference | `assets/sql/reset-experiment-template.sql` |
 | Process preflight check | `assets/bash/preflight-checks.sh` |
 | Post-operation validation | `assets/bash/verification-checks.sh` |
-
-Explicit path gates:
-- If task needs impact preview before mutation, use `scripts/collect_store_impact.py`.
-- If task resets one or more explicit run IDs, use `scripts/reset_runs.py`.
-- If task resets experiment-linked run state, use `scripts/reset_experiment_runs.py`.
-- If task needs shell-level preflight/verification bundles, use `assets/bash/preflight-checks.sh` and `assets/bash/verification-checks.sh`.
 
 ## Core Workflow
 
@@ -174,7 +173,18 @@ Optional destructive policies:
 - `--preserve-policy preserve_only_configs`
 - `--preserve-policy hard_wipe_experiment_dirs`
 
-### 6) Verification
+### 6) Read-Only Disk Usage Survey
+
+When asked for a cleanup report or disk usage survey, inspect sizes read-only (never delete without dry-run impact + explicit confirmation):
+
+```bash
+du -sh <store>/* 2>/dev/null || true
+du -sh <store>/runs/* 2>/dev/null | sort -hr | head -20
+```
+
+Classify artifacts before recommending pruning: **protected** (active/prospective experiments, deployed packages, frozen controls, live submissions), **prunable predictions** (use `numereng store prune-predictions ...` dry-run first), and **disposable caches/scratch** (`<store>/cache/`, `<store>/tmp/`).
+
+### 7) Verification
 
 ```bash
 numereng experiment details --id <experiment_id> --format json

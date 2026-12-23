@@ -1,0 +1,32 @@
+/**
+ * Host stylesheet for the numereng-ui standalone example: the cascade-layer order, Tailwind,
+ * and the kit's tokens + base styles. Nothing else; every recipe comes from numereng-ui.
+ *
+ * USAGE: imported once from main.tsx.
+ */
+
+@layer theme, base, numereng-components, numereng-variants, components, utilities, numereng-motion;
+
+@import "tailwindcss";
+@import "numereng-ui/styles.css";
+
+/* Light scheme for the engine comparison page: the kit ships dark tokens only, so the
+   example overrides the host roles the chart bridges read (NUMERENG_LIGHT_THEME values). */
+:root[data-example-scheme="light"] {
+  --color-surface-sunken: hsl(214 20% 94%);
+  --color-surface-canvas: hsl(214 20% 97%);
+  --color-surface-raised: hsl(0 0% 100%);
+  --color-surface-control: hsl(214 16% 95%);
+  --color-surface-overlay: hsl(0 0% 100%);
+  --color-fg-primary: hsl(214 18% 16%);
+  --color-fg-secondary: hsl(214 12% 30%);
+  --color-fg-tertiary: hsl(214 12% 38%);
+  --color-border-subtle: rgb(0 0 0 / 0.06);
+  --color-border: hsl(214 14% 72%);
+  --color-border-strong: hsl(214 12% 64%);
+  --color-state-hover: rgb(0 0 0 / 0.05);
+  --color-state-pressed: rgb(0 0 0 / 0.1);
+  --color-state-selected: rgb(0 0 0 / 0.08);
+  --color-chart-grid: hsl(214 14% 93%);
+  --color-chart-crosshair: hsl(214 12% 64%);
+}

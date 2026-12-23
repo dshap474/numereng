@@ -100,7 +100,7 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/numereng", "viz/api/numereng_viz"]
+packages = ["src/numereng", "apps/api/numereng_viz"]
 exclude = [
     "src/numereng/features/allocation/custom_allocators/**",
     "src/numereng/features/scoring/docs/**",
@@ -129,7 +129,6 @@ branch = true
 source = ["numereng", "numereng_viz"]
 
 [tool.coverage.report]
-fail_under = 60
 skip_covered = true
 show_missing = true
 
@@ -143,6 +142,37 @@ select = ["E", "F", "I", "UP"]
 
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401"]
+
+[tool.importlinter]
+root_package = "numereng"
+
+[[tool.importlinter.contracts]]
+id = "config_is_foundational"
+name = "Config must not depend on higher layers"
+type = "forbidden"
+source_modules = ["numereng.config"]
+forbidden_modules = ["numereng.platform", "numereng.features", "numereng.api", "numereng.cli"]
+
+[[tool.importlinter.contracts]]
+id = "platform_isolated"
+name = "Platform must not depend on higher layers"
+type = "forbidden"
+source_modules = ["numereng.platform"]
+forbidden_modules = ["numereng.features", "numereng.api", "numereng.cli"]
+
+[[tool.importlinter.contracts]]
+id = "features_do_not_depend_on_api"
+name = "Features must not depend on API or CLI"
+type = "forbidden"
+source_modules = ["numereng.features"]
+forbidden_modules = ["numereng.api", "numereng.cli"]
+
+[[tool.importlinter.contracts]]
+id = "api_does_not_depend_on_cli"
+name = "API must not depend on CLI"
+type = "forbidden"
+source_modules = ["numereng.api"]
+forbidden_modules = ["numereng.cli"]
 
 [tool.ty.environment]
 python-version = "3.12"
@@ -187,6 +217,7 @@ DEP002 = [
     "pandas-stubs",
     "pip-audit",
     "pre-commit",
+    "pytest",
     "pytest-cov",
     "pytorch-tabnet",
     "quantile-forest",

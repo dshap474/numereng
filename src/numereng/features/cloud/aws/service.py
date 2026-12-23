@@ -11,6 +11,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.cloud.aws.adapters import (
     Ec2Adapter,
     IamAdapter,
@@ -323,7 +324,7 @@ class CloudEc2Service:
         region = request.region or DEFAULT_REGION
         bucket = self._require(request.bucket or DEFAULT_BUCKET, "bucket or NUMERENG_S3_BUCKET")
         data_version = request.data_version or DEFAULT_DATA_VERSION
-        cache_root = Path(request.cache_dir or ".numereng/datasets")
+        cache_root = resolve_runtime_path(request.cache_dir or ".numereng/datasets")
         version_dir = cache_root / data_version
 
         if not version_dir.exists():
@@ -967,7 +968,7 @@ class CloudEc2Service:
                         deep=True,
                     ),
                 )
-        canonical_manifest = (Path(request.store_root).expanduser().resolve() / "runs" / run_id / "run.json").resolve()
+        canonical_manifest = (resolve_runtime_path(request.store_root) / "runs" / run_id / "run.json").resolve()
         if canonical_manifest.is_file():
             try:
                 index_run(store_root=request.store_root, run_id=run_id)

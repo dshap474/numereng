@@ -1,0 +1,14 @@
+/**
+ * DOM overlays of the WebGPU execution tape: the linked crosshair, one 1px dotted rule per
+ * pane (ECharts' dotted axis pointer). Reads only --numereng-chart-* bridges through the inline
+ * theme colour.
+ *
+ * USAGE: imported by ExecutionTapeChart.tsx.
+ */
+
+.numereng-gpu-overlay > .numereng-tape-crosshair {
+  width: 0;
+  border-left: 1px dotted;
+  visibility: hidden;
+  z-index: var(--numereng-chart-z-mark);
+}

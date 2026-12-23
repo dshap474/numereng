@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.dataset_tools import BuildDownsampledFullRequest, build_downsampled_full
 from numereng.features.training.client import create_training_data_client
 
@@ -48,7 +49,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     data_version = args.data_version
-    data_dir = Path(args.data_dir).expanduser().resolve()
+    data_dir = resolve_runtime_path(args.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     client = create_training_data_client()
     result = build_downsampled_full(

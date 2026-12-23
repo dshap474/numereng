@@ -1,0 +1,62 @@
+/* ----------------------------------------------------------------------- */
+/* Controls */
+/* ----------------------------------------------------------------------- */
+.model-sidebar.nui-bt4rwr {
+  width: 19rem;
+  max-width: 75vw;
+}
+.model-sidebar.collapsed.nui-bt4rwr {
+  width: 3rem;
+}
+input[type="number"].nui-bt4rwr {
+  width: 6rem;
+}
+th.nui-bt4rwr,
+td.nui-bt4rwr {
+  padding: 0.55rem 0.75rem;
+}
+th.nui-bt4rwr {
+  font-size: 0.6875rem;
+  font-weight: 500;
+}
+th.nui-bt4rwr:first-child,
+td.nui-bt4rwr:first-child {
+  padding-left: 0;
+}
+th.nui-bt4rwr:last-child,
+td.nui-bt4rwr:last-child {
+  padding-right: 0;
+}
+.num.nui-bt4rwr {
+  text-align: right;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+button.nui-bt4rwr:focus-visible,
+input.nui-bt4rwr:focus-visible,
+select.nui-bt4rwr:focus-visible,
+summary.nui-bt4rwr:focus-visible {
+  outline: 2px solid var(--color-foreground);
+  outline-offset: 3px;
+}
+@media (max-width: 767px) {
+  .history-workspace.nui-bt4rwr {
+    flex: none;
+    overflow: visible;
+  }
+  .history-layout.nui-bt4rwr {
+    flex-direction: column;
+  }
+  .model-sidebar.nui-bt4rwr,
+  .model-sidebar.collapsed.nui-bt4rwr {
+    width: 100%;
+    max-width: none;
+    max-height: 20rem;
+    border-right: 0;
+    border-bottom: 1px solid rgb(255 255 255 / 0.1);
+  }
+  .history-chart.nui-bt4rwr {
+    flex: none;
+    overflow: visible;
+  }
+}

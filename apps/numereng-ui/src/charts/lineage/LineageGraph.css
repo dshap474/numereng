@@ -1,0 +1,163 @@
+/**
+ * Lineage graph recipe (.numereng-lineage-graph: scroller, subway-map edges and toned nodes,
+ * and the vertical layout's text rows).
+ *
+ * USAGE: imported by LineageGraph.tsx
+ */
+
+.numereng-lineage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-2);
+  min-width: 0;
+}
+
+.numereng-lineage-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.numereng-lineage-graph {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.numereng-lineage-graph.is-vertical {
+  max-height: 32rem;
+}
+
+.numereng-lineage-graph-svg {
+  display: block;
+  flex: none;
+}
+
+/* Edges */
+.numereng-lineage-edge {
+  fill: none;
+  stroke: var(--numereng-chart-border-strong);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.numereng-lineage-edge.is-trunk {
+  stroke: var(--numereng-chart-muted-text);
+  stroke-width: 3;
+}
+
+.numereng-lineage-edge.is-off,
+.numereng-lineage-node.is-off {
+  opacity: 0.3;
+}
+
+/* Nodes */
+.numereng-lineage-node {
+  cursor: pointer;
+}
+
+.numereng-lineage-node:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+.numereng-lineage-dot {
+  fill: var(--node-tone);
+  stroke: var(--numereng-chart-surface);
+  stroke-width: 2;
+}
+
+.numereng-lineage-mark {
+  fill: none;
+  stroke: var(--node-tone);
+  stroke-width: 1.5;
+}
+
+.numereng-lineage-node.is-selected .numereng-lineage-dot {
+  stroke: var(--numereng-chart-strong-text);
+}
+
+.numereng-lineage-node:hover .numereng-lineage-dot {
+  stroke: var(--numereng-chart-muted-text);
+}
+
+.numereng-lineage-label {
+  fill: var(--numereng-chart-muted-text);
+  font-size: var(--numereng-chart-text-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.numereng-lineage-node.tone-neutral {
+  --node-tone: var(--numereng-chart-tone-neutral);
+}
+.numereng-lineage-node.tone-info {
+  --node-tone: var(--numereng-chart-tone-info);
+}
+.numereng-lineage-node.tone-success {
+  --node-tone: var(--numereng-chart-positive);
+}
+.numereng-lineage-node.tone-warning {
+  --node-tone: var(--numereng-chart-tone-warning);
+}
+.numereng-lineage-node.tone-critical {
+  --node-tone: var(--numereng-chart-negative);
+}
+
+/* Vertical layout: graph column beside one text row per node */
+.numereng-lineage-columns {
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.numereng-lineage-rows {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.numereng-lineage-row {
+  display: flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-3);
+  width: 100%;
+  height: var(--lineage-step);
+  padding: 0 var(--numereng-chart-space-2);
+  color: var(--numereng-chart-strong-text);
+  font-size: var(--numereng-chart-text-caption);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--numereng-chart-radius-badge);
+  cursor: pointer;
+}
+
+.numereng-lineage-row:hover {
+  background-color: var(--numereng-chart-state-hover);
+}
+
+.numereng-lineage-row:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: -2px;
+}
+
+.numereng-lineage-row.is-selected {
+  background-color: var(--numereng-chart-state-selected);
+}
+
+.numereng-lineage-row.is-off {
+  color: var(--numereng-chart-label);
+}
+
+.numereng-lineage-row-label {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  width: 3.5rem;
+  color: var(--numereng-chart-muted-text);
+}
+
+.numereng-lineage-row-text {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

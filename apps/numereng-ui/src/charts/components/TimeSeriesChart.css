@@ -1,0 +1,187 @@
+/**
+ * Responsive full-chart and legend-rail geometry.
+ *
+ * USAGE: imported by TimeSeriesChart.tsx.
+ */
+
+.chart-container-shell {
+  width: 100%;
+  min-height: 0;
+  aspect-ratio: var(--numereng-chart-aspect, 16 / 9);
+}
+
+.chart-container {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chart-panel-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.header-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--numereng-chart-space-2);
+}
+
+.chart-body {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  flex: 1;
+  min-height: 0;
+}
+
+.chart-wrapper {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+.chart-legend {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: var(--numereng-chart-legend-width);
+  min-width: var(--numereng-chart-legend-width);
+  max-width: var(--numereng-chart-legend-width);
+  min-height: 0;
+  /* Rows carry their own space-2 inline padding, so label text starts on the card inset;
+     the top padding puts the first label's 16px line box on the plot's top inset. */
+  padding: calc(var(--numereng-chart-inset) - (28px - 16px) / 2) var(--numereng-chart-space-2)
+    var(--numereng-chart-space-2);
+  border-left: 1px solid var(--numereng-chart-border-subtle);
+  background: var(--numereng-chart-surface);
+}
+
+/* A collapsed rail stays mounted at no width, so opening and closing can slide. */
+.chart-legend.is-collapsed {
+  width: 0;
+  min-width: 0;
+  max-width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  visibility: hidden;
+}
+
+/* Pinned to the body's top-right corner with equal top and right insets, so it holds
+   the same spot whether the legend is open or the plot fills the width. */
+.legend-collapse-button.is-inline.is-corner {
+  position: absolute;
+  z-index: var(--numereng-chart-z-control);
+  top: var(--numereng-chart-space-1);
+  right: var(--numereng-chart-space-1);
+}
+
+/* Over the plot it recedes to a faint mark and comes back to full strength on hover or
+   keyboard focus, on its own surface so series lines do not run through the icon. */
+.chart-body[data-legend-collapsed="true"] .legend-collapse-button.is-corner {
+  background: color-mix(in oklch, var(--numereng-chart-surface) 85%, transparent);
+  opacity: 0.25;
+}
+
+.chart-body[data-legend-collapsed="true"] .legend-collapse-button.is-corner:hover,
+.chart-body[data-legend-collapsed="true"] .legend-collapse-button.is-corner:focus-visible {
+  background: var(--numereng-chart-surface);
+  color: var(--numereng-chart-strong-text);
+  opacity: 1;
+}
+
+/* The first legend row leaves room for the pinned toggle. */
+.chart-legend .legend-content > :is(.chart-legend-item, .numereng-chart-key-item):first-child,
+.chart-legend
+  .legend-content
+  > :first-child
+  > :is(.chart-legend-item, .numereng-chart-key-item):first-child {
+  padding-inline-end: calc(24px + var(--numereng-chart-space-1, 4px));
+}
+
+.legend-content {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-height: 0;
+  /* The scroll edge sits 4px above the first row, so the Hide all button, raised to centre
+     on the collapse toggle, is not clipped; the rows do not move. */
+  margin-top: calc(-1 * var(--numereng-chart-space-1));
+  padding-top: var(--numereng-chart-space-1);
+  overflow: auto;
+}
+
+/* A static key has no row padding of its own; this lands its swatches on the rows' inset. */
+.chart-legend .numereng-chart-key:not(.is-interactive) {
+  padding-inline: var(--numereng-chart-space-2);
+}
+
+/* ---- Narrow frame (under 640px wide, set by TimeSeriesChart from the frame's own width) ----
+   A chart squeezed by docked navigators is as narrow as one on a phone. Sharing one fixed
+   aspect box with the header and a legend rail starves the plot there, so the plot keeps the
+   aspect ratio and the header and the (capped, scrolling) legend stacked under it add their
+   own height. */
+.chart-container-shell[data-frame-width="narrow"] {
+  height: auto;
+  aspect-ratio: auto;
+}
+
+.chart-container-shell[data-frame-width="narrow"] .chart-container {
+  height: auto;
+}
+
+.chart-container-shell[data-frame-width="narrow"] .chart-body {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chart-container-shell[data-frame-width="narrow"] .chart-wrapper {
+  height: auto;
+  aspect-ratio: var(--numereng-chart-aspect, 16 / 9);
+}
+
+.chart-container-shell[data-frame-width="narrow"] .chart-legend {
+  width: 100%;
+  min-width: 0;
+  max-width: none;
+  border-top: 1px solid var(--numereng-chart-border-subtle);
+  border-left: 0;
+}
+
+.chart-container-shell[data-frame-width="narrow"] .chart-legend.is-collapsed {
+  display: none;
+}
+
+.chart-container-shell[data-frame-width="narrow"] .chart-legend .legend-content {
+  max-height: 7.5rem;
+}
+
+/* The legend stacks under the plot, so the pinned toggle floats over the plot here. */
+.chart-container-shell[data-frame-width="narrow"] .legend-collapse-button.is-inline.is-corner {
+  background: color-mix(in oklch, var(--numereng-chart-surface) 85%, transparent);
+}
+
+.chart-container-shell[data-frame-width="narrow"]
+  .chart-legend
+  .legend-content
+  > :is(.chart-legend-item, .numereng-chart-key-item):first-child,
+.chart-container-shell[data-frame-width="narrow"]
+  .chart-legend
+  .legend-content
+  > :first-child
+  > :is(.chart-legend-item, .numereng-chart-key-item):first-child {
+  padding-inline-end: var(--numereng-chart-space-2);
+}
+
+/* A ChartGrid cell (the cell supplies the container) keeps its legend rail on the slimmer
+   track up to 720px; TimeSeriesChart marks it narrow, and stacked, only under 420px. */
+@container numereng-chart-cell (max-width: 720px) {
+  .chart-container-shell {
+    --numereng-chart-legend-width: 9rem;
+  }
+}

@@ -1,38 +1,39 @@
-# Public Repo Boundary
+# Public repository boundary
 
-`numereng` is open-sourced as a repo-clone workspace.
+Numereng is supported as a source-checkout workspace. Clone the repository, use its
+managed environment, and keep runtime state local.
 
-Public support contract:
+## Workspace contract
 
-- clone the repo
-- run `uv sync`
-- keep runtime state under local gitignored paths like `.numereng/`, `.env`, and real remote profile YAMLs
+- Runtime defaults to `.numereng/`, including datasets, runs, submissions, and SQLite.
+- Research defaults to `.numereng/notes/`; the workspace profile can change either root.
+- Application source lives in `apps/api` and `apps/web`.
+- `.agents/skills/` is the canonical tracked skill library. The packaged subset is
+  listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`.
+- Internal wheels support cloud transfer and serving validation. The normal user
+  workflow operates from the source checkout.
 
-Non-contract surfaces:
+## Retained references
 
-- public PyPI-style distribution
-- tracked machine-specific remote targets
-- tracked credentials or `.env` files
-- tracked generated forum/cache exports
+| Surface | Purpose |
+| --- | --- |
+| `docs/numerai/` | Complete official upstream reference; governed by the sync policy |
+| `docs/numerai-community/` | Locally maintained community indexes and archives |
+| `docs/assets/` | Maintained README and documentation screenshots |
+| `src/numereng/assets/docs/assets/` | Packaged copies of shared documentation images |
+| Vendored reference sources | Compatibility and research references governed by their upstream licenses |
 
-## Retained Corpus Inventory
+The docs mirror and vendor references are excluded from internal build artifacts
+where configured. See [SYNC_POLICY.md](../numerai-community/SYNC_POLICY.md) before refreshing
+the mirror.
 
-| Surface | Decision | Rationale | Notes |
-| --- | --- | --- | --- |
-| `docs/numerai/` | Keep in repo, exclude from build artifacts | Repo-local docs reader depends on a synced upstream mirror | Official docs mirror from `https://github.com/numerai/docs`; mirrored docs remain upstream Numerai content; governed by `docs/numerai/SYNC_POLICY.md`; `docs/numerai/forum/` remains local-only generated output |
-| `vendor/example-scripts`, `vendor/numerai-cli`, `vendor/numerai-predict`, `vendor/numerai-tools`, `vendor/numerapi`, `vendor/numerblox`, `vendor/opensignals` | Keep in repo, exclude from build artifacts | Local operator research and compatibility references | Each retained vendor root currently carries an upstream `LICENSE*` file and should stay source-faithful |
-| `docs/assets/*.png` | Keep in repo | First-party screenshots for the README and docs | Treat as maintained repo docs assets |
-| `.agents/` and `.claude/` | Tracked | Agent skills library (`.agents/skills/`, packaged subset in `src/numereng/assets/shipped_skills/SHIPPED.txt`) and the `.claude/skills` symlink into it | Audit as normal tracked content; `.claude/settings.local.json` stays gitignored |
+## Keep local and untracked
 
-## Local-Only Surfaces
+- The configured runtime store, generated datasets, predictions, and model artifacts.
+- Real `.env` files and credentials; `.env.example` contains setup placeholders.
+- Real YAML monitoring profiles under `src/numereng/platform/remotes/profiles/`.
+- `docs/numerai-community/forum/`, Council transcripts/captions, and `docs/.numerai-sync-meta.json`.
+- Development state under `.numereng/tmp/dev/`.
 
-- `.numereng/`
-- `.env` and nested `.env.*` files, except `.env.example`
-- `src/numereng/platform/remotes/profiles/*.yaml` and `*.yml`
-- `docs/numerai/forum/`
-- `docs/numerai/.sync-meta.json`
-- `viz/*.pid`
-
-## Internal Build Note
-
-Internal wheel builds still exist for cloud package-transfer and serving smoke flows. They are not part of public OSS readiness and must not be treated as the primary distribution contract for `numereng`.
+Do not use the dashboard as an execution control plane. Follow [AGENTS.md](../../AGENTS.md)
+for development and validation, and the [runbooks](runbooks/) for recovery.

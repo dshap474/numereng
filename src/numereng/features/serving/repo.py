@@ -7,6 +7,7 @@ import re
 from datetime import UTC, datetime
 from pathlib import Path
 
+from numereng.config.workspace import resolve_recorded_store_path, resolve_runtime_path
 from numereng.features.serving.contracts import (
     NeutralizationMode,
     ServingBlendRule,
@@ -98,7 +99,7 @@ def source_config_path(
     if (config_path is None) == (run_id is None):
         raise ServingValidationError("serving_component_requires_exactly_one_source")
     if config_path is not None:
-        candidate = Path(config_path).expanduser().resolve()
+        candidate = resolve_runtime_path(config_path)
     else:
         candidate = run_resolved_config_path(workspace_root=workspace_root, run_id=str(run_id))
     if not candidate.is_file():
@@ -177,7 +178,13 @@ def load_package(*, workspace_root: str | Path, experiment_id: str, package_id: 
         ServingComponentSpec(
             component_id=str(item["component_id"]),
             weight=float(item["weight"]),
-            config_path=None if item.get("config_path") is None else Path(str(item["config_path"])).resolve(),
+            config_path=None
+            if item.get("config_path") is None
+            else resolve_recorded_store_path(
+                str(item["config_path"]),
+                store_root=resolve_workspace_layout(workspace_root).store_root,
+                relative_to=Path(workspace_root),
+            ),
             run_id=None if item.get("run_id") is None else str(item["run_id"]),
             source_label=None if item.get("source_label") is None else str(item["source_label"]),
         )

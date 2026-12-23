@@ -67,6 +67,12 @@ from numereng.features.store.service import (
     upsert_hpo_study,
     upsert_hpo_trial,
 )
+from numereng.features.store.unity_eval import (
+    DEFAULT_MIN_UNITY_EVAL_DATES,
+    StorePublishUnityEvalResult,
+    StorePublishUnityEvalRun,
+    publish_unity_eval_runs,
+)
 
 __all__ = [
     "CANONICAL_STORE_DIRNAME",
@@ -89,9 +95,12 @@ __all__ = [
     "StoreInitResult",
     "StoreMaterializeVizArtifactsFailure",
     "StoreMaterializeVizArtifactsResult",
+    "DEFAULT_MIN_UNITY_EVAL_DATES",
     "StorePrunePredictionsExcluded",
     "StorePrunePredictionsResult",
     "StorePrunePredictionsRun",
+    "StorePublishUnityEvalResult",
+    "StorePublishUnityEvalRun",
     "StoreRebuildFailure",
     "StoreRebuildResult",
     "StoreRunExecutionBackfillResult",
@@ -113,6 +122,7 @@ __all__ = [
     "list_hpo_trials",
     "materialize_viz_artifacts",
     "prune_predictions",
+    "publish_unity_eval_runs",
     "rebuild_run_index",
     "replace_ensemble_components",
     "replace_ensemble_metrics",

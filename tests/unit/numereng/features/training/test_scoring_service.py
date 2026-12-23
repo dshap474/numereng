@@ -53,7 +53,16 @@ def _request(*, stage: str) -> PostTrainingScoringRequest:
     )
 
 
-def test_run_post_training_scoring_uses_stage_driven_full_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+def _scored_request(tmp_path: Path, *, stage: str) -> PostTrainingScoringRequest:
+    """A request whose predictions file exists: a Classic call acquires its scored predictions at entry."""
+    predictions = tmp_path / "predictions.parquet"
+    pd.DataFrame({"id": ["a"], "era": ["era1"], "prediction": [0.5]}).to_parquet(predictions, index=False)
+    return replace(_request(stage=stage), predictions_path=predictions)
+
+
+def test_run_post_training_scoring_uses_stage_driven_full_metrics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     call_args: dict[str, object] = {}
 
     def _fake_score(
@@ -82,7 +91,7 @@ def test_run_post_training_scoring_uses_stage_driven_full_metrics(monkeypatch: p
     )
 
     result = scoring_service_module.run_post_training_scoring(
-        request=_request(stage="all"),
+        request=_scored_request(tmp_path, stage="all"),
         client=_FakeClient(),
     )
 
@@ -93,7 +102,9 @@ def test_run_post_training_scoring_uses_stage_driven_full_metrics(monkeypatch: p
     assert "run_metric_series" in result.artifacts.stage_frames
 
 
-def test_run_post_training_scoring_uses_stage_driven_core_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_run_post_training_scoring_uses_stage_driven_core_metrics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     call_args: dict[str, object] = {}
 
     def _fake_score(
@@ -122,7 +133,7 @@ def test_run_post_training_scoring_uses_stage_driven_core_metrics(monkeypatch: p
     )
 
     result = scoring_service_module.run_post_training_scoring(
-        request=_request(stage="post_training_core"),
+        request=_scored_request(tmp_path, stage="post_training_core"),
         client=_FakeClient(),
     )
 

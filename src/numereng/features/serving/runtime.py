@@ -1,7 +1,11 @@
-"""Runtime helpers for live serving, blending, and pickle assembly."""
+"""Runtime helpers for live serving, blending, and pickle assembly.
+
+USAGE: predict_component_live(component=component, live_features=features, live_benchmark_models=benchmark)
+"""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,7 +14,13 @@ from typing import Any, Protocol
 import numpy as np
 import pandas as pd
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.feature_neutralization import neutralize_prediction_frame
+from numereng.features.feature_neutralization.benchmark import (
+    benchmark_paths,
+    ensure_benchmark_paths,
+    neutralize_benchmark_history,
+)
 from numereng.features.scoring.metrics import attach_benchmark_predictions, load_custom_benchmark_predictions
 from numereng.features.serving.contracts import (
     ServingBlendRule,
@@ -18,6 +28,7 @@ from numereng.features.serving.contracts import (
     ServingNeutralizationSpec,
 )
 from numereng.features.serving.live_benchmark import attach_live_benchmark
+from numereng.features.serving.neutralization import neutralize_benchmark
 from numereng.features.serving.repo import run_dir
 from numereng.features.store import resolve_workspace_layout
 from numereng.features.training.errors import TrainingDataError, TrainingModelError
@@ -25,7 +36,6 @@ from numereng.features.training.model_artifacts import ModelArtifactError, load_
 from numereng.features.training.model_factory import build_model
 from numereng.features.training.models import build_x_cols, normalize_x_groups
 from numereng.features.training.repo import (
-    DEFAULT_BASELINES_DIR,
     apply_missing_all_twos_as_nan,
     load_config,
     load_features,
@@ -104,6 +114,7 @@ class ServingComponentPlan:
     baseline_predictions_path: str | None
     baseline_pred_col: str
     uses_custom_module: bool
+    benchmark_neutralization: float | None = None
 
 
 @dataclass(frozen=True)
@@ -120,6 +131,8 @@ class FittedComponent:
     baseline_name: str | None
     baseline_predictions_path: str | None
     baseline_pred_col: str = "prediction"
+    benchmark_neutralization: float | None = None
+    neutralization_benchmark_paths: tuple[Path, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,6 +156,10 @@ def prepare_component_plan(
 
     _ = workspace_root
     config = load_config(config_path)
+    # A stored run's explicit recipe governs inference, including pre-recipe runs.
+    recorded = json.loads(config_path.read_text()) if component.run_id is not None else config
+    neutralization = _mapping_dict(recorded.get("prediction_neutralization"))
+    proportion = _coerce_float(neutralization.get("proportion"), default=1.0) if neutralization else None
     data_config = _mapping_dict(config.get("data"))
     model_config = _mapping_dict(config.get("model"))
     preprocessing_config = _mapping_dict(config.get("preprocessing"))
@@ -199,6 +216,7 @@ def prepare_component_plan(
         baseline_predictions_path=baseline_predictions_path,
         baseline_pred_col=baseline_pred_col,
         uses_custom_module=uses_custom_module,
+        benchmark_neutralization=proportion,
     )
 
 
@@ -267,6 +285,15 @@ def fit_component(
     )
     key = resolved_plan.data_key
     full = context.full
+    neutralization_paths = (
+        ensure_benchmark_paths(
+            client=client,
+            data_root=resolve_workspace_layout(workspace_root).store_root / "datasets",
+            data_version=key.data_version,
+        )
+        if resolved_plan.benchmark_neutralization
+        else ()
+    )
 
     baseline_col: str | None = None
     baseline_name = resolved_plan.baseline_name
@@ -335,6 +362,8 @@ def fit_component(
         baseline_name=baseline_name,
         baseline_predictions_path=baseline_predictions_path,
         baseline_pred_col=baseline_pred_col,
+        benchmark_neutralization=resolved_plan.benchmark_neutralization,
+        neutralization_benchmark_paths=neutralization_paths,
     )
 
 
@@ -363,6 +392,12 @@ def load_run_backed_component(
         baseline_name=manifest.baseline_name,
         baseline_predictions_path=manifest.baseline_predictions_path,
         baseline_pred_col=manifest.baseline_pred_col,
+        benchmark_neutralization=manifest.benchmark_neutralization,
+        neutralization_benchmark_paths=benchmark_paths(
+            resolve_workspace_layout(workspace_root).store_root / "datasets", manifest.data_version
+        )
+        if manifest.benchmark_neutralization
+        else (),
     )
     return LoadedServingArtifact(
         component=fitted,
@@ -407,7 +442,17 @@ def predict_component_live(
             )
         except ValueError as exc:
             raise ServingRuntimeError(str(exc)) from exc
-    return _predict_prepared_frame(component=component, frame=live)
+    prediction = _predict_prepared_frame(component=component, frame=live)
+    if component.benchmark_neutralization:
+        prediction = neutralize_benchmark(
+            prediction,
+            live,
+            live_benchmark_models,
+            id_col=component.id_col,
+            era_col=component.era_col,
+            proportion=component.benchmark_neutralization,
+        )
+    return prediction
 
 
 def predict_component_historical(*, component: FittedComponent, features: pd.DataFrame) -> pd.DataFrame:
@@ -442,7 +487,15 @@ def predict_component_historical(*, component: FittedComponent, features: pd.Dat
             raise ServingRuntimeError(
                 f"serving_historical_baseline_attach_failed:{component.component_id}:{exc}"
             ) from exc
-    return _predict_prepared_frame(component=component, frame=frame)
+    prediction = _predict_prepared_frame(component=component, frame=frame)
+    if component.benchmark_neutralization:
+        native = prediction.rename(columns={"era": "date", "id": "numerai_ticker"})
+        prediction = neutralize_benchmark_history(
+            native,
+            benchmark_paths=component.neutralization_benchmark_paths,
+            proportion=component.benchmark_neutralization,
+        ).rename(columns={"date": "era", "numerai_ticker": "id"})
+    return prediction
 
 
 def _predict_prepared_frame(*, component: FittedComponent, frame: pd.DataFrame) -> pd.DataFrame:
@@ -637,15 +690,15 @@ def _resolve_baseline_path(
 ) -> str:
     candidate = Path(baseline_path).expanduser()
     if candidate.is_absolute():
-        return str(candidate.resolve())
+        return str(resolve_runtime_path(candidate))
     layout = resolve_workspace_layout(workspace_root)
     if isinstance(baselines_dir_override, str) and baselines_dir_override.strip():
         base_root = Path(baselines_dir_override).expanduser()
         if not base_root.is_absolute():
             base_root = layout.workspace_root / base_root
     else:
-        base_root = layout.workspace_root / DEFAULT_BASELINES_DIR
-    return str((base_root / candidate).resolve())
+        base_root = layout.store_root / "datasets/baselines"
+    return str(resolve_runtime_path(base_root / candidate))
 
 
 __all__ = [

@@ -1,5 +1,5 @@
 ---
-name: numerai-api-ops
+name: numereng::numerai-api-ops
 description: "API-only Numerai operations playbook using vendored numerapi plus direct GraphQL parity helpers."
 user-invocable: true
 argument-hint: <operation intent> (e.g., "list tournaments", "upload classic predictions", "assign a compute pickle")

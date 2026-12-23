@@ -8,7 +8,13 @@ from typing import Literal, cast
 from pydantic import ValidationError
 
 NumeraiTournament = Literal["classic", "signals", "crypto"]
-TrainingProfileValue = Literal["simple", "purged_walk_forward", "full_history_refit"]
+TrainingProfileValue = Literal[
+    "simple",
+    "purged_walk_forward",
+    "purged_walk_forward_52w",
+    "purged_walk_forward_104w",
+    "full_history_refit",
+]
 ExperimentStatusValue = Literal["draft", "active", "complete", "archived"]
 
 _TOURNAMENT_MAP: dict[str, NumeraiTournament] = {
@@ -25,10 +31,14 @@ _TOURNAMENT_USAGE = "classic|signals|crypto"
 _TRAINING_PROFILE_MAP: dict[str, TrainingProfileValue] = {
     "simple": "simple",
     "purged_walk_forward": "purged_walk_forward",
+    "purged_walk_forward_52w": "purged_walk_forward_52w",
+    "purged_walk_forward_104w": "purged_walk_forward_104w",
     "full_history_refit": "full_history_refit",
 }
 _TRAINING_PROFILES = set(_TRAINING_PROFILE_MAP)
-_TRAINING_PROFILE_USAGE = "simple|purged_walk_forward|full_history_refit"
+_TRAINING_PROFILE_USAGE = (
+    "simple|purged_walk_forward|purged_walk_forward_52w|purged_walk_forward_104w|full_history_refit"
+)
 _CLOUD_AWS_BACKENDS = {"sagemaker", "batch"}
 _CLOUD_AWS_BACKENDS_USAGE = "sagemaker|batch"
 _EXPERIMENT_STATUSES = {"draft", "active", "complete", "archived"}

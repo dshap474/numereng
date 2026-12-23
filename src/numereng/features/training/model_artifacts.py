@@ -60,6 +60,7 @@ class ModelArtifactManifest:
     baseline_pred_col: str = "prediction"
     model_upload_compatible: bool = False
     uses_custom_module: bool = False
+    benchmark_neutralization: float | None = None
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,7 @@ def save_model_artifact(
         "baseline_pred_col": manifest.baseline_pred_col,
         "model_upload_compatible": manifest.model_upload_compatible,
         "uses_custom_module": manifest.uses_custom_module,
+        "benchmark_neutralization": manifest.benchmark_neutralization,
     }
     manifest_path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
     return artifact_path, manifest_path
@@ -203,6 +205,9 @@ def _manifest_from_payload(payload: dict[str, object]) -> ModelArtifactManifest:
         baseline_pred_col=str(payload.get("baseline_pred_col", "prediction")),
         model_upload_compatible=bool(payload.get("model_upload_compatible", False)),
         uses_custom_module=bool(payload.get("uses_custom_module", False)),
+        benchmark_neutralization=None
+        if payload.get("benchmark_neutralization") is None
+        else float(payload["benchmark_neutralization"]),
     )
 
 

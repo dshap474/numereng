@@ -1,6 +1,9 @@
 # Full-feature LightGBM on Windows
 
-Use `scripts/lgbm_cpu/train.py` for memory-bounded full-feature CPU CV and full-history refits from a cloned checkout. This is an explicit workflow; the ordinary `numereng experiment train` command does not acquire these process and memory controls by itself.
+This retained workflow runs on Windows. Use the [installation guide](getting-started/installation.md)
+for this checkout's normal execution host and dispatch commands.
+
+Use `scripts/lgbm_cpu/train.py` for memory-bounded full-feature CPU CV and full-history refits on a Windows host. This is an explicit workflow; the ordinary `numereng experiment train` command does not acquire these process and memory controls by itself.
 
 For full-history work, first build and validate the isolated native runtime described under **Native scratch optimization for full-history fits**, then use `scripts/lgbm_cpu/launch.py` with `--native`. The stock wheel failed the 6.76-million-row full-history build under the same memory cap. The commands below also document the original CV path.
 

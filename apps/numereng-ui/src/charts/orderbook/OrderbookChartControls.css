@@ -1,0 +1,56 @@
+/** Portable responsive orderbook window controls. USAGE: imported by OrderbookChartControls. */
+
+/* --------------------------------------------------------------------------- */
+/* Layout */
+/* --------------------------------------------------------------------------- */
+
+.numereng-orderbook-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-3);
+  width: 100%;
+  min-width: 0;
+}
+
+.numereng-orderbook-jump,
+.numereng-orderbook-navigation {
+  display: flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-2);
+}
+
+.numereng-orderbook-jump input {
+  width: 30ch;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.numereng-orderbook-navigation {
+  margin-left: auto;
+}
+
+.numereng-orderbook-jump {
+  flex-wrap: wrap;
+}
+
+.numereng-orderbook-scale {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-1);
+}
+
+.numereng-orderbook-window-controls,
+.numereng-orderbook-display-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--numereng-chart-space-3);
+  min-width: 0;
+}
+
+.numereng-orderbook-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-4);
+  min-width: 0;
+}

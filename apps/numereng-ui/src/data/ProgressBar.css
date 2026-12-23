@@ -1,0 +1,56 @@
+/**
+ * Progress bar recipe (.ui-progress-bar track and .ui-progress-bar-fill).
+ *
+ * USAGE: imported by ProgressBar.tsx
+ */
+
+@layer numereng-components {
+  .ui-progress-bar {
+    height: 0.45rem;
+    overflow: hidden;
+    /* The track clips the slid-back fill, so the md bar's left end keeps its rounding. */
+    background: var(--color-secondary);
+  }
+
+  .ui-progress-bar-fill {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: var(--color-fg-secondary);
+    transition: transform var(--motion-slow) var(--ease-out);
+  }
+
+  .ui-progress-bar.is-md {
+    height: 0.625rem;
+    border-radius: var(--radius-pill);
+  }
+
+  .ui-progress-bar.is-md .ui-progress-bar-fill {
+    border-radius: var(--radius-pill);
+  }
+
+  .ui-progress-bar.is-info .ui-progress-bar-fill {
+    background: var(--color-tone-info);
+  }
+
+  .ui-progress-bar.is-success .ui-progress-bar-fill {
+    background: var(--color-tone-success);
+  }
+
+  .ui-progress-bar.is-warning .ui-progress-bar-fill {
+    background: var(--color-tone-warning);
+  }
+
+  .ui-progress-bar.is-critical .ui-progress-bar-fill {
+    background: var(--color-tone-critical);
+  }
+}
+
+@layer numereng-motion {
+  /* Reduced motion kills the fill transition, over any animation utility. */
+  @media (prefers-reduced-motion: reduce) {
+    .ui-progress-bar-fill {
+      transition: none;
+    }
+  }
+}

@@ -19,6 +19,8 @@
       "meta_model_data_path": null,
       "meta_model_col": "numerai_meta_model",
       "embargo_eras": null,
+      "min_era": null,
+      "max_era": null,
       "baselines_dir": null
     },
     "preprocessing": {
@@ -183,6 +185,22 @@
           16
         ],
         "note": "Ignored for simple profile; for walk-forward/full-history, effective embargo comes from resolved engine horizon defaults unless overridden by metadata pathing."
+      },
+      "min_era": {
+        "type": "string_or_null",
+        "examples": [
+          null,
+          "2006-01-06"
+        ],
+        "note": "Optional inclusive lower chronological era/date bound pushed down before feature reads. Set both min_era and max_era when aligning Unity CV folds to a pinned evaluation calendar."
+      },
+      "max_era": {
+        "type": "string_or_null",
+        "examples": [
+          null,
+          "2023-08-18"
+        ],
+        "note": "Optional inclusive upper chronological era/date bound pushed down before feature reads. Disallowed on full_history_refit."
       },
       "baselines_dir": {
         "type": "string_or_null",
@@ -455,6 +473,8 @@
         "profile": [
           "simple",
           "purged_walk_forward",
+          "purged_walk_forward_52w",
+          "purged_walk_forward_104w",
           "full_history_refit",
           null
         ],
@@ -585,6 +605,8 @@
     "If baseline is requested in model.x_groups or model.data_needed, model.baseline.name and model.baseline.predictions_path are required, and data.id_col must be present.",
     "model.x_groups and model.data_needed are aliases; when both are set, x_groups is used.",
     "training.engine.profile=simple disallows data.dataset_variant=downsampled.",
+    "training.engine.profile=full_history_refit disallows data.max_era.",
+    "When aligning walk-forward folds to a pinned Unity calendar, set both data.min_era and data.max_era.",
     "training.engine.mode=custom is not runtime-supported in features/training.",
     "training.engine.window_size_eras and training.engine.embargo_eras are legacy knobs and must remain null.",
     "Legacy training fields training.method, training.method_overrides, training.strategy, and training.cv are runtime-disallowed.",

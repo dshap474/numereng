@@ -69,8 +69,22 @@ If the file is discoverable under `src/numereng/features/models/custom_models/` 
 
 ## Built-In Behavior
 
-- `LGBMRegressor` is the built-in shipped model type.
-- `TabPFNRegressor` resolves bare checkpoint names under `.numereng/cache/tabpfn` unless `TABPFN_MODEL_CACHE_DIR` is already set.
+- `LGBMRegressor` and `XGBoostRegressor` are built in.
+- The shared `FTTransformer` plugin has a separate [adapter guide](../ft-transformer.md).
+- Other plugin availability depends on the workspace's supplied wrappers. When a
+  `TabPFNRegressor` plugin is present, bare checkpoint names resolve under
+  `.numereng/cache/tabpfn` unless `TABPFN_MODEL_CACHE_DIR` is already set.
+
+## Agentic Research Support
+
+`numereng research run` needs two more things from a custom module: a `_DEFAULT_PARAMS`
+dictionary and a `_validated_params(params)` function that rejects unsupported values
+without building or training the model. The config or those defaults must contain exactly
+one seed field, `seed` or `random_state`. Ordinary `run train` does not need these.
+
+- `training_model_research_params_unsupported:<type>`: defaults or validator missing
+- `training_model_research_seed_unsupported:<type>`: no seed field
+- `training_model_research_seed_ambiguous:<type>`: more than one seed field
 
 ## Validation Path
 

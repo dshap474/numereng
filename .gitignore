@@ -1,5 +1,7 @@
 # Runtime store (always local, never committed)
 /.numereng/
+/db/
+/research/
 
 # Private workspace surfaces (local-only in public clones)
 AGENTS.local.md
@@ -68,30 +70,32 @@ predictions/*.csv
 /tabpfn-*.ckpt
 
 # Viz build artifacts (for standalone repo use)
-viz/web/node_modules/
-viz/web/.svelte-kit/
-viz/web/.vite/
-viz/web/package-lock.json
+node_modules/
+apps/web/node_modules/
+apps/web/.svelte-kit/
+apps/web/.vite/
+apps/web/package-lock.json
 
 # Synced docs metadata
-docs/numerai/.sync-meta.json
+docs/.numerai-sync-meta.json
 
 # Scraped forum cache (local-only generated content)
-docs/numerai/forum/
+docs/numerai-community/forum/
 
 # Local viz runtime files
-viz/*.pid
-viz/ports.env
+db/tmp/dev/*.pid
+db/tmp/dev/ports.env
 
 # Public export output
 dist-public/
 
 # Developer-only directories
+.dev/
 deterministic-evaluation/
 dev/
 !dev/hygiene/
 !dev/hygiene/*.json
-.claude/
+.claude/settings.local.json
 
 # Generated wiki artifacts
 /droid-wiki/
@@ -101,7 +105,6 @@ dev/
 !docs/assets/screenshot-dashboard-hero.png
 !docs/assets/screenshot-docs-reader.png
 !docs/assets/screenshot-experiment-report.png
-!docs/assets/screenshot-monitor.png
 
 # Keep numereng OSS issue templates tracked (root ignore has *.github/)
 !.github/

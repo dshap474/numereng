@@ -10,30 +10,32 @@ repos:
       - id: check-added-large-files
         args:
           - --maxkb=750
-        exclude: ^(docs/numerai/|\.numereng/)
+        exclude: ^(docs/numerai/|\.numereng/|db/|research/)
       - id: check-added-large-files
-        name: check for large store files
+        name: check for large authoring files
         args:
           - --maxkb=5000
-        files: ^\.numereng/
+        files: ^(\.numereng/|db/|research/)
       - id: check-json
         exclude: |
           (?x)^(
             \.agents/skills/experiment-ops/assets/training-config-template\.json
             |src/numereng/assets/shipped_skills/experiment-ops/assets/training-config-template\.json
             |\.numereng/.*
+            |db/.*
+            |research/.*
           )$
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
       - id: end-of-file-fixer
-        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/)|\.patch$
+        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/|db/|research/)|\.patch$
       - id: mixed-line-ending
         args:
           - --fix=lf
-        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/)|\.patch$
+        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/|db/|research/)|\.patch$
       - id: trailing-whitespace
-        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/)|\.patch$
+        exclude: ^(docs/|src/numereng/assets/viz_static/|\.numereng/|db/|research/)|\.patch$
   - repo: local
     hooks:
       - id: ruff-format-check
@@ -55,7 +57,7 @@ repos:
         name: run artifacts stay on the PC
         entry: run artifacts (parquet, pickles, runs/, DBs) are never committed; keep them on the PC
         language: fail
-        files: ^\.numereng/(.*/)?runs/|\.(parquet|pkl|pt|joblib|db|duckdb|sqlite)$
+        files: ^(\.numereng|db)/(.*/)?runs/|\.(parquet|pkl|pt|joblib|db|duckdb|sqlite)$
   - repo: local
     hooks:
       - id: numereng-fast-gate
@@ -63,6 +65,7 @@ repos:
         entry: just ci
         language: system
         pass_filenames: false
+        files: ^(src|apps|tests|scripts|pyproject\.toml|uv\.lock)
         stages:
           - pre-push
       - id: numereng-hpo-smoke
@@ -70,5 +73,6 @@ repos:
         entry: just hpo-smoke
         language: system
         pass_filenames: false
+        files: ^(src|apps|tests|scripts|pyproject\.toml|uv\.lock)
         stages:
           - pre-push

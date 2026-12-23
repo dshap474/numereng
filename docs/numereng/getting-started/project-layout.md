@@ -8,7 +8,10 @@ These are the repo-local extension directories you are expected to read and edit
 
 - `src/numereng/features/models/custom_models/`: built-in and default-discovered custom model wrappers
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md`: user-authored research intent
-- `.agents/skills/`: tracked agent skills; symlinked into `.claude/skills` for Claude Code and discovered natively by Factory Droid
+- `.agents/skills/`: canonical tracked agent workflows
+- `apps/api/numereng_viz/`: dashboard API package; `apps/api/serve.py` is its development launcher
+- `apps/web/`: dashboard frontend
+- `apps/docs/`: application architecture
 
 ## Runtime Store
 
@@ -22,6 +25,7 @@ Numereng-managed runtime state lives under `.numereng/`:
   experiments/
   notes/
   runs/
+  submissions/
   datasets/
     baselines/
   cache/
@@ -74,6 +78,10 @@ For a scored run, the canonical runtime artifacts live under `.numereng/runs/<ru
 - `.numereng/cache/cloud/`: cloud pull and state staging
 - `.numereng/cache/remote_ops/`: legacy-compatible remote pull/cache staging
 - `docs/numerai/`: optional synced official Numerai docs mirror
+
+The research location is configurable through the
+[workspace research profile](../reference/workspace-profile.md). `.numereng/notes/`
+is the public default; the shared resolver supports other runtime and research roots.
 
 ## Path Rules
 

@@ -1,0 +1,208 @@
+/**
+ * Segmented rail (ghost hairline track, raised thumb) and dropdown-chip styling shared by every
+ * numereng-charts toolbar choice. The selected option is a raised control-surface pill with
+ * primary text, matching the app's SegmentedControl, so the data stays the brightest
+ * thing in the card; menus keep the neutral selected fill. Hover and press never
+ * animate; the thumb slides quickly to a new selection.
+ *
+ * USAGE: imported by ChartToggleGroup.tsx.
+ */
+
+/* ---- Shared ---- */
+
+.numereng-chart-toggle-group,
+.numereng-chart-toggle-menu-trigger,
+.numereng-chart-toggle-menu {
+  --numereng-chart-toggle-height: var(--numereng-chart-control-height);
+  --numereng-chart-toggle-text: var(--numereng-chart-muted-text);
+  --numereng-chart-toggle-strong: var(--numereng-chart-strong-text);
+  --numereng-chart-toggle-muted: var(--numereng-chart-label);
+  /* A lighter chip than the control surface, so the choice reads at a glance. */
+  --numereng-chart-toggle-selected-bg: color-mix(
+    in oklch,
+    var(--numereng-chart-strong-text) 14%,
+    var(--numereng-chart-surface-control)
+  );
+  --numereng-chart-toggle-selected-ink: var(--numereng-chart-strong-text);
+
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1;
+}
+
+/* ---- Rail ---- */
+
+.numereng-chart-toggle-group {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-2);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.numereng-chart-toggle-group-label {
+  color: var(--numereng-chart-label);
+  font-size: var(--numereng-chart-text-caption);
+  user-select: none;
+}
+
+/* The track is the 24px control. Segments fill its full height, so each hit target is
+   24 on the control scale; the raised thumb keeps its 2px inset and draws the 20px pill. */
+.numereng-chart-toggle-track {
+  position: relative;
+  display: inline-flex;
+  height: var(--numereng-chart-toggle-height);
+  padding: 0 2px;
+  border-radius: var(--numereng-chart-radius-control);
+  /* Ghost track: no fill, a hairline outline only, so the raised thumb is the one filled
+     shape in the toolbar. */
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--numereng-chart-border);
+}
+
+.numereng-chart-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 0;
+  border-radius: var(--numereng-chart-radius-badge);
+  background: var(--numereng-chart-toggle-selected-bg);
+  box-shadow:
+    var(--numereng-chart-shadow-raised),
+    inset 0 0 0 1px var(--numereng-chart-border-strong);
+  pointer-events: none;
+  /* ChartToggleRail glides it between segments on the compositor (slideIndicator). */
+  transform-origin: left center;
+}
+
+.numereng-chart-toggle {
+  position: relative;
+  display: inline-flex;
+  min-width: 34px;
+  height: var(--numereng-chart-toggle-height);
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--numereng-chart-space-2);
+  border: 0;
+  border-radius: var(--numereng-chart-radius-badge);
+  background: transparent;
+  color: var(--numereng-chart-toggle-text);
+  font: inherit;
+  font-weight: 500;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.numereng-chart-toggle-unit {
+  margin-left: 1px;
+  color: var(--numereng-chart-label);
+  font-size: var(--numereng-chart-text-caption);
+}
+
+.numereng-chart-toggle:hover {
+  color: var(--numereng-chart-toggle-strong);
+}
+
+.numereng-chart-toggle:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+.numereng-chart-toggle[aria-pressed="true"] {
+  color: var(--numereng-chart-toggle-selected-ink);
+}
+
+.numereng-chart-toggle[aria-pressed="true"] .numereng-chart-toggle-unit {
+  color: inherit;
+  opacity: 0.7;
+}
+
+/* ---- Menu chip ---- */
+
+.numereng-chart-toggle-menu-trigger {
+  display: inline-flex;
+  height: var(--numereng-chart-toggle-height);
+  min-height: 0;
+  align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 var(--numereng-chart-space-2);
+  border: 0;
+  border-radius: var(--numereng-chart-radius-control);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--numereng-chart-border);
+  color: var(--numereng-chart-toggle-text);
+  cursor: pointer;
+}
+
+.numereng-chart-toggle-menu-name {
+  color: var(--numereng-chart-toggle-muted);
+  font-size: var(--numereng-chart-text-caption);
+}
+
+.numereng-chart-toggle-menu-trigger > svg {
+  color: var(--numereng-chart-toggle-muted);
+}
+
+.numereng-chart-toggle-menu-trigger:hover,
+.numereng-chart-toggle-menu-trigger[aria-expanded="true"] {
+  background: var(--numereng-chart-state-pressed);
+  color: var(--numereng-chart-toggle-strong);
+}
+
+.numereng-chart-toggle-menu-trigger:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+.numereng-chart-toggle-menu-trigger[data-active="true"] {
+  background: var(--numereng-chart-state-selected);
+}
+
+.numereng-chart-toggle-menu-trigger[data-active="true"] .numereng-chart-toggle-menu-value {
+  color: var(--numereng-chart-strong-text);
+}
+
+.numereng-chart-toggle-menu {
+  position: fixed;
+  z-index: var(--numereng-chart-z-popover);
+  display: grid;
+  padding: var(--numereng-chart-space-1);
+  border: 0;
+  border-radius: var(--numereng-chart-radius-surface);
+  background: var(--numereng-chart-popover-surface);
+  box-shadow: var(--numereng-chart-popover-shadow);
+}
+
+.numereng-chart-toggle-menu-item {
+  display: flex;
+  height: 28px;
+  min-height: 0;
+  align-items: center;
+  padding: 0 var(--numereng-chart-space-2);
+  border: 0;
+  border-radius: var(--numereng-chart-radius-badge);
+  background: transparent;
+  color: var(--numereng-chart-toggle-text);
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: left;
+  text-transform: inherit;
+  cursor: pointer;
+}
+
+.numereng-chart-toggle-menu-item:hover,
+.numereng-chart-toggle-menu-item:focus-visible {
+  outline: none;
+  background: var(--numereng-chart-state-hover);
+  color: var(--numereng-chart-toggle-strong);
+}
+
+.numereng-chart-toggle-menu-item[aria-checked="true"] {
+  background: var(--numereng-chart-state-selected);
+  color: var(--numereng-chart-strong-text);
+}

@@ -8,9 +8,9 @@
 
 ## First checks
 
-1. Start the dashboard with `numereng viz` from the workspace root. For source development, `just dev` prints `http://numereng.localhost:5173` (or the next available web port) without opening a browser. Use `DEV_OPEN=1 just dev` to open it explicitly. No proxy or certificate setup is needed.
-2. Confirm the API health check: `http://127.0.0.1:8502/healthz` (or the API port printed by `just dev` and recorded in `viz/ports.env`).
-3. Inspect the backend stdout/stderr for the running `numereng viz` process. If you launched via `just dev`, inspect `viz/api.log` and `viz/vite.log`.
+1. Follow the [dashboard launch guide](../../numereng/workflows/dashboard.md) for this checkout. `just dev` prints `http://numereng.localhost:5173` or the next available port.
+2. Read `DEV_API_URL` from `.numereng/tmp/dev/ports.env`, then check that API's `/healthz` endpoint. A local frontend can use a remote API, so use the recorded URL.
+3. Inspect `.numereng/tmp/dev/vite.log` for the local frontend. A locally started API logs to `.numereng/tmp/dev/api.log`; inspect the API host's service logs when the frontend uses a remote API.
 4. Confirm the underlying run artifacts exist under `.numereng/runs/<run_id>/`.
 
 ## Contract reminders
@@ -51,7 +51,7 @@ with current research or promotes them into live state. If only `PROGRAM.md` exi
 in the normal folder, the current view reports that controller state is unavailable.
 
 The read-only endpoints are `GET /api/experiments/<id>/research` and
-`GET /api/experiments/<id>/research/document?document=<listed-artifact>`. Both accept
+`GET /api/experiments/<id>/.numereng/notes/document?document=<listed-artifact>`. Both accept
 the existing remote `source_kind` / `source_id` parameters and an artifact `source`
 (`current` by default, or a snapshot ID returned by the first endpoint). A remote
 target must have the matching Viz reader installed; unsupported remote reads are

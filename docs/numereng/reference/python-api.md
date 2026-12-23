@@ -1,6 +1,8 @@
 # Python API
 
-`numereng` exposes a stable public Python facade for the same workflows available from the CLI.
+`numereng` exposes a public Python facade for the same workflows available from the
+CLI. Run compute calls on the host that owns the selected store and datasets; the
+API does not dispatch them to another machine automatically.
 
 ## Stable Imports
 
@@ -13,7 +15,8 @@ Do not treat underscore-prefixed modules under `src/numereng/api/` as stable imp
 
 ## Core Pattern
 
-1. build a typed request from `numereng.api.contracts`
+1. build a typed request from `numereng.api.contracts` or the direct `numereng.api`
+   request exports described below
 2. call the matching function from `numereng.api` or `numereng.api.pipeline`
 3. consume the typed response
 
@@ -43,6 +46,11 @@ print(response.predictions_path)
 - `score_run(ScoreRunRequest)`
 - `submit_predictions(SubmissionRequest)`
 - `cancel_run(RunCancelRequest)`
+- `score_benchmark(BenchmarkScoreRequest)` returns a dictionary of supplied Unity benchmark validation results, without training.
+
+`BenchmarkScoreRequest` is exported directly by `numereng.api`; use
+`api.BenchmarkScoreRequest(output_dir=".numereng/tmp/benchmark-check")`. Its output directory
+must be fresh. See [Unity scoring](../unity-readiness.md#scoring-without-training).
 
 ### Docs And Viz
 
@@ -65,10 +73,11 @@ print(response.predictions_path)
 - `experiment_promote(ExperimentPromoteRequest)`
 - `experiment_pack(ExperimentPackRequest)`
 - `experiment_archive(ExperimentArchiveRequest)`
-- `experiment_unarchive(ExperimentUnarchiveRequest)`
+- `experiment_unarchive(ExperimentArchiveRequest)`
 - `experiment_score_round(ExperimentScoreRoundRequest)`
 - `research_status(ResearchStatusRequest)`
 - `research_run(ResearchRunRequest)`
+- `research_closeout(ResearchCloseoutRequest)`
 
 ### HPO And Ensembles
 
@@ -94,6 +103,18 @@ print(response.predictions_path)
 - `serve_pickle_upload(ServePickleUploadRequest)`
 - `neutralize_apply(NeutralizeRequest)`
 
+### Saved Submissions And Calibration
+
+- `submissions_refresh(SubmissionRefreshRequest | None = None)`
+- `submissions_calibration_materialize(SubmissionCalibrationMaterializeRequest | None = None)`
+- `submissions_calibration_report(SubmissionCalibrationReportRequest | None = None)`
+- `submissions_calibration_update(SubmissionCalibrationUpdateRequest | None = None)`
+
+These maintain local live-score snapshots and reports. Refresh/update can query
+Numerai, including in dry-run mode. A dry-run update returns the pull preview with
+`materialize=None` and `report=None` rather than reporting stale calibration as fresh.
+See [Submissions](../workflows/submission.md#saved-submissions-and-live-calibration).
+
 ### Store And Monitor
 
 - `store_init(StoreInitRequest | None = None)`
@@ -103,22 +124,11 @@ print(response.predictions_path)
 - `store_backfill_run_execution(StoreRunExecutionBackfillRequest)`
 - `store_repair_run_lifecycles(StoreRunLifecycleRepairRequest)`
 - `store_materialize_viz_artifacts(StoreMaterializeVizArtifactsRequest)`
+- `store_prune_predictions(StorePrunePredictionsRequest)`
 - `build_monitor_snapshot(MonitorSnapshotRequest | None = None)`
 
-### Remote
-
-- `remote_list_targets(RemoteTargetListRequest | None = None)`
-- `remote_bootstrap_viz(RemoteVizBootstrapRequest | None = None)`
-- `remote_doctor(RemoteDoctorRequest)`
-- `remote_repo_sync(RemoteRepoSyncRequest)`
-- `remote_experiment_sync(RemoteExperimentSyncRequest)`
-- `remote_experiment_launch(RemoteExperimentLaunchRequest)`
-- `remote_experiment_status(RemoteExperimentStatusRequest)`
-- `remote_experiment_maintain(RemoteExperimentMaintainRequest)`
-- `remote_experiment_stop(RemoteExperimentStopRequest)`
-- `remote_experiment_pull(RemoteExperimentPullRequest)`
-- `remote_config_push(RemoteConfigPushRequest)`
-- `remote_train_launch(RemoteTrainLaunchRequest)`
+Enabled SSH profiles configure read-only [dashboard monitoring](../workflows/dashboard.md)
+of other stores. Cloud execution uses the functions below.
 
 ### Cloud
 
@@ -169,7 +179,7 @@ Modal:
 - `download_numerai_dataset(NumeraiDatasetDownloadRequest)`
 - `list_numerai_models(NumeraiModelsRequest | None = None)`
 - `get_numerai_current_round(NumeraiCurrentRoundRequest | None = None)`
-- `scrape_numerai_forum(output_dir="docs/numerai/forum", state_path=None, full_refresh=False)`
+- `scrape_numerai_forum(output_dir="docs/numerai-community/forum", state_path=None, full_refresh=False)`
 
 ### Support Utilities
 
@@ -179,7 +189,11 @@ Modal:
 
 ## Contracts
 
-All stable request and response models live in `numereng.api.contracts`.
+Most workflow request and response models live in `numereng.api.contracts`.
+Managed AWS and Modal requests are exported directly by `numereng.api`, such as
+`api.AwsTrainSubmitRequest` and `api.ModalTrainSubmitRequest`; use those imports
+instead of assuming they are in `api.contracts`. `api.BenchmarkScoreRequest` is
+also a direct export. Unarchive reuses `ExperimentArchiveRequest`.
 
 Key examples:
 
@@ -188,6 +202,7 @@ Key examples:
 - `ExperimentCreateRequest`
 - `ExperimentRunPlanRequest`
 - `ResearchRunRequest`
+- `ResearchCloseoutRequest`
 - `HpoStudyCreateRequest`
 - `EnsembleBuildRequest`
 - `EnsembleSelectRequest`
@@ -199,7 +214,21 @@ Key examples:
 - `StoreDoctorRequest`
 - `MonitorSnapshotRequest`
 - `RunLifecycleRequest`
-- `RemoteExperimentLaunchRequest`
+- `StorePrunePredictionsRequest`
+- `SubmissionRefreshRequest`
+- `SubmissionCalibrationUpdateRequest`
+
+## Allocation Research
+
+The shared allocation engine has a separate public feature surface:
+
+```python
+from numereng.features.allocation import Observation, ReplayConfig, load_allocator, replay
+```
+
+It consumes saved observations and returns a read-only replay result. It is not a
+staking API. See [Allocation Replay](../workflows/allocation-replay.md) for timing,
+capital accounting, custom allocators, and the dashboard adapter.
 
 ## Error Model
 

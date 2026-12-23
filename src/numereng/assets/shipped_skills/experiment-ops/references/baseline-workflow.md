@@ -6,20 +6,20 @@ prerequisites for numereng experiments.
 ## Core Distinction
 
 - official Numerai benchmark-model dataset files live under
-  `.numereng/datasets/<data_version>/*benchmark_models.parquet`
+  `<store>/datasets/<data_version>/*benchmark_models.parquet`
 - the default diagnostics benchmark for numereng scoring is a separate shared
-  artifact under `.numereng/datasets/baselines/active_benchmark/`
+  artifact under `<store>/datasets/baselines/active_benchmark/`
 
 Do not confuse the dataset files with the active benchmark artifact.
 
 ## Canonical Paths
 
 - named baselines:
-  - `.numereng/datasets/baselines/<baseline_name>/baseline.json`
-  - `.numereng/datasets/baselines/<baseline_name>/<predictions>.parquet`
+  - `<store>/datasets/baselines/<baseline_name>/baseline.json`
+  - `<store>/datasets/baselines/<baseline_name>/<predictions>.parquet`
 - shared active benchmark:
-  - `.numereng/datasets/baselines/active_benchmark/predictions.parquet`
-  - `.numereng/datasets/baselines/active_benchmark/benchmark.json`
+  - `<store>/datasets/baselines/active_benchmark/predictions.parquet`
+  - `<store>/datasets/baselines/active_benchmark/benchmark.json`
 
 ## Config Choice
 
@@ -42,5 +42,5 @@ Do not confuse the dataset files with the active benchmark artifact.
   prefer `benchmark_source.source = "path"` over leaving the config implicit
 - if the user asks how to establish the shared default, explain the named
   baseline directory contract and the active-benchmark seeding step
-- if the task becomes cleanup or drift repair around `.numereng/datasets` or
-  `.numereng/numereng.db`, hand off to `utility-store-ops`
+- if the task becomes cleanup or drift repair around `<store>/datasets` or
+  `<store>/numereng.db`, hand off to `utility-store-ops`

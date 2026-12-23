@@ -1,4 +1,7 @@
-"""Canonical training config contracts."""
+"""Canonical training config contracts.
+
+USAGE: TrainingConfig.model_validate(payload)
+"""
 
 from __future__ import annotations
 
@@ -8,7 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from numereng.config.datasets import is_unity, target_horizon_days
 
-TrainingProfile = Literal["simple", "purged_walk_forward", "full_history_refit"]
+TrainingProfile = Literal[
+    "simple",
+    "purged_walk_forward",
+    "purged_walk_forward_52w",
+    "purged_walk_forward_104w",
+    "full_history_refit",
+]
 TrainingEngineMode = Literal["official", "custom", "full_history"]
 DatasetScope = Literal["train_only", "train_plus_validation"]
 DatasetVariant = Literal["non_downsampled", "downsampled"]
@@ -64,8 +73,18 @@ class DataConfig(_StrictConfigModel):
     meta_model_data_path: str | None = None
     meta_model_col: str = "numerai_meta_model"
     embargo_eras: int | None = Field(default=None, ge=0)
+    min_era: str | None = None
+    max_era: str | None = None
     baselines_dir: str | None = None
     dataset_scope: DatasetScope = "train_only"
+
+    @field_validator("min_era", "max_era")
+    @classmethod
+    def _normalize_era_bound(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        candidate = value.strip()
+        return candidate or None
 
     @model_validator(mode="before")
     @classmethod
@@ -102,6 +121,16 @@ class DataConfig(_StrictConfigModel):
         days = target_horizon_days(self.target_col)
         if days in {20, 60} and self.target_horizon is not None and self.target_horizon != f"{days}d":
             raise ValueError("training_target_horizon_mismatch")
+        if self.min_era is not None and self.max_era is not None:
+            min_is_digit = self.min_era.isascii() and self.min_era.isdigit()
+            max_is_digit = self.max_era.isascii() and self.max_era.isdigit()
+            if min_is_digit != max_is_digit:
+                raise ValueError("training_data_era_bounds_unorderable")
+            if min_is_digit:
+                if int(self.min_era) > int(self.max_era):
+                    raise ValueError("training_data_era_bounds_invalid")
+            elif self.min_era > self.max_era:
+                raise ValueError("training_data_era_bounds_invalid")
         return self
 
 
@@ -226,6 +255,17 @@ class OutputConfig(_StrictConfigModel):
     results_name: str | None = None
 
 
+# --------------------------------------------------------------------------- #
+# Prediction processing and complete config
+# --------------------------------------------------------------------------- #
+
+
+class PredictionNeutralizationConfig(_StrictConfigModel):
+    """Remove the official Unity benchmark from raw predictions before scoring."""
+
+    proportion: float = Field(default=1.0, ge=0.0, le=1.0, allow_inf_nan=False)
+
+
 class TrainingConfig(_StrictConfigModel):
     """Canonical top-level training config contract."""
 
@@ -233,12 +273,22 @@ class TrainingConfig(_StrictConfigModel):
     model: ModelConfig
     training: TrainingSectionConfig
     preprocessing: PreprocessingConfig = Field(default_factory=PreprocessingConfig)
+    prediction_neutralization: PredictionNeutralizationConfig | None = None
     output: OutputConfig = Field(default_factory=OutputConfig)
 
     @model_validator(mode="after")
     def _validate_unity_preprocessing(self) -> TrainingConfig:
         if is_unity(self.data.data_version) and self.preprocessing.nan_missing_all_twos:
             raise ValueError("unity_legacy_all_twos_missing_conversion_unsupported")
+        if is_unity(self.data.data_version):
+            if self.prediction_neutralization is None:
+                self.prediction_neutralization = PredictionNeutralizationConfig()
+        elif self.prediction_neutralization is not None:
+            raise ValueError("prediction_neutralization_requires_unity")
+        if self.data.max_era is not None and (
+            self.training.engine.profile == "full_history_refit" or self.training.engine.mode == "full_history"
+        ):
+            raise ValueError("training_full_history_refit_disallows_max_era")
         return self
 
 
@@ -254,6 +304,7 @@ __all__ = [
     "OutputConfig",
     "ParallelBackend",
     "PostTrainingScoringPolicy",
+    "PredictionNeutralizationConfig",
     "PreprocessingConfig",
     "TrainingCacheConfig",
     "TrainingConfig",

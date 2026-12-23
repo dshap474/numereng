@@ -115,6 +115,18 @@
           "title": "Id Col",
           "type": "string"
         },
+        "max_era": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max Era"
+        },
         "meta_model_col": {
           "default": "numerai_meta_model",
           "title": "Meta Model Col",
@@ -131,6 +143,18 @@
           ],
           "default": null,
           "title": "Meta Model Data Path"
+        },
+        "min_era": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min Era"
         },
         "scoring_targets": {
           "anyOf": [
@@ -372,6 +396,21 @@
       "title": "OutputConfig",
       "type": "object"
     },
+    "PredictionNeutralizationConfig": {
+      "additionalProperties": false,
+      "description": "Remove the official Unity benchmark from raw predictions before scoring.",
+      "properties": {
+        "proportion": {
+          "default": 1.0,
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "title": "Proportion",
+          "type": "number"
+        }
+      },
+      "title": "PredictionNeutralizationConfig",
+      "type": "object"
+    },
     "PreprocessingConfig": {
       "additionalProperties": false,
       "description": "Preprocessing settings applied before model fitting.",
@@ -451,6 +490,8 @@
               "enum": [
                 "simple",
                 "purged_walk_forward",
+                "purged_walk_forward_52w",
+                "purged_walk_forward_104w",
                 "full_history_refit"
               ],
               "type": "string"
@@ -562,6 +603,17 @@
     },
     "output": {
       "$ref": "#/$defs/OutputConfig"
+    },
+    "prediction_neutralization": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PredictionNeutralizationConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "preprocessing": {
       "$ref": "#/$defs/PreprocessingConfig"

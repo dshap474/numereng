@@ -14,7 +14,7 @@ from numereng.features.training import (
     TrainingMetricsError,
     TrainingModelError,
 )
-from numereng.platform.errors import NumeraiClientError, PackageError
+from numereng.platform.errors import NumeraiClientError, PackageError, chained_reasons
 
 
 def _map_training_data_error(exc: TrainingDataError) -> str:
@@ -61,7 +61,7 @@ def run_training(request: TrainRunRequest) -> TrainRunResponse:
     except TrainingConfigError as exc:
         raise PackageError(str(exc)) from exc
     except TrainingDataError as exc:
-        raise PackageError(_map_training_data_error(exc)) from exc
+        raise PackageError(_map_training_data_error(exc), reasons=chained_reasons(exc)) from exc
     except TrainingModelError as exc:
         message = str(exc)
         if "training_model_backend_missing_lightgbm" in message:
@@ -73,7 +73,7 @@ def run_training(request: TrainRunRequest) -> TrainRunResponse:
         raise PackageError("training_run_canceled") from exc
     except TrainingError as exc:
         message = _map_training_error_detail(exc)
-        raise PackageError(message) from exc
+        raise PackageError(message, reasons=chained_reasons(exc)) from exc
     except ValueError as exc:
         raise PackageError(f"training_config_invalid:{exc}") from exc
     except NumeraiClientError as exc:
@@ -109,8 +109,8 @@ def score_run(request: ScoreRunRequest) -> ScoreRunResponse:
             )
     except TrainingConfigError as exc:
         raise PackageError(f"training_score_config_invalid:{exc}") from exc
-    except TrainingDataError as exc:
-        raise PackageError(f"training_score_data_load_failed:{exc}") from exc
+    except TrainingDataError as exc:  # the dated code is kept; structured causes (tie/resource) ride on `reasons`
+        raise PackageError(f"training_score_data_load_failed:{exc}", reasons=chained_reasons(exc)) from exc
     except TrainingMetricsError as exc:
         raise PackageError(f"training_score_metrics_failed:{exc}") from exc
     except TrainingError as exc:
@@ -123,7 +123,7 @@ def score_run(request: ScoreRunRequest) -> ScoreRunResponse:
             raise PackageError("training_score_predictions_not_found") from exc
         if message.startswith("training_score_store_index_failed:"):
             raise PackageError("training_score_store_index_failed") from exc
-        raise PackageError(message) from exc
+        raise PackageError(message, reasons=chained_reasons(exc)) from exc
     except ValueError as exc:
         raise PackageError(f"training_score_config_invalid:{exc}") from exc
     except NumeraiClientError as exc:

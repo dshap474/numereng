@@ -1,0 +1,96 @@
+/**
+ * Categorical chart key: swatch column beside a name and detail.
+ *
+ * USAGE: imported by ChartKey.tsx.
+ */
+
+.numereng-chart-key {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--numereng-chart-space-3, 12px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.numereng-chart-key-item {
+  display: flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-2, 8px);
+  min-width: 0;
+}
+
+/* The same thin horizontal line as the series legend marker. */
+.numereng-chart-key-swatch {
+  flex-shrink: 0;
+  width: 16px;
+  height: 2px;
+  border-radius: var(--numereng-chart-radius-pill);
+  background: var(--numereng-chart-key-color, var(--numereng-chart-label));
+}
+
+.numereng-chart-key-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.numereng-chart-key-name,
+.numereng-chart-key-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.numereng-chart-key-name {
+  color: var(--numereng-chart-strong-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 500;
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.numereng-chart-key-detail {
+  color: var(--numereng-chart-label);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.numereng-chart-key.is-interactive {
+  gap: 0;
+}
+
+.numereng-chart-key-button {
+  display: flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-2, 8px);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--numereng-chart-space-2, 8px);
+  border: 0;
+  border-radius: var(--numereng-chart-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: default;
+}
+
+.numereng-chart-key-button:hover {
+  background: var(--numereng-chart-key-hover-surface);
+}
+
+.numereng-chart-key-button:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+.numereng-chart-key-item.is-emphasized .numereng-chart-key-button {
+  background: var(--numereng-chart-key-hover-surface);
+}
+
+.numereng-chart-key-item.is-dimmed {
+  opacity: 0.42;
+}

@@ -6,8 +6,9 @@
 # --------------------------------------------------------------------------- #
 
 ROOT_DIR=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
-VIZ_DIR="${VIZ_DIR:-$ROOT_DIR/viz}"
-VIZ_WEB="${VIZ_WEB:-$VIZ_DIR/web}"
+STORE_ROOT=$(cd "$ROOT_DIR" && .venv/bin/python -c 'from numereng.config.workspace import resolve_runtime_root; print(resolve_runtime_root())')
+VIZ_DIR="${VIZ_DIR:-$STORE_ROOT/tmp/dev}"
+VIZ_WEB="${VIZ_WEB:-$ROOT_DIR/apps/web}"
 API_PORT="${API_PORT:-8502}"
 VITE_PORT="${VITE_PORT:-5173}"
 API_PID_FILE="${API_PID_FILE:-$VIZ_DIR/api.pid}"

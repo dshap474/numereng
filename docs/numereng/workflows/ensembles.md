@@ -2,6 +2,10 @@
 
 Use `numereng ensemble` when you want numereng to blend scored runs into one persisted ensemble artifact.
 
+The standalone build/select workflows currently support Classic runs. Unity runs
+are rejected before blending; Unity serving-package blends have a separate
+per-date contract described in [Unity](../unity-readiness.md#hpo-and-ensemble-boundaries).
+
 ## Build
 
 ```bash

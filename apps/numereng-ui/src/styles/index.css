@@ -1,0 +1,16 @@
+/**
+ * numereng-ui stylesheet entry: design tokens, base styles, and the Tailwind class
+ * sources for every numereng-ui component. Component recipes load with their component.
+ *
+ * USAGE (host's global stylesheet; the layer statement must come first so numereng-ui's
+ * layers slot between Tailwind's):
+ *   @layer theme, base, numereng-components, numereng-variants, components, utilities, numereng-motion;
+ *   @import "tailwindcss";
+ *   @import "numereng-ui/styles.css";
+ */
+
+@import "./tokens.css";
+@import "./base.css";
+
+/* numereng-ui resolves from outside the host's package root, so Tailwind cannot auto-detect it. */
+@source "../";

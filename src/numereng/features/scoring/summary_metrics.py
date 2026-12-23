@@ -6,11 +6,20 @@ import math
 from numbers import Integral, Real
 from typing import Any
 
-UNITY_RUN_METRIC_NAMES: tuple[str, ...] = tuple(
-    f"{metric}{window}_{stat}"
-    for metric in ("neutral_benchmark_contribution", "ncorr", "nmmc")
+UNITY_CHURN_METRIC_NAMES: tuple[str, ...] = tuple(
+    f"neutral_churn{window}_{stat}"
     for window in ("", "_last_200_dates")
-    for stat in ("mean", "std", "sharpe", "max_drawdown", "n_dates")
+    for stat in ("mean", "max", "share_above_threshold", "payout_retained", "n_dates")
+)
+
+UNITY_RUN_METRIC_NAMES: tuple[str, ...] = (
+    *(
+        f"{metric}{window}_{stat}"
+        for metric in ("neutral_benchmark_contribution", "ncorr", "nmmc")
+        for window in ("", "_last_200_dates")
+        for stat in ("mean", "std", "sharpe", "max_drawdown", "n_dates")
+    ),
+    *UNITY_CHURN_METRIC_NAMES,
 )
 
 SHARED_RUN_METRIC_NAMES: tuple[str, ...] = (
@@ -53,6 +62,11 @@ for _metric in ("neutral_benchmark_contribution", "ncorr", "nmmc"):
         for _stat in ("mean", "std", "sharpe", "max_drawdown", "n_dates"):
             _key = f"{_metric}{_window}_{_stat}"
             _SHARED_RUN_METRIC_ALIASES[_key] = (_key, f"{_metric}{_window}.{_stat}")
+
+for _window in ("", "_last_200_dates"):
+    for _stat in ("mean", "max", "share_above_threshold", "payout_retained", "n_dates"):
+        _key = f"neutral_churn{_window}_{_stat}"
+        _SHARED_RUN_METRIC_ALIASES[_key] = (_key, f"neutral_churn{_window}.{_stat}")
 
 
 def expand_shared_metric_query_names(metric_names: list[str]) -> list[str]:

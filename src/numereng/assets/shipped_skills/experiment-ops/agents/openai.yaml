@@ -1,6 +1,6 @@
-name: "skill::NumerengExperimentOps"
+name: "numereng::ExperimentOps"
 
 interface:
-  display_name: "skill::NumerengExperimentOps"
+  display_name: "numereng::ExperimentOps"
   short_description: "Operate numereng experiment layout, commands, scoring artifacts, and pullback contracts."
-  default_prompt: "Use $experiment-ops to follow the numereng experiment contract: layout, commands, scoring/pullback artifacts, and handoff boundaries. Use $experiment-finalize for completed reports and packs."
+  default_prompt: "Use $numereng::experiment-ops to follow the numereng experiment contract: layout, commands, scoring/pullback artifacts, and handoff boundaries. Update EXPERIMENT.md and run `numereng experiment pack` for completed reports and packs."

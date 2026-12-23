@@ -6,7 +6,7 @@ Use this reference when an experiment contains derived evidence or deployment ha
 
 - `experiment.json` is the active experiment manifest.
 - `EXPERIMENT.md` is the canonical narrative and decision record.
-- `.numereng/runs/<run_id>/` is the canonical storage for run-owned artifacts.
+- `<store>/runs/<run_id>/` is the canonical storage for run-owned artifacts.
 - `EXPERIMENT.pack.md` is generated output, not source narrative.
 - Experiment-local artifact areas support the narrative; they do not replace it.
 
@@ -27,7 +27,7 @@ Guardrails:
 
 - keep `analysis/` reproducible from recorded inputs when practical
 - if heavy derived files are removed locally, leave a short note explaining what was removed, why, and where the source or regeneration path lives
-- do not store canonical run metadata here when it belongs under `.numereng/runs/<run_id>/`
+- do not store canonical run metadata here when it belongs under `<store>/runs/<run_id>/`
 - summarize the decision impact in `EXPERIMENT.md`; do not make readers inspect `analysis/` to know the outcome
 
 ## `deployment/<deployment_id>/`
@@ -40,7 +40,7 @@ Good fits:
 - live prediction or submission parquet artifacts
 - pickle or live-build artifacts
 - handoff manifests and handoff notes
-- dashboard diagnostics and numerai-package-validation comparisons
+- dashboard diagnostics and package validation comparisons
 - deployment-specific helper scripts
 - deployment-specific configs retained for provenance
 

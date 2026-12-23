@@ -18,6 +18,14 @@ import pandas as pd
 from numereng.features.store.layout import resolve_workspace_layout
 from numereng.features.submission.client import SubmissionClient, create_submission_client
 
+NEUTRAL_METRICS = ("neutral_mmc", "neutral_corr", "neutral_bmc")
+LIVE_SCORE_METRICS = (*NEUTRAL_METRICS, "bmc", "mmc", "corr", "fnc", "mmc20", "corr20", "mmc60", "corr60")
+
+_PENDING_SCORE_WARNINGS = (
+    "Live score rows are not available until Numerai begins resolving this submitted model.",
+    "Numerai has round rows for this model, but score values are still null.",
+)
+
 
 @dataclass(frozen=True)
 class SubmissionRefreshResult:
@@ -118,6 +126,10 @@ def refresh_submission_snapshots(
             metadata["model_name"] = model_name
             metadata["model_id"] = model_id
             metadata["status"] = "live_scores_available" if scored_count else "awaiting_live_scores"
+            if scored_count and isinstance(metadata.get("warnings"), list):
+                metadata["warnings"] = [
+                    warning for warning in metadata["warnings"] if warning not in _PENDING_SCORE_WARNINGS
+                ]
             metadata["refresh"] = {
                 "pulled_at": pulled_at,
                 "source": "numerai.round_model_performances_v2",
@@ -250,12 +262,12 @@ def _normalize_round(row: dict[str, Any], *, pulled_at: str) -> dict[str, Any]:
         "corr_multiplier": _to_float_or_none(
             row.get("corrMultiplier")
             if row.get("corrMultiplier") is not None
-            else _first_present(multipliers, "corr60", "v2_corr20")
+            else _first_present(multipliers, "neutral_corr", "corr60", "v2_corr20")
         ),
         "mmc_multiplier": _to_float_or_none(
             row.get("mmcMultiplier")
             if row.get("mmcMultiplier") is not None
-            else _first_present(multipliers, "mmc60", "mmc")
+            else _first_present(multipliers, "neutral_mmc", "mmc60", "mmc")
         ),
         "bmc": _first_present(scores, "bmc", "canon_bmc"),
         "bmc_percentile": _first_present(scores, "bmc_percentile", "canon_bmc_percentile"),
@@ -279,6 +291,11 @@ def _normalize_round(row: dict[str, Any], *, pulled_at: str) -> dict[str, Any]:
         "mmc60_percentile": _first_present(scores, "mmc60_percentile", "canon_mmc60_percentile"),
         "corr60": _first_present(scores, "corr60", "canon_corr60"),
         "corr60_percentile": _first_present(scores, "corr60_percentile", "canon_corr60_percentile"),
+        **{
+            key: _first_present(scores, key, f"canon_{key}")
+            for metric in NEUTRAL_METRICS
+            for key in (metric, f"{metric}_percentile")
+        },
         "season_score": scores.get("season_score"),
         "season_score_percentile": scores.get("season_score_percentile"),
         "cwmm": _first_present(scores, "corr_w_meta_model", "cwmm"),
@@ -318,7 +335,7 @@ def _to_float_or_none(value: object) -> float | None:
 
 
 def _has_score(row: dict[str, Any]) -> bool:
-    return any(row.get(metric) is not None for metric in ("bmc", "mmc", "corr", "fnc", "mmc20", "corr20"))
+    return any(row.get(metric) is not None for metric in LIVE_SCORE_METRICS)
 
 
 def _latest_round_number(rows: Iterable[dict[str, Any]]) -> int | None:

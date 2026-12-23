@@ -11,8 +11,9 @@ is refused.
 
 These are pure helpers plus a manifest reader: partition math, a sha256 tamper
 fingerprint, spec (de)serialization, and an `EraFilter` applied at the scoring
-choke point. This module imports only `store` (for the experiments path layout)
-so `scoring` and `experiments` can both depend on it without a cycle.
+choke point. This module imports only `store` (for the experiments path layout) and
+the workspace path primitives, so `scoring` and `experiments` can both depend on it
+without a cycle.
 
 USAGE:
     from numereng.features import holdout
@@ -26,14 +27,15 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 import pandas as pd
 
-from numereng.features.store import resolve_store_root, resolve_workspace_layout_from_store_root
+from numereng.config.workspace import path_present
+from numereng.features.store import resolve_workspace_layout_from_store_root
 
 # --------------------------------------------------------------------------- #
 # Constants
@@ -41,6 +43,32 @@ from numereng.features.store import resolve_store_root, resolve_workspace_layout
 
 MODE = "chronological_suffix"
 METADATA_KEY = "agentic_research_holdout"
+EVALUATION_KEY = "agentic_research_evaluation"
+# Closeout's seal record (repair-29): the digest of the opening record its sealed holdout released, written in the
+# same conditional manifest update that seals the spec (features.experiments.seal_experiment_holdout `seal_record`).
+SEAL_RECORD_KEY = "agentic_research_holdout_seal"
+# Closeout's receipt of its holdout opening (repair-30): the opening's digest, its admission and the identity of every
+# scorer input it read (no values), committed in one conditional manifest update before the opening file is written
+# (features.experiments.record_holdout_opening). An interrupted opening is recovered only through it, and the seal
+# record binds it (`receipt_sha256`).
+OPENING_RECEIPT_KEY = "agentic_research_holdout_opening"
+# The program workflow's own receipts of its original baseline config (agentic_research.engine.types owns the
+# names; repeated here because `scoring` cannot import agentic_research): the workflow version marker, the config
+# file name under the experiment's `configs/` directory and its content sha256.
+PROGRAM_RECEIPT_KEYS = (
+    "agentic_research_workflow_version",
+    "agentic_research_baseline_config",
+    "agentic_research_baseline_sha256",
+)
+# Every metadata key that program initialization writes beside those receipts (in the same merge): any one of them
+# surviving identifies a program experiment, whose baseline receipts are then required, not optional.
+PROGRAM_CONTEXT_KEYS = (
+    *PROGRAM_RECEIPT_KEYS,
+    "agentic_research_program_sha256",
+    "agentic_research_baseline_source",
+)
+# The experiment-local program document (agentic_research.engine.memory.program_path), relative to experiment.json.
+PROGRAM_DOCUMENT = Path("agentic_research") / "PROGRAM.md"
 _ARCHIVE_DIRNAME = "_archive"
 
 FilterMode = Literal["exclude", "restrict"]
@@ -48,6 +76,14 @@ FilterMode = Literal["exclude", "restrict"]
 
 class HoldoutError(Exception):
     """Raised on invalid holdout partitions, tamper, or reuse of a sealed holdout."""
+
+
+class HoldoutOverlapError(HoldoutError):
+    """A frozen search region that includes a sealed holdout or gap era (callers keep their stable overlap code)."""
+
+
+class HoldoutChangedError(HoldoutError):
+    """The stored holdout is no longer the spec its caller verified (closeout's conditional seal)."""
 
 
 def prediction_row_keys(frame: pd.DataFrame, *, era_col: str, id_col: str) -> list[str]:
@@ -147,49 +183,94 @@ class HoldoutSpec:
         return payload
 
 
-def spec_from_metadata(payload: object) -> HoldoutSpec | None:
-    """Rebuild a `HoldoutSpec` from a manifest metadata value, or None when absent/invalid."""
-    if not isinstance(payload, dict):
+def spec_from_metadata(payload: object, *, era_order: tuple[str, ...] | None = None) -> HoldoutSpec | None:
+    """Rebuild a `HoldoutSpec` from a manifest metadata value (None when absent), failing closed on any malformed one.
+
+    A requested spec carries a positive `holdout_n_eras`, a nonnegative `era_gap` and nothing frozen. A frozen spec must
+    carry all of `holdout_eras`, `gap_eras` and `fingerprint`: exactly `holdout_n_eras` and `era_gap` unique, nonempty
+    era labels, disjoint, each block chronological with every gap era before every holdout era. A partially frozen spec
+    (say, empty lists kept beside positive counts and a fingerprint) would hide nothing, so it is invalid. When the
+    frozen `era_order` is known, the partition and fingerprint must be the ones `build_spec` derives from it. Only an
+    absent or null value is no holdout; any other non-mapping (false, a number, a list) is `holdout_spec_invalid`
+    (before repair-29 a false holdout read as absent at launch and closeout)."""
+    if payload is None:
         return None
-    mode = str(payload.get("mode", MODE))
+    if not isinstance(payload, dict):
+        raise HoldoutError("holdout_spec_invalid")
+    mode = payload.get("mode", MODE)
     if mode != MODE:
         raise HoldoutError(f"holdout_mode_invalid:{mode}")
-    try:
-        holdout_n_eras = int(payload["holdout_n_eras"])
-        era_gap = int(payload["era_gap"])
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HoldoutError("holdout_spec_invalid") from exc
-    holdout_eras = _opt_str_tuple(payload.get("holdout_eras"))
-    gap_eras = _opt_str_tuple(payload.get("gap_eras"))
-    fingerprint = payload.get("fingerprint")
+    holdout_n_eras = _count(payload.get("holdout_n_eras"), minimum=1)
+    era_gap = _count(payload.get("era_gap"), minimum=0)
+    sealed = payload.get("sealed", False)
     frozen_at = payload.get("frozen_at")
+    if not isinstance(sealed, bool) or not isinstance(frozen_at, (str, type(None))):
+        raise HoldoutError("holdout_spec_invalid")
+    frozen_fields = [payload.get(key) for key in ("holdout_eras", "gap_eras", "fingerprint")]
+    if all(value is None for value in frozen_fields):
+        if sealed or frozen_at is not None:
+            raise HoldoutError("holdout_spec_partially_frozen")
+        return HoldoutSpec(holdout_n_eras=holdout_n_eras, era_gap=era_gap)
+    holdout_eras, gap_eras = _era_labels(frozen_fields[0], holdout_n_eras), _era_labels(frozen_fields[1], era_gap)
+    fingerprint = frozen_fields[2]
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64 or set(fingerprint) - set("0123456789abcdef"):
+        raise HoldoutError("holdout_spec_partially_frozen")
+    if set(holdout_eras) & set(gap_eras) or not _chronological(gap_eras + holdout_eras):
+        raise HoldoutError("holdout_spec_partition_invalid")
+    if era_order is not None:
+        _, gap, block = partition_eras(era_order, holdout_n_eras=holdout_n_eras, era_gap=era_gap)
+        if (gap, block) != (gap_eras, holdout_eras):
+            raise HoldoutError("holdout_spec_partition_invalid")
+        if holdout_fingerprint(era_order=era_order, holdout_eras=holdout_eras) != fingerprint:
+            raise HoldoutError("holdout_frozen_input_tampered")
     return HoldoutSpec(
         holdout_n_eras=holdout_n_eras,
         era_gap=era_gap,
-        mode=mode,
+        mode=MODE,
         holdout_eras=holdout_eras,
         gap_eras=gap_eras,
-        fingerprint=str(fingerprint) if isinstance(fingerprint, str) else None,
-        frozen_at=str(frozen_at) if isinstance(frozen_at, str) else None,
-        sealed=bool(payload.get("sealed", False)),
+        fingerprint=fingerprint,
+        frozen_at=frozen_at,
+        sealed=sealed,
     )
+
+
+def _count(value: object, *, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise HoldoutError("holdout_spec_invalid")
+    return value
+
+
+def _era_labels(value: object, size: int) -> tuple[str, ...]:
+    """Exactly `size` unique, nonempty string era labels."""
+    if not isinstance(value, list) or len(value) != size:
+        raise HoldoutError("holdout_spec_partially_frozen")
+    if any(not isinstance(era, str) or not era for era in value) or len(set(value)) != len(value):
+        raise HoldoutError("holdout_spec_partition_invalid")
+    return tuple(str(era) for era in value)
+
+
+def chronological_order(eras: Iterable[str]) -> bool:
+    """Whether era labels are unique and strictly chronological under the order build_spec partitions."""
+    return _chronological(tuple(str(era) for era in eras))
+
+
+def _chronological(eras: tuple[str, ...]) -> bool:
+    """Strictly increasing under the era order build_spec partitions (gap block, then holdout block). Digit and
+    non-digit labels mixed have no chronological order to trust."""
+    numeric = [era.isdigit() for era in eras]
+    if any(numeric) and not all(numeric):
+        return False
+    try:
+        keys = [int(era) for era in eras] if all(numeric) else list(eras)
+    except ValueError:  # a digit int() refuses (a superscript) has no chronological position
+        return False
+    return all(a < b for a, b in zip(keys, keys[1:], strict=False))
 
 
 # --------------------------------------------------------------------------- #
 # Partition + fingerprint
 # --------------------------------------------------------------------------- #
-
-
-def _era_sort_key(era: object) -> int | str:
-    """Numeric-chronological era key, mirroring training/scoring era ordering.
-
-    Digit strings sort as integers so a width-crossing tail (e.g. "999" -> "1000")
-    stays chronological; non-numeric eras fall back to string order.
-    """
-    text = str(era)
-    if text.isdigit():
-        return int(text)
-    return text
 
 
 def partition_eras(
@@ -275,45 +356,163 @@ def restriction_filter(spec: HoldoutSpec) -> EraFilter:
 # --------------------------------------------------------------------------- #
 
 
-def resolve_active_spec(*, store_root: str | Path, experiment_id: str) -> HoldoutSpec | None:
-    """Read one experiment's holdout spec from its manifest, or None when unset.
+@dataclass(frozen=True)
+class ExperimentPolicy:
+    """One experiment's frozen holdout spec, evaluation identity and program context (the PROGRAM_CONTEXT_KEYS present
+    in its metadata, raw: the baseline receipts and every other key program initialization writes with them), taken
+    from ONE read of its manifest."""
 
-    Reads `experiment.json` directly (live then archived) so `scoring` can resolve
-    the spec without importing `experiments` and creating an import cycle.
+    spec: HoldoutSpec | None = None
+    evaluation: dict[str, object] | None = None
+    manifest_path: Path | None = None
+    program_receipts: dict[str, object] = field(default_factory=dict)
+
+
+def policy_identity(policy: ExperimentPolicy) -> str:
+    """Type-sensitive identity of a policy's scientific content (spec, evaluation, program receipts): two reads of one
+    admitted record agree exactly, while 16 and 16.0 or a removed holdout differ."""
+    content = [
+        policy.spec.to_metadata() if policy.spec is not None else None,
+        policy.evaluation,
+        policy.program_receipts,
+    ]
+    return json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def read_experiment_policy(*, store_root: str | Path, experiment_id: str) -> ExperimentPolicy:
+    """Read an experiment's holdout and evaluation policy once, from the store's own experiments root.
+
+    Only a manifest that genuinely does not exist (ENOENT below a resolvable directory, live and archived) is an absent
+    optional policy. Any other lookup failure (EACCES, ENOTDIR, a dangling or unresolvable ancestor link, ...), an
+    unreadable manifest, one that is not a JSON object, repeats any key, carries a non-object `metadata`/policy value or
+    a malformed holdout spec fails closed, as does a live and an archived manifest for the same id: scoring must never
+    silently drop a frozen identity or holdout exclusion. A recorded population era order must be a nonempty list of
+    unique, nonempty labels in strict chronological order before any partition or fingerprint is derived from it; the
+    holdout partition and fingerprint must match it, and a recorded search region must be exactly that order minus the
+    frozen gap and holdout eras (the whole order when no frozen spec exists).
+    Reads `experiment.json` directly so `scoring` resolves policy without importing `experiments` (import cycle).
     """
     manifest_path = _manifest_path(store_root=store_root, experiment_id=experiment_id)
     if manifest_path is None:
-        return None
+        return ExperimentPolicy()
     try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+        manifest = decode_manifest(manifest_path.read_bytes())
+    except _DuplicateKeyError as exc:
+        raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}") from exc
+    except (OSError, ValueError) as exc:
+        raise HoldoutError(f"experiment_manifest_unreadable:{manifest_path}") from exc
     if not isinstance(manifest, dict):
-        return None
-    metadata = manifest.get("metadata")
+        raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    metadata = manifest.get("metadata", {})
+    return policy_from_metadata({} if metadata is None else metadata, manifest_path=manifest_path)
+
+
+def policy_from_metadata(metadata: object, *, manifest_path: Path) -> ExperimentPolicy:
+    """The holdout and evaluation policy of one manifest's `metadata` already read (read_experiment_policy's rules:
+    the population order, the holdout partition and fingerprint, the recorded holdout fingerprint and the search
+    region minus the frozen gap and holdout eras). Closeout validates the very record it verified with it, rather
+    than a second read. `manifest_path` names the record in errors."""
     if not isinstance(metadata, dict):
-        return None
+        raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    holdout_payload = metadata.get(METADATA_KEY)
+    evaluation = metadata.get(EVALUATION_KEY)
+    if not isinstance(holdout_payload, (dict, type(None))) or not isinstance(evaluation, (dict, type(None))):
+        raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    if _present_null(metadata, METADATA_KEY) or _present_null(metadata, EVALUATION_KEY):
+        raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    era_order = None
+    if evaluation is not None and "population_eras" in evaluation:
+        era_order = _population_order(evaluation["population_eras"], manifest_path=manifest_path)
+    spec = spec_from_metadata(holdout_payload, era_order=era_order)
+    if evaluation is not None and evaluation.get("holdout_fingerprint") is not None:
+        if spec is None or evaluation["holdout_fingerprint"] != spec.fingerprint:
+            raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    if evaluation is not None and era_order is not None and "search_eras" in evaluation:
+        frozen = spec is not None and spec.is_frozen
+        excluded = set(spec.holdout_eras or ()) | set(spec.gap_eras or ()) if frozen and spec is not None else set()
+        search = evaluation["search_eras"]
+        if isinstance(search, list) and excluded & {era for era in search if isinstance(era, str)}:
+            raise HoldoutOverlapError(f"evaluation_holdout_overlap:{manifest_path}")
+        if search != [era for era in era_order if era not in excluded]:
+            raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    return ExperimentPolicy(
+        spec=spec,
+        evaluation=dict(evaluation) if evaluation is not None else None,
+        manifest_path=manifest_path,
+        program_receipts={key: metadata[key] for key in PROGRAM_CONTEXT_KEYS if key in metadata},
+    )
+
+
+def _population_order(value: object, *, manifest_path: Path) -> tuple[str, ...]:
+    """The whole recorded population order: nonempty, unique, nonempty string labels, strictly chronological. A
+    rotated or duplicated order can carry a self-consistent fingerprint, so its own consistency proves nothing."""
+    if (
+        not isinstance(value, list)
+        or not value
+        or any(not isinstance(era, str) or not era for era in value)
+        or len(set(value)) != len(value)
+        or not _chronological(tuple(value))
+    ):
+        raise HoldoutError(f"experiment_manifest_invalid:{manifest_path}")
+    return tuple(value)
+
+
+def metadata_spec(metadata: dict[str, object]) -> HoldoutSpec | None:
+    """The holdout spec of one manifest's `metadata` (spec_from_metadata), deciding absence by key presence: only an
+    absent key is no holdout. A present null is `holdout_spec_invalid`, as policy_from_metadata refuses it, so a
+    manifest boundary never reads an explicit null as the genuine absence spec_from_metadata's None sentinel stands
+    for (before repair-30 a null holdout closed out holdout-free)."""
+    if _present_null(metadata, METADATA_KEY):
+        raise HoldoutError("holdout_spec_invalid")
     return spec_from_metadata(metadata.get(METADATA_KEY))
 
 
+def _present_null(metadata: dict[str, object], key: str) -> bool:
+    return key in metadata and metadata[key] is None
+
+
+def decode_manifest(raw: bytes) -> object:
+    """Decode an experiment manifest image by the one strict rule every manifest consumer shares: UTF-8 JSON in which
+    no object repeats a key (never last-wins). Raises ValueError (a repeated key is _DuplicateKeyError). Policy reads,
+    experiment reads and conditional manifest updates all decode with it, so the record one admits is the record the
+    others admit (before repair-30 a holdout repeated false-then-null was refused here and absent elsewhere)."""
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys)
+
+
+class _DuplicateKeyError(ValueError):
+    """A JSON object repeats a key (any repeat: equal-comparing values such as true and 1 differ in type)."""
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    decoded: dict[str, object] = {}
+    for key, value in pairs:
+        if key in decoded:
+            raise _DuplicateKeyError(key)
+        decoded[key] = value
+    return decoded
+
+
+def resolve_active_spec(*, store_root: str | Path, experiment_id: str) -> HoldoutSpec | None:
+    """Read one experiment's holdout spec, or None when unset (fails closed like read_experiment_policy)."""
+    return read_experiment_policy(store_root=store_root, experiment_id=experiment_id).spec
+
+
 def resolve_evaluation_identity(*, store_root: str | Path, experiment_id: str) -> dict[str, object] | None:
-    """Read the frozen program-workflow evaluation identity without importing experiments."""
-    manifest_path = _manifest_path(store_root=store_root, experiment_id=experiment_id)
-    if manifest_path is None:
-        return None
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
-    evaluation = metadata.get("agentic_research_evaluation") if isinstance(metadata, dict) else None
-    return dict(evaluation) if isinstance(evaluation, dict) else None
+    """Read the frozen program-workflow evaluation identity (fails closed like read_experiment_policy)."""
+    return read_experiment_policy(store_root=store_root, experiment_id=experiment_id).evaluation
 
 
 def read_prediction_era_order(predictions_path: str | Path, *, era_col: str = "era") -> tuple[str, ...]:
-    """Return the numeric-chronological distinct era order from a predictions parquet."""
+    """Return the numeric-chronological distinct era order from a predictions parquet, by the deterministic
+    chronology validator CV uses (training.cv._sorted_unique_eras): labels of one chronological position ("0156" and
+    "156"), numeric and text labels mixed, or a digit int() refuses are typed TrainingConfigError refusals
+    (`training_cv_era_order_ambiguous`, `_order_unorderable`, `_label_invalid`) before any partition or persist.
+    Before repair-30 such a pair sorted by hash seed (a different frozen era per process) and the others escaped as
+    raw TypeError/ValueError. Imported lazily: training imports scoring, which imports this module."""
+    from numereng.features.training.cv import _sorted_unique_eras
+
     frame = pd.read_parquet(Path(predictions_path), columns=[era_col])
-    return tuple(sorted({str(era) for era in frame[era_col].tolist()}, key=_era_sort_key))
+    return tuple(str(era) for era in _sorted_unique_eras(str(era) for era in frame[era_col].tolist()))
 
 
 # --------------------------------------------------------------------------- #
@@ -322,22 +521,26 @@ def read_prediction_era_order(predictions_path: str | Path, *, era_col: str = "e
 
 
 def _manifest_path(*, store_root: str | Path, experiment_id: str) -> Path | None:
-    layout = resolve_workspace_layout_from_store_root(resolve_store_root(store_root))
+    """The live or archived manifest under the resolved store's own experiments root; None when neither exists.
+
+    Existence uses lstat: only ENOENT below a resolvable directory means absent. A directory, a dangling link or an
+    unreadable entry at the manifest path is read (and fails closed), and a lookup that cannot see whether the manifest
+    exists (no traversal permission, an ancestor that is not a directory, a dangling ancestor link that also reports
+    ENOENT) fails closed rather than passing as an absent experiment."""
+    layout = resolve_workspace_layout_from_store_root(store_root)
     live = layout.experiments_root / experiment_id / "experiment.json"
-    if live.is_file():
-        return live
     archived = layout.experiments_root / _ARCHIVE_DIRNAME / experiment_id / "experiment.json"
-    if archived.is_file():
-        return archived
-    return None
+    present = [path for path in (live, archived) if _present(path)]
+    if len(present) > 1:
+        raise HoldoutError(f"experiment_manifest_conflict:{experiment_id}")
+    return present[0] if present else None
 
 
-def _opt_str_tuple(value: object) -> tuple[str, ...] | None:
-    if value is None:
-        return None
-    if not isinstance(value, (list, tuple)):
-        raise HoldoutError("holdout_spec_invalid")
-    return tuple(str(item) for item in value)
+def _present(path: Path) -> bool:
+    try:
+        return path_present(path)
+    except OSError as exc:
+        raise HoldoutError(f"experiment_manifest_unreadable:{path}") from exc
 
 
 def _utc_now_iso() -> str:
@@ -347,13 +550,25 @@ def _utc_now_iso() -> str:
 __all__ = [
     "MODE",
     "METADATA_KEY",
+    "EVALUATION_KEY",
+    "OPENING_RECEIPT_KEY",
+    "SEAL_RECORD_KEY",
+    "PROGRAM_CONTEXT_KEYS",
+    "PROGRAM_DOCUMENT",
+    "PROGRAM_RECEIPT_KEYS",
     "EraFilter",
+    "ExperimentPolicy",
     "HoldoutError",
+    "HoldoutOverlapError",
     "HoldoutSpec",
     "build_spec",
+    "decode_manifest",
     "exclusion_filter",
     "holdout_fingerprint",
+    "metadata_spec",
     "partition_eras",
+    "policy_identity",
+    "read_experiment_policy",
     "read_prediction_era_order",
     "resolve_active_spec",
     "resolve_evaluation_identity",

@@ -44,17 +44,50 @@ class FullHistoryFitResult:
 
 
 def _era_sort_key(era: object) -> int | str:
+    """Chronological era key: integers and digit labels by value, other labels as text. A label str.isdigit accepts
+    but int() refuses (a superscript such as "²") has no chronological position:
+    `training_cv_era_label_invalid:<label>` (era_order_error), never a raw ValueError."""
     if isinstance(era, (int, np.integer)):
         return int(era)
     if isinstance(era, str):
         if era.isdigit():
-            return int(era)
+            try:
+                return int(era)
+            except ValueError as exc:
+                raise era_order_error("label_invalid", era) from exc
         return era
     return str(era)
 
 
+def era_order_error(kind: str, *labels: object) -> TrainingConfigError:
+    """The typed era-order refusal shared by CV and the catalog producer (boundary): `training_cv_era_<kind>:<labels>`
+    for `label_invalid` (one label with no chronological position), `order_unorderable` (numeric and text labels
+    mixed, no common order) and `order_ambiguous` (two labels of one chronological position)."""
+    return TrainingConfigError(f"training_cv_era_{kind}:{':'.join(str(label) for label in labels)}")
+
+
 def _sorted_unique_eras(eras: Iterable[object]) -> list[object]:
-    return sorted(set(eras), key=_era_sort_key)
+    """The distinct eras in chronological order (_era_sort_key: digit labels by value, width-crossing tails such as
+    "999" -> "1000" included; text labels such as ISO dates as text). Refusals name labels independently of the
+    set's hash iteration:
+    - numeric and text labels mixed have no common order: `training_cv_era_order_unorderable:<numeric>:<text>`, the
+      smallest spelling of each (before repair-29 a raw TypeError from comparing int and str);
+    - distinct labels of one chronological position ("0156" and "156", or 156 and "156") have no order to fold by:
+      `training_cv_era_order_ambiguous:<a>:<b>`, the two smallest spellings of the earliest tied group, as the holdout
+      rule refuses them (holdout.chronological_order). Before repair-28 such a pair sorted by hash seed; before
+      repair-29 a three-way tie named whichever adjacent pair the set produced first."""
+    labels = set(eras)
+    keyed: dict[int | str, list[str]] = {}
+    for label in labels:
+        keyed.setdefault(_era_sort_key(label), []).append(str(label))
+    numeric = sorted(spelling for key, group in keyed.items() if isinstance(key, int) for spelling in group)
+    text = sorted(spelling for key, group in keyed.items() if not isinstance(key, int) for spelling in group)
+    if numeric and text:
+        raise era_order_error("order_unorderable", numeric[0], text[0])
+    tied = sorted((key, sorted(group)) for key, group in keyed.items() if len(group) > 1)
+    if tied:
+        raise era_order_error("order_ambiguous", *tied[0][1][:2])
+    return sorted(labels, key=_era_sort_key)
 
 
 def era_cv_splits(
@@ -65,6 +98,7 @@ def era_cv_splits(
     chunk_size: int = 156,
     holdout_train_eras: Iterable[object] | None = None,
     holdout_val_eras: Iterable[object] | None = None,
+    initial_train_eras: int | None = None,
 ) -> list[tuple[list[object], list[object]]]:
     """Create profile-specific era splits with optional embargo."""
     if embargo < 0:
@@ -77,6 +111,7 @@ def era_cv_splits(
             embargo=embargo,
             chunk_size=chunk_size,
             min_train_size=min_train_size,
+            initial_train_eras=initial_train_eras,
         )
 
     if mode == "train_validation_holdout":
@@ -105,18 +140,22 @@ def _official_walkforward_splits(
     embargo: int,
     chunk_size: int,
     min_train_size: int,
+    initial_train_eras: int | None = None,
 ) -> list[tuple[list[object], list[object]]]:
     if chunk_size < 1:
         raise TrainingConfigError("training_cv_chunk_size_invalid")
     if min_train_size < 1:
         raise TrainingConfigError("training_cv_min_train_size_invalid")
-    if len(eras_sorted) <= chunk_size:
-        required = chunk_size + 1
+    start_eras = chunk_size if initial_train_eras is None else initial_train_eras
+    if start_eras < 1:
+        raise TrainingConfigError("training_cv_initial_train_eras_invalid")
+    if len(eras_sorted) <= start_eras:
+        required = start_eras + 1
         found = len(eras_sorted)
         raise TrainingConfigError(f"training_cv_walkforward_requires_min_eras:required={required}:found={found}")
 
     splits: list[tuple[list[object], list[object]]] = []
-    val_start = chunk_size
+    val_start = start_eras
 
     while val_start < len(eras_sorted):
         val_end = min(val_start + chunk_size, len(eras_sorted))
@@ -159,6 +198,8 @@ def build_oof_predictions(
     cv_embargo = _require_int(cv_config.get("embargo"), field="training.cv.embargo")
     cv_min_train_size = _coerce_int(cv_config.get("min_train_size"), default=0)
     cv_chunk_size = _coerce_int(cv_config.get("chunk_size"), default=156)
+    raw_initial_train = cv_config.get("initial_train_eras")
+    cv_initial_train_eras = None if raw_initial_train is None else _coerce_int(raw_initial_train, default=cv_chunk_size)
     holdout_train_eras = _coerce_eras_list(cv_config.get("train_eras"), field="training.cv.train_eras")
     holdout_val_eras = _coerce_eras_list(cv_config.get("val_eras"), field="training.cv.val_eras")
 
@@ -168,6 +209,7 @@ def build_oof_predictions(
         mode=cv_mode,
         min_train_size=cv_min_train_size,
         chunk_size=cv_chunk_size,
+        initial_train_eras=cv_initial_train_eras,
         holdout_train_eras=holdout_train_eras,
         holdout_val_eras=holdout_val_eras,
     )
@@ -367,6 +409,8 @@ def build_oof_predictions(
     }
     if cv_mode == "official_walkforward":
         cv_meta["chunk_size"] = cv_chunk_size
+        if cv_initial_train_eras is not None:
+            cv_meta["initial_train_eras"] = cv_initial_train_eras
     if cv_mode == "train_validation_holdout":
         cv_meta["holdout_train_eras"] = len(_sorted_unique_eras(holdout_train_eras or []))
         cv_meta["holdout_val_eras"] = len(_sorted_unique_eras(holdout_val_eras or []))

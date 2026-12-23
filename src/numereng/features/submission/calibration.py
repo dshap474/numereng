@@ -18,6 +18,7 @@ from typing import Any
 import pandas as pd
 
 from numereng.config.datasets import is_unity
+from numereng.config.workspace import resolve_recorded_store_path
 from numereng.features.store.layout import WorkspaceLayout, resolve_workspace_layout
 
 # --------------------------------------------------------------------------- #
@@ -44,6 +45,20 @@ LIVE_METRICS: tuple[str, ...] = (
     "live_corr60",
     "live_bmc",
     "live_season_score",
+)
+UNITY_LIVE_SCORED_METRICS: tuple[str, ...] = (
+    "live_nmmc",
+    "live_nbmc",
+    "live_ncorr",
+)
+UNITY_LIVE_METRICS: tuple[str, ...] = (
+    *UNITY_LIVE_SCORED_METRICS,
+    "live_cwmm",
+)
+UNITY_LIVE_PERCENTILE_METRICS: tuple[str, ...] = (
+    "live_nmmc_percentile",
+    "live_nbmc_percentile",
+    "live_ncorr_percentile",
 )
 CALIBRATION_COLUMNS: tuple[str, ...] = (
     "model_name",
@@ -84,6 +99,13 @@ CALIBRATION_COLUMNS: tuple[str, ...] = (
     "live_corr60_percentile",
     "live_season_score",
     "live_season_score_percentile",
+    "live_nmmc",
+    "live_nmmc_percentile",
+    "live_nbmc",
+    "live_nbmc_percentile",
+    "live_ncorr",
+    "live_ncorr_percentile",
+    "live_cwmm",
     "live_started_at",
     "live_ended_at",
     "pulled_at",
@@ -132,6 +154,20 @@ CALIBRATION_OBSERVATION_COLUMNS: tuple[str, ...] = (
     "live_corr60_mean",
     "live_season_score",
     "live_season_score_mean",
+    "live_nmmc",
+    "live_nmmc_mean",
+    "live_nmmc_percentile",
+    "live_nmmc_percentile_mean",
+    "live_nbmc",
+    "live_nbmc_mean",
+    "live_nbmc_percentile",
+    "live_nbmc_percentile_mean",
+    "live_ncorr",
+    "live_ncorr_mean",
+    "live_ncorr_percentile",
+    "live_ncorr_percentile_mean",
+    "live_cwmm",
+    "live_cwmm_mean",
     "local_rank",
     "live_rank",
     "rank_delta",
@@ -467,11 +503,18 @@ def _calibration_row(
         "live_corr60_percentile": _to_float(round_row.get("corr60_percentile")),
         "live_season_score": _to_float(round_row.get("season_score")),
         "live_season_score_percentile": _to_float(round_row.get("season_score_percentile")),
+        "live_nmmc": _to_float(round_row.get("neutral_mmc")),
+        "live_nmmc_percentile": _to_float(round_row.get("neutral_mmc_percentile")),
+        "live_nbmc": _to_float(round_row.get("neutral_bmc")),
+        "live_nbmc_percentile": _to_float(round_row.get("neutral_bmc_percentile")),
+        "live_ncorr": _to_float(round_row.get("neutral_corr")),
+        "live_ncorr_percentile": _to_float(round_row.get("neutral_corr_percentile")),
+        "live_cwmm": _to_float(round_row.get("cwmm")),
         "live_started_at": live_started_at,
         "live_ended_at": live_ended_at,
         "pulled_at": _to_non_empty_str(round_row.get("pulled_at")),
     }
-    row["has_live_score"] = any(row.get(metric) is not None for metric in LIVE_METRICS)
+    row["has_live_score"] = any(row.get(metric) is not None for metric in (*LIVE_METRICS, *UNITY_LIVE_SCORED_METRICS))
     return row
 
 
@@ -524,7 +567,7 @@ def _calibration_observation(
         "live_rank": None,
         "rank_delta": None,
     }
-    for metric in LIVE_METRICS:
+    for metric in (*LIVE_METRICS, *UNITY_LIVE_METRICS, *UNITY_LIVE_PERCENTILE_METRICS):
         mean = _mean_numeric(scope_rows, metric)
         observation[metric] = mean
         observation[f"{metric}_mean"] = mean
@@ -869,14 +912,7 @@ def _recorded_path(layout: WorkspaceLayout, raw: str | None, *, relative_to: Pat
     """Resolve recorded Mac/Windows paths against the current workspace first."""
     if not raw:
         return None
-    parts = Path(raw.replace("\\", "/")).parts
-    if ".numereng" in parts:
-        local = layout.store_root.joinpath(*parts[parts.index(".numereng") + 1 :])
-        if local.exists():
-            return local
-    path = Path(raw).expanduser()
-    if not path.is_absolute():
-        path = relative_to / path
+    path = resolve_recorded_store_path(raw, store_root=layout.store_root, relative_to=relative_to)
     return path if path.exists() else None
 
 

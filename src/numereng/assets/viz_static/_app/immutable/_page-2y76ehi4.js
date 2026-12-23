@@ -1,0 +1,1 @@
+import{j as t}from"./index-DYak6iw_.js";function n(e){return t.jsxs(t.Fragment,{children:[t.jsx("title",{children:"Settings | Numereng"}),t.jsx("h1",{className:"text-2xl font-semibold tracking-tight",children:"Settings"})]})}export{n as default};

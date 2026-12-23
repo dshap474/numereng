@@ -1,0 +1,189 @@
+/**
+ * DOM overlays of the WebGPU order-book charts: x-axis rule, dotted crosshair, right-rail
+ * legend, selected-snapshot marker and tooltip, styled like the ECharts renderer's. Reads
+ * only --numereng-chart-* bridges. Selectors carry the `.numereng-gpu-chart >` prefix to outrank the
+ * shared `.numereng-chart > div` rule; the canvas and shared overlay rules live in numereng-charts.css.
+ *
+ * USAGE: imported by OrderbookLiquidityChart.tsx and OrderbookDepthChart.tsx.
+ */
+
+.numereng-gpu-chart > .numereng-ob-axis-line {
+  position: absolute;
+  height: 1px;
+  pointer-events: none;
+}
+
+.numereng-gpu-chart > .numereng-ob-axis-label,
+.numereng-gpu-chart > .numereng-ob-selected-label {
+  position: absolute;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.numereng-gpu-chart > .numereng-ob-axis-label {
+  color: var(--numereng-chart-axis-label);
+  transform: translateX(-50%);
+}
+
+.numereng-gpu-chart > .numereng-ob-price-label {
+  transform: translateY(-50%);
+}
+
+/* The selected-snapshot pill sits 6px above the plot, as ECharts' markLine end label. */
+.numereng-gpu-chart > .numereng-ob-selected-label {
+  padding: 4px 6px;
+  transform: translate(-50%, -100%);
+  z-index: var(--numereng-chart-z-mark);
+}
+
+/* Selected-snapshot marker: 1px, 4px dash and 2px gap at 70%, ECharts' dashed markLine. */
+.numereng-gpu-chart > .numereng-ob-selected-line {
+  position: absolute;
+  width: 1px;
+  background: repeating-linear-gradient(to bottom, currentColor 0 4px, transparent 4px 6px);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.numereng-gpu-chart > .numereng-ob-crosshair {
+  position: absolute;
+  left: 0;
+  display: none;
+  width: 0;
+  border-left: 1px dotted;
+  pointer-events: none;
+  z-index: var(--numereng-chart-z-mark);
+}
+
+.numereng-gpu-chart > .numereng-ob-legend {
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  margin: 0;
+  padding: 0;
+  transform: translateY(-50%);
+  line-height: 1;
+  pointer-events: none;
+  z-index: var(--numereng-chart-z-mark);
+}
+
+.numereng-gpu-chart > .numereng-ob-legend-ramp {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--numereng-chart-space-3);
+}
+
+.numereng-gpu-chart .numereng-ob-legend-bar {
+  position: relative;
+  width: 20px;
+  height: 140px;
+  border-radius: var(--numereng-chart-radius-swatch);
+}
+
+/* Hover marker: a ringed dot on the bar with its value to the left, as ECharts draws it. */
+.numereng-gpu-chart .numereng-ob-legend-indicator {
+  position: absolute;
+  left: 50%;
+  display: none;
+  width: 9px;
+  height: 9px;
+  /* ECharts' default visualMap indicator: white ring, value-colour fill, soft shadow. */
+  border: 2px solid #fff;
+  border-radius: var(--numereng-chart-radius-pill);
+  box-shadow: 1px 1px 2px rgb(0 0 0 / 20%);
+  box-sizing: border-box;
+  transform: translate(-50%, -50%);
+}
+
+.numereng-gpu-chart .numereng-ob-legend-indicator::before {
+  content: attr(data-value);
+  position: absolute;
+  top: 50%;
+  right: calc(100% + 12px);
+  transform: translateY(-50%);
+}
+
+.numereng-gpu-chart > .numereng-ob-legend-bands {
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-3);
+  list-style: none;
+}
+
+/* Label then swatch, right-aligned, as the ECharts piecewise legend lays them out. */
+.numereng-gpu-chart .numereng-ob-legend-bands li {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: var(--numereng-chart-space-3);
+}
+
+.numereng-gpu-chart .numereng-ob-legend-swatch {
+  width: 14px;
+  height: 14px;
+  border-radius: var(--numereng-chart-radius-swatch);
+}
+
+.numereng-gpu-chart > .numereng-ob-tooltip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: none;
+  max-width: calc(100% - 24px);
+  padding: var(--numereng-chart-space-2) var(--numereng-chart-space-3);
+  border: 1px solid var(--numereng-chart-tooltip-border);
+  border-radius: var(--numereng-chart-radius-surface);
+  background: var(--numereng-chart-tooltip-glass);
+  box-shadow: var(--numereng-chart-popover-shadow);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  box-sizing: border-box;
+  color: var(--numereng-chart-tooltip-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: var(--numereng-chart-z-tooltip);
+}
+
+/* Depth chart: axis names and the midpoint label sit centred above their anchor. */
+.numereng-gpu-overlay > .numereng-ob-name-above {
+  transform: translate(-50%, -100%);
+}
+
+/* Depth legend: ECharts' vertical legend at right 8, line-and-ring icons, click to toggle. */
+.numereng-gpu-chart > .numereng-ob-depth-legend {
+  position: absolute;
+  top: 50%;
+  right: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--numereng-chart-space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transform: translateY(-50%);
+  z-index: var(--numereng-chart-z-mark);
+}
+
+.numereng-ob-depth-legend button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.numereng-ob-depth-legend button:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}

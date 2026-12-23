@@ -58,7 +58,7 @@ Example:
 ```bash
 uv run numereng neutralize apply \
   --run-id <run_id> \
-  --neutralizer-path data/neutralizer.parquet
+  --neutralizer-path .numereng/datasets/custom/neutralizer.parquet
 ```
 
 Important constraints:

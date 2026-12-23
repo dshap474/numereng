@@ -1,0 +1,17 @@
+/* --------------------------------------------------------------------------- */
+/* Small-screen reading space */
+/* --------------------------------------------------------------------------- */
+@media (max-width: 767px) {
+  .reader-workspace.nui-1bb5h40 {
+    flex-direction: column;
+  }
+  .reader-local-rail.nui-1bb5h40 {
+    width: 100%;
+    height: 35dvh;
+    min-height: 180px;
+    padding-top: 2.5rem;
+  }
+  .reader-content-region.nui-1bb5h40 {
+    min-height: 0;
+  }
+}

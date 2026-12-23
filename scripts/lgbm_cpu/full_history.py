@@ -6,6 +6,8 @@ These predictions are in-sample artifacts, never new OOF evidence.
 
 import shutil
 
+from numereng.config.workspace import resolve_runtime_root
+
 # --------------------------------------------------------------------------- #
 # Native metadata, source identity and exact production population
 # --------------------------------------------------------------------------- #
@@ -269,7 +271,7 @@ def assemble(runner):
         ]
     )
     assert code == 0
-    run = runner.load_json(runner.ROOT / ".numereng/runs" / spec["run_id"] / "run.json")
+    run = runner.load_json(resolve_runtime_root(runner.ROOT) / "runs" / spec["run_id"] / "run.json")
     assert run["status"] == "FINISHED" and "model_artifact" in run["artifacts"]
     runner.save(
         "result.json",

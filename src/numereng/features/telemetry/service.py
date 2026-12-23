@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.store import init_store_db, resolve_workspace_layout_from_store_root
 from numereng.features.telemetry.contracts import (
     LocalResourceSampler,
@@ -72,13 +73,13 @@ def begin_local_training_session(
         init_result = init_store_db(store_root=store_root)
         root = init_result.store_root
         db_path = init_result.db_path
-        resolved_config = Path(config_path).expanduser().resolve()
+        resolved_config = resolve_runtime_path(config_path)
         resolved_experiment_id = experiment_id or _infer_experiment_id_from_config_path(
             config_path=resolved_config,
             store_root=root,
         )
         config_id, config_source = _resolve_config_identity(resolved_config, root)
-        resolved_run_dir = Path(run_dir).expanduser().resolve()
+        resolved_run_dir = resolve_runtime_path(run_dir)
         resolved_runtime_path = Path(runtime_path).expanduser().resolve()
         token = uuid4().hex[:12]
         created_at = _utc_now_iso()

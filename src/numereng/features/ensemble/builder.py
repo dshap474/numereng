@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 
 from numereng.config.datasets import is_unity
+from numereng.config.workspace import resolve_recorded_store_path
 
 # --------------------------------------------------------------------------- #
 # Component loading and blending
@@ -122,7 +123,7 @@ def _resolve_predictions_path(*, run_dir: Path, manifest: dict[str, Any]) -> Pat
     if isinstance(artifacts, dict):
         candidate = artifacts.get("predictions")
         if isinstance(candidate, str) and candidate.strip():
-            path = (run_dir / candidate).resolve()
+            path = resolve_recorded_store_path(candidate, store_root=run_dir.parent.parent, relative_to=run_dir)
             if path.exists() and path.is_file():
                 return path
 

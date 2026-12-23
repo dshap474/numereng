@@ -3,11 +3,11 @@
 ## Canonical Local Store Paths
 
 Default store root:
-- `.numereng`
+- `<store>`
 
 Common paths:
-- `.numereng/numereng.db`
-- `.numereng/runs/<run_id>/`
+- `<store>/numereng.db`
+- `<store>/runs/<run_id>/`
 - `experiments/<experiment_id>/experiment.json`
 - `experiments/<experiment_id>/EXPERIMENT.md`
 - `experiments/<experiment_id>/configs/*.json`

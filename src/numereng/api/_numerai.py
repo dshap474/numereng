@@ -1,4 +1,6 @@
-"""Numerai API handlers."""
+"""Numerai API handlers.
+
+USAGE: scrape_numerai_forum() stores local archives under docs/numerai-community/forum."""
 
 from __future__ import annotations
 
@@ -17,6 +19,10 @@ from numereng.api.contracts import (
     NumeraiModelsResponse,
 )
 from numereng.platform.errors import ForumScraperError, NumeraiClientError, PackageError
+
+# --------------------------------------------------------------------------- #
+# Numerai API
+# --------------------------------------------------------------------------- #
 
 
 def list_numerai_datasets(
@@ -96,7 +102,7 @@ class NumeraiForumScrapeResponse(BaseModel):
 
 def scrape_numerai_forum(
     *,
-    output_dir: str = "docs/numerai/forum",
+    output_dir: str = "docs/numerai-community/forum",
     state_path: str | None = None,
     full_refresh: bool = False,
 ) -> NumeraiForumScrapeResponse:
@@ -113,6 +119,10 @@ def scrape_numerai_forum(
         raise PackageError(str(exc)) from exc
     return NumeraiForumScrapeResponse.model_validate(payload)
 
+
+# --------------------------------------------------------------------------- #
+# Public exports
+# --------------------------------------------------------------------------- #
 
 __all__ = [
     "download_numerai_dataset",

@@ -11,7 +11,13 @@ from pydantic import BaseModel, Field, field_validator
 
 from numereng.config.training import ensure_json_config_path
 
-ModalTrainingProfile = Literal["simple", "purged_walk_forward", "full_history_refit"]
+ModalTrainingProfile = Literal[
+    "simple",
+    "purged_walk_forward",
+    "purged_walk_forward_52w",
+    "purged_walk_forward_104w",
+    "full_history_refit",
+]
 ModalTrainingEngineMode = Literal["official", "custom", "full_history"]
 ModalCallStatus = Literal[
     "unknown",

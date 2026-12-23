@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from numereng.config.training.contracts import PostTrainingScoringPolicy
+from numereng.config.workspace import configured_store_root
 from numereng.features.store import WorkspaceLayout, resolve_workspace_layout
 
 NumeraiTournament = Literal["classic", "signals", "crypto"]
@@ -17,7 +18,13 @@ ScoringStage = Literal["all", "fnc", "run_metric_series", "post_fold", "post_tra
 ExperimentScoreRoundStage = Literal["post_training_core", "post_training_full"]
 ResearchSupervisorStatus = Literal["initialized", "running", "interrupted", "stopped", "failed"]
 ExperimentStatus = Literal["draft", "active", "complete", "archived"]
-TrainingProfile = Literal["simple", "purged_walk_forward", "full_history_refit"]
+TrainingProfile = Literal[
+    "simple",
+    "purged_walk_forward",
+    "purged_walk_forward_52w",
+    "purged_walk_forward_104w",
+    "full_history_refit",
+]
 TrainingEngineMode = Literal["official", "custom", "full_history"]
 
 
@@ -36,11 +43,12 @@ class WorkspaceBoundRequest(BaseModel):
 
     @property
     def store_root(self) -> str:
+        dirname = configured_store_root(self.workspace_root)
         if self.workspace_root in ("", "."):
-            return ".numereng"
+            return dirname
         if "\\" in self.workspace_root or re.match(r"^[A-Za-z]:", self.workspace_root):
-            return str(PureWindowsPath(self.workspace_root) / ".numereng")
-        return str(Path(self.workspace_root) / ".numereng")
+            return str(PureWindowsPath(self.workspace_root) / dirname)
+        return str(Path(self.workspace_root) / dirname)
 
 
 __all__ = [

@@ -6,7 +6,7 @@ This page describes where numereng writes durable runtime state and which files 
 
 The repo checkout is the workspace.
 
-Numereng-managed runtime state lives under:
+The workspace profile selects the runtime root. In this checkout it is:
 
 - `.numereng/`
 
@@ -23,13 +23,14 @@ Important top-level paths under `.numereng/`:
 - `numereng.db`
 - `runs/`
 - `experiments/`
-- `notes/`
 - `datasets/`
+- `submissions/`
 - `cache/`
 - `tmp/`
 - `remote_ops/`
 - optional `hpo/`
 - optional `ensembles/`
+- optional `analysis/live_calibration/` for aggregate local-versus-live reports
 
 ## Run Artifacts
 
@@ -91,6 +92,12 @@ Key dataset locations:
 - `.numereng/datasets/<data_version>/validation.parquet`
 - `.numereng/datasets/<data_version>/downsampled_full.parquet`
 - `.numereng/datasets/<data_version>/downsampled_full_benchmark_models.parquet`
+- `.numereng/datasets/<data_version>/features.json`
+- Unity's matched `train_neutralizer.parquet`, `validation_neutralizer.parquet`,
+  and split benchmark-model sidecars under the same version root
+
+Downsampled artifacts are Classic-only. Unity preserves complete dated universes;
+see [Unity](../unity-readiness.md).
 
 Named baselines live under:
 
@@ -101,27 +108,54 @@ The promoted shared active benchmark lives under:
 - `.numereng/datasets/baselines/active_benchmark/predictions.parquet`
 - `.numereng/datasets/baselines/active_benchmark/benchmark.json`
 
-## Remote And Cloud State
+## Submission snapshots and calibration
 
-Numereng stores orchestration state under:
+- `.numereng/submissions/<model>/submission.json`: model identity, upload provenance,
+  and refresh metadata
+- `.numereng/submissions/<model>/live_rounds.parquet`: saved live-round score data
+- `.numereng/analysis/live_calibration/calibration_rows.parquet`
+- `.numereng/analysis/live_calibration/calibration_observations.parquet`
+- `.numereng/analysis/live_calibration/report.json` and `manifest.json`
+
+These are runtime data, separate from distilled findings under
+`.numereng/notes/__RESEARCH_MEMORY__/scoring/`. See [Submissions](../workflows/submission.md#saved-submissions-and-live-calibration).
+
+## Cloud and compatibility state
+
+Cloud orchestration uses `.numereng/cache/cloud/<provider>/...`. Legacy execution and
+pulled-cache compatibility paths may also exist:
 
 - `.numereng/remote_ops/`
 - `.numereng/cache/remote_ops/`
-- `.numereng/cache/cloud/<provider>/...`
 
 Cloud pull archives are staging artifacts. Durable run provenance still lands under `.numereng/runs/<run_id>/`.
 
-## Notes And Research Memory
+Dashboard SSH profiles monitor independent stores without copying their complete
+runtime trees. These compatibility directories do not imply a remote-control CLI.
+
+## Research knowledge
 
 Repo-local notes live under:
 
 - `.numereng/notes/`
 
-Canonical rolling research-memory paths include:
+The collection is configured independently of the runtime store. Its current
+understanding and durable learning are organized under:
 
 - `.numereng/notes/__RESEARCH_MEMORY__/CURRENT.md`
-- `.numereng/notes/__RESEARCH_MEMORY__/experiments/*.md`
-- `.numereng/notes/__RESEARCH_MEMORY__/topics/*.md`
+- `.numereng/notes/__RESEARCH_MEMORY__/topics/`
+- `.numereng/notes/__RESEARCH_MEMORY__/experiments/<experiment_id>/`
+- `.numereng/notes/__RESEARCH_MEMORY__/scoring/`
+- `.numereng/notes/hypotheses/`
+- `.numereng/notes/research/`
+- `.numereng/notes/research/research-briefs/`
+- `.numereng/notes/reference/`
+- `.numereng/notes/sources/`
+- `.numereng/notes/archive/`
+
+Keep execution configs and full reports under their owning `.numereng/experiments/<id>/`.
+Research findings distill those results. The [workspace profile](workspace-profile.md)
+defines the paths used by the reader and tools.
 
 ## Path Rules
 

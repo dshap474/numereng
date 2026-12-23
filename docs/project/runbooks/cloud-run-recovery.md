@@ -3,12 +3,12 @@
 ## Symptoms
 
 - managed AWS or Modal runs do not reconcile back into the local store
-- pulled artifacts exist under `.numereng/cloud/` but do not appear under `.numereng/runs/`
+- pulled artifacts exist under `.numereng/cache/cloud/` but do not appear under `.numereng/runs/`
 - cloud state JSON exists but the CLI/API cannot resume or inspect the job cleanly
 
 ## First checks
 
-1. Confirm the state file path is under `.numereng/cloud/*.json`.
+1. Confirm the state or staging path is under `.numereng/cache/cloud/<provider>/`; managed AWS jobs use `aws/runs/<run_id>/`.
 2. Inspect the pull/extract step separately; download and extraction are different contracts.
 3. Inspect warnings about skipped archive members or unsafe keys.
 4. Re-index extracted runs through store tooling after successful extraction.

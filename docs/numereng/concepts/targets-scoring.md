@@ -9,11 +9,18 @@ Training config target keys:
 - `data.target_col`: native training target used for model fit and native scoring outputs.
 - `data.scoring_targets` (optional): explicit list of scoring targets to evaluate in deferred run scoring.
 
-Scoring target resolution:
+Classic scoring target resolution:
 
 1. use `data.scoring_targets` when present to define the explicit extra scoring targets
 2. otherwise score the native target plus opportunistic `target_ender_20` for `corr` / `fnc`
 3. dedupe while preserving order
+
+For Unity, omitted `data.scoring_targets` evaluates `target_jupiter_60`, independently
+of the training target. Identity is `(date, numerai_ticker)` and its canonical
+metrics are `ncorr`, `neutral_benchmark_contribution`,
+`neutral_benchmark_contribution_last_200_dates`, and optional `nmmc`. These use the
+supplied neutralizers and a complete dated universe; the Classic FNC transform
+does not substitute for Unity NCORR. See [Unity](../unity-readiness.md).
 
 Unsuffixed key policy:
 
@@ -21,7 +28,7 @@ Unsuffixed key policy:
 - `mmc`, `bmc`, and `bmc_last_200_eras` keep payout-target semantics
 - additional explicit targets use aliased keys such as `corr_ender20`, `fnc_ender20`, `mmc_target`, and `bmc_target`
 
-## Canonical Metric Families
+## Classic Metric Families
 
 Run scoring produces:
 
@@ -66,4 +73,8 @@ That means:
 - `policy.fnc_target_policy`
 - `policy.benchmark_min_overlap_ratio`
 
-Feature-neutral diagnostics are stage-driven: `post_training_core` omits FNC outputs, while `post_training_full` and `all` include them.
+For Classic, a direct `post_training_core` scoring stage omits FNC outputs;
+`post_training_full` and `all` include them. `--stage fnc` adds only FNC. Training
+also attempts Classic FNC independently of the selected post-training policy, so
+`post_training_scoring: none` does not mean no FNC work. Unity retains its separate
+neutral-scoring workflow. See [Metrics](../reference/metrics.md).

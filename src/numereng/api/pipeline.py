@@ -22,7 +22,7 @@ from numereng.features.training.errors import (
     TrainingMetricsError,
     TrainingModelError,
 )
-from numereng.platform.errors import NumeraiClientError, PackageError
+from numereng.platform.errors import NumeraiClientError, PackageError, chained_reasons
 
 
 def _map_training_data_error(exc: TrainingDataError) -> str:
@@ -64,7 +64,7 @@ def run_training_pipeline(request: TrainRunRequest) -> TrainRunResponse:
     except TrainingDataError as exc:
         if state is not None:
             fail_training_run(state, exc)
-        raise PackageError(_map_training_data_error(exc)) from exc
+        raise PackageError(_map_training_data_error(exc), reasons=chained_reasons(exc)) from exc
     except TrainingModelError as exc:
         if state is not None:
             fail_training_run(state, exc)

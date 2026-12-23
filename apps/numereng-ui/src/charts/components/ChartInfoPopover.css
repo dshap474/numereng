@@ -1,0 +1,94 @@
+/**
+ * Compact chart-title info trigger and viewport-level explanatory popover.
+ *
+ * USAGE: imported by ChartInfoPopover.tsx.
+ */
+
+.numereng-chart-info {
+  display: inline-flex;
+  align-items: center;
+}
+
+/* A 24px control (the chart control height) around the unchanged 11px glyph; the negative
+   block margin keeps the title's 20px line box, so the header does not grow. */
+.numereng-chart-info-button {
+  position: relative;
+  display: inline-flex;
+  width: var(--numereng-chart-control-height);
+  height: var(--numereng-chart-control-height);
+  min-width: var(--numereng-chart-control-height);
+  min-height: var(--numereng-chart-control-height);
+  margin-block: calc(
+    (var(--numereng-chart-leading-label) - var(--numereng-chart-control-height)) /
+    2
+  );
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--numereng-chart-radius-control);
+  background: transparent;
+  color: color-mix(in oklch, var(--numereng-chart-label) 72%, transparent);
+  cursor: help;
+}
+
+.numereng-chart-info-button::before {
+  position: absolute;
+  inset: -8px;
+  content: "";
+}
+
+.numereng-chart-info-button:hover,
+.numereng-chart-info-button:focus-visible {
+  background: var(--numereng-chart-state-hover);
+  color: var(--numereng-chart-label);
+}
+
+.numereng-chart-info-button:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+.numereng-chart-info-popover {
+  position: fixed;
+  z-index: var(--numereng-chart-z-popover);
+  display: grid;
+  overflow: auto;
+  gap: 0.75rem;
+  padding: var(--numereng-chart-space-3) var(--numereng-chart-space-4);
+  border: 0;
+  border-radius: var(--numereng-chart-radius-surface);
+  background: var(--numereng-chart-popover-surface);
+  color: var(--numereng-chart-tooltip-text);
+  box-shadow: var(--numereng-chart-popover-shadow);
+  font-family: var(--numereng-chart-font-sans);
+  pointer-events: none;
+}
+
+.numereng-chart-info-title,
+.numereng-chart-info-section > strong {
+  color: var(--numereng-chart-strong-text);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 500;
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.numereng-chart-info-section {
+  display: grid;
+  gap: var(--numereng-chart-space-1);
+}
+
+.numereng-chart-info-section > p {
+  margin: 0;
+  color: var(--numereng-chart-muted-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: 12px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .numereng-chart-info-button {
+    transition: none;
+  }
+}

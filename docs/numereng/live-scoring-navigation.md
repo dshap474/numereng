@@ -1,5 +1,8 @@
 # Experiment navigation and live scoring
 
+This is the retained implementation and validation record for the completed change.
+For current operation, start with the [dashboard guide](workflows/dashboard.md).
+
 ## Problem and intended behavior
 
 Experiment detail navigation currently waits for eight API sections before the

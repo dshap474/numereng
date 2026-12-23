@@ -1,0 +1,640 @@
+/**
+ * numereng-charts semantic token defaults and shared chart host styling.
+ *
+ * USAGE: import 'numereng-ui/charts/styles.css';
+ */
+
+:root {
+  /* Every bridge reads a host --color-* token and falls back to a full colour, so a host
+     that defines nothing still renders the dark theme. */
+  --numereng-chart-surface: var(--color-chart-surface, oklch(0.19 0.006 255));
+  --numereng-chart-grid: var(--color-chart-grid, rgb(255 255 255 / 0.07));
+  --numereng-chart-axis-label: var(--color-chart-axis-label, oklch(0.71 0.004 255));
+  --numereng-chart-axis: var(--color-chart-axis, rgb(255 255 255 / 0.12));
+  --numereng-chart-crosshair: var(--color-chart-crosshair, rgb(255 255 255 / 0.32));
+  --numereng-chart-label: var(--color-fg-tertiary, oklch(0.78 0.004 255));
+  --numereng-chart-tooltip-bg: var(--color-chart-tooltip-bg, oklch(0.245 0.006 255));
+  /* Tooltips are frosted glass: the overlay surface, a little see-through, blurred behind. */
+  --numereng-chart-tooltip-glass: color-mix(
+    in oklch,
+    var(--numereng-chart-tooltip-bg) 78%,
+    transparent
+  );
+  /* Tooltips glide to each new spot (and across the cursor when they flip at an edge). */
+  --numereng-chart-tooltip-motion: 180ms var(--ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  --numereng-chart-tooltip-border: var(--color-chart-tooltip-border, rgb(255 255 255 / 0.08));
+  --numereng-chart-tooltip-text: var(--color-chart-tooltip-text, oklch(0.93 0.003 255));
+  --numereng-chart-benchmark: var(--color-chart-benchmark, oklch(0.72 0.005 255));
+  --numereng-chart-candle-up: var(--color-chart-candle-up, #fff);
+  --numereng-chart-candle-down: var(--color-chart-candle-down, #787b86);
+  --numereng-chart-baseline: var(--color-chart-baseline, oklch(0.86 0.02 250));
+  --numereng-chart-neutral: var(--color-chart-neutral, oklch(0.33 0.006 255));
+  --numereng-chart-bitcoin-accent: var(--color-chart-primary, oklch(0.8876 0 0));
+  --numereng-chart-toolbar-border: var(--color-border, rgb(255 255 255 / 0.08));
+  /* Hairlines are translucent, so one value reads the same on every surface. */
+  --numereng-chart-border-subtle: var(--color-border-subtle, rgb(255 255 255 / 0.06));
+  --numereng-chart-border: var(--color-border, rgb(255 255 255 / 0.08));
+  --numereng-chart-border-strong: var(--color-border-strong, rgb(255 255 255 / 0.12));
+  --numereng-chart-toolbar-button-bg: var(--numereng-chart-state-hover);
+  --numereng-chart-toolbar-button-border: var(--color-border, rgb(255 255 255 / 0.08));
+  --numereng-chart-toolbar-button-text: var(--color-fg-secondary, oklch(0.85 0.004 255));
+  --numereng-chart-toolbar-button-hover-bg: var(--numereng-chart-state-hover);
+  --numereng-chart-toolbar-button-hover-border: var(--color-border-strong, rgb(255 255 255 / 0.12));
+  --numereng-chart-toolbar-button-active-bg: var(--numereng-chart-state-selected);
+  --numereng-chart-toolbar-button-active-border: var(
+    --color-border-strong,
+    rgb(255 255 255 / 0.12)
+  );
+  --numereng-chart-toolbar-button-active-text: var(--color-fg-primary, oklch(0.93 0.003 255));
+  --numereng-chart-brush-label: var(--color-fg-primary, oklch(0.93 0.003 255));
+  --numereng-chart-brush-label-muted: var(--color-fg-tertiary, oklch(0.78 0.004 255));
+  --numereng-chart-positive: var(--color-tone-success, oklch(0.76 0.15 150));
+  --numereng-chart-negative: var(--color-tone-critical, oklch(0.8 0.12 22));
+  --numereng-chart-1: var(--color-chart-1, oklch(0.8876 0 0));
+  --numereng-chart-2: var(--color-chart-2, oklch(0.76 0.12 250));
+  --numereng-chart-3: var(--color-chart-3, oklch(0.8 0.11 180));
+  --numereng-chart-4: var(--color-chart-4, oklch(0.75 0.13 300));
+  --numereng-chart-5: var(--color-chart-5, oklch(0.76 0.14 25));
+  --numereng-chart-6: var(--color-chart-6, oklch(0.8 0.13 145));
+  --numereng-chart-7: var(--color-chart-7, oklch(0.76 0.13 350));
+  --numereng-chart-8: var(--color-chart-8, oklch(0.8 0.1 220));
+  --numereng-chart-9: var(--color-chart-9, oklch(0.72 0.15 50));
+  --numereng-chart-10: var(--color-chart-10, oklch(0.63 0.13 265));
+  --numereng-chart-11: var(--color-chart-11, oklch(0.65 0.1 195));
+  --numereng-chart-12: var(--color-chart-12, oklch(0.62 0.13 315));
+  --numereng-chart-13: var(--color-chart-13, oklch(0.62 0.15 15));
+  --numereng-chart-14: var(--color-chart-14, oklch(0.65 0.13 155));
+  --numereng-chart-15: var(--color-chart-15, oklch(0.62 0.14 335));
+  --numereng-chart-16: var(--color-chart-16, oklch(0.64 0.11 235));
+  --numereng-chart-17: var(--color-chart-17, oklch(0.86 0.07 235));
+  --numereng-chart-18: var(--color-chart-18, oklch(0.88 0.08 165));
+  --numereng-chart-19: var(--color-chart-19, oklch(0.86 0.07 290));
+  --numereng-chart-20: var(--color-chart-20, oklch(0.87 0.08 40));
+
+  /* Host tokens chart chrome depends on. Each is bridged once, with the fallback numereng-charts
+     renders with when a host does not define it, so no source file reads a host variable
+     directly. */
+  --numereng-chart-series-primary: var(--color-chart-1, oklch(0.8876 0 0));
+  --numereng-chart-surface-control: var(--color-surface-control, oklch(0.235 0.006 255));
+  --numereng-chart-key-hover-surface: var(--numereng-chart-state-hover);
+  --numereng-chart-font-data: var(--font-mono, ui-monospace, "SFMono-Regular", Consolas, monospace);
+  --numereng-chart-font-sans: var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+  --numereng-chart-text-caption: var(--text-caption, 0.75rem);
+  --numereng-chart-text-ui-sm: var(--text-ui-sm, 0.8125rem);
+  --numereng-chart-text-label: var(--text-label, 0.875rem);
+  --numereng-chart-leading-caption: var(--text-caption--line-height, 16px);
+  --numereng-chart-leading-label: var(--text-label--line-height, 20px);
+  --numereng-chart-focus-ring: var(--color-focus-ring, oklch(0.8876 0 0));
+  /* R48: chart toggles sit on the 24px xs control height (bridged, not imported). */
+  --numereng-chart-control-height: var(--control-height-xs, 24px);
+  --numereng-chart-z-raised: var(--z-raised, 10);
+  --numereng-chart-z-popover: var(--z-popover, 60);
+  /* D-5.4: chart-local stacking order inside one chart frame (named, never numeric). */
+  --numereng-chart-z-plot: 0;
+  --numereng-chart-z-mark: 1;
+  --numereng-chart-z-control: 2;
+  --numereng-chart-z-thumb-start: 3;
+  --numereng-chart-z-thumb-end: 4;
+  --numereng-chart-z-tooltip: 4;
+  --numereng-chart-z-handle: 6;
+  --numereng-chart-z-menu: 80;
+  --numereng-chart-radius-badge: var(--radius-badge, 4px);
+  --numereng-chart-radius-control: var(--radius-control, 6px);
+  --numereng-chart-radius-surface: var(--radius-surface, 8px);
+  --numereng-chart-radius-pill: var(--radius-pill, 9999px);
+  /* Tooltip series swatch corner: half the badge radius (2px), shadcn's rounded-[2px]. */
+  --numereng-chart-radius-swatch: calc(var(--radius-badge, 4px) / 2);
+  --numereng-chart-state-hover: var(--color-state-hover, rgb(255 255 255 / 0.06));
+  --numereng-chart-state-pressed: var(--color-state-pressed, rgb(255 255 255 / 0.12));
+  --numereng-chart-state-selected: var(--color-state-selected, rgb(255 255 255 / 0.1));
+  --numereng-chart-shadow-raised: var(--shadow-raised, 0 0 0 1px rgb(255 255 255 / 0.06));
+  --numereng-chart-tone-info: var(--color-tone-info, oklch(0.78 0.12 250));
+  --numereng-chart-tone-neutral: var(--color-tone-neutral, oklch(0.78 0.004 255));
+  --numereng-chart-tone-warning: var(--color-tone-warning, oklch(0.8 0.13 55));
+  --numereng-chart-muted-text: var(--color-fg-secondary, oklch(0.85 0.004 255));
+  --numereng-chart-strong-text: var(--color-fg-primary, oklch(0.93 0.003 255));
+  --numereng-chart-popover-surface: var(--color-surface-overlay, oklch(0.245 0.006 255));
+  --numereng-chart-popover-border: var(--color-border, rgb(255 255 255 / 0.08));
+  --numereng-chart-popover-shadow: var(--shadow-overlay, 0 18px 48px rgb(0 0 0 / 0.34));
+
+  /* Tooltip series swatch: a 10px rounded square (shadcn h-2.5 w-2.5), under the 16px
+     caption line so rows keep their height. */
+  --numereng-chart-tooltip-swatch-size: 10px;
+
+  /* Crosshair dash, shared by the canvas pointer, the SVG hover rule and the pane stack. */
+  --numereng-chart-crosshair-dash: 4px;
+
+  /* Chart-card spacing: one 4px scale. Every edge of the card keeps the same inset, so
+     the title, the widest value label, the brush track and the legend text all start on
+     the same vertical lines; inner gaps step down the scale. core/geometry.ts mirrors
+     the plot insets for the geometry ECharts needs in pixels. */
+  --numereng-chart-space-1: 4px;
+  --numereng-chart-space-2: 8px;
+  --numereng-chart-space-3: 12px;
+  --numereng-chart-space-4: 16px;
+  --numereng-chart-inset: var(--numereng-chart-space-4);
+  --numereng-chart-header-height: 40px;
+  --numereng-chart-legend-width: 11.5rem;
+}
+
+.numereng-chart {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.numereng-chart > div,
+.numereng-chart canvas,
+.numereng-chart svg {
+  display: block;
+}
+
+/* The ECharts-owned child fills the labelled wrapper so sizing is unchanged. */
+.numereng-chart > .numereng-chart-canvas {
+  width: 100%;
+  height: 100%;
+}
+
+.tooltip {
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  border-radius: var(--numereng-chart-radius-surface);
+  box-shadow: var(--numereng-chart-popover-shadow);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  box-sizing: border-box;
+  overflow: auto;
+  pointer-events: none;
+}
+
+.numereng-chart-error {
+  position: absolute;
+  z-index: 2147483647;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in oklch, var(--numereng-chart-tooltip-bg) 92%, transparent);
+  color: var(--numereng-chart-label);
+  font-size: 14px;
+}
+
+.numereng-chart-error button {
+  min-width: 0;
+  min-height: 0;
+  padding: 4px var(--numereng-chart-space-3);
+  border: 1px solid color-mix(in oklch, var(--numereng-chart-tooltip-border) 80%, transparent);
+  border-radius: var(--numereng-chart-radius-control);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.numereng-chart-frame {
+  overflow: hidden;
+  border-radius: var(--numereng-chart-radius-surface);
+  background: var(--numereng-chart-surface);
+  box-shadow: var(--numereng-chart-shadow-raised);
+}
+
+.numereng-chart-frame-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--numereng-chart-space-2) var(--numereng-chart-space-3);
+  box-sizing: border-box;
+  min-height: var(--numereng-chart-header-height);
+  /* 8px block padding holds the 40px band with 24px controls; a title-only header is
+     centred in the same band. */
+  padding: var(--numereng-chart-space-2) var(--numereng-chart-inset);
+  /* Full-width rule between the title/toolbar band and the plot; the legend rail's left
+     border meets it, so header, plot and legend read as three separate areas. */
+  border-bottom: 1px solid var(--numereng-chart-border-subtle);
+}
+
+.numereng-chart-frame-heading,
+.numereng-chart-frame-labels,
+.numereng-chart-frame-actions {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--numereng-chart-space-2);
+}
+
+.numereng-chart-frame-labels {
+  flex-wrap: wrap;
+  align-items: baseline;
+}
+
+.numereng-chart-frame-title {
+  margin: 0;
+  color: var(--numereng-chart-strong-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-label);
+  font-weight: 500;
+  letter-spacing: normal;
+  line-height: var(--numereng-chart-leading-label);
+  text-wrap: balance;
+}
+
+.numereng-chart-frame-subtitle {
+  color: var(--numereng-chart-label);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  line-height: var(--numereng-chart-leading-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.numereng-chart-frame-title-accessory {
+  display: inline-flex;
+  align-items: center;
+  align-self: center;
+  margin-left: calc(var(--numereng-chart-space-1) * -1);
+}
+
+.numereng-chart-frame-actions {
+  max-width: 100%;
+  margin-left: auto;
+}
+
+.numereng-chart-frame-body {
+  padding: 0;
+}
+
+.numereng-chart-frame-footer {
+  padding: var(--numereng-chart-space-3) var(--numereng-chart-inset);
+  color: var(--numereng-chart-label);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  line-height: var(--numereng-chart-leading-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Plot stack: the main plot fills the frame; controls such as BrushBar keep their own height. */
+.chart-stack {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.chart-stack-main {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.chart-no-data {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--numereng-chart-label);
+  font-size: var(--numereng-chart-text-label);
+}
+
+.numereng-chart-legend-group {
+  display: contents;
+}
+
+.chart-legend-item {
+  display: flex;
+  align-items: center;
+  gap: var(--numereng-chart-space-2);
+  min-width: 0;
+  width: 100%;
+}
+
+.chart-legend-marker {
+  --legend-color: var(--numereng-chart-series-primary);
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 16px;
+}
+
+.chart-legend-marker.solid {
+  height: 2px;
+  border-radius: var(--numereng-chart-radius-pill);
+  background: var(--legend-color);
+}
+
+.chart-legend-label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--numereng-chart-muted-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 500;
+  line-height: var(--numereng-chart-leading-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-legend-label-wrap {
+  position: relative;
+  display: block;
+  flex: 1 1 0;
+  min-width: 0;
+  outline: none;
+}
+
+.chart-legend-label-wrap > .chart-legend-label {
+  display: block;
+}
+
+.chart-legend-label-wrap:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: -2px;
+}
+
+.chart-legend-toggle {
+  appearance: none;
+  min-height: 28px;
+  padding: 0 var(--numereng-chart-space-2);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--numereng-chart-radius-control);
+}
+
+.chart-legend-toggle:hover {
+  background: var(--numereng-chart-state-hover);
+}
+
+.chart-legend-toggle:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: 0;
+}
+
+/* The legend rail scrolls and clips, so its ring sits inside the control. */
+.legend-content .chart-legend-toggle:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Shares the collapse toggle's row: a 20px box centred on the 24px toggle (the legend's
+   top padding is the plot inset less 6px; the toggle sits space-1 below the body's top, so
+   its centre is 6px above the legend content), then the rows follow on their 28px rhythm. */
+.chart-legend-bulk {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  align-self: flex-start;
+  height: 20px;
+  margin-top: -4px;
+  margin-bottom: var(--numereng-chart-space-1);
+  padding: 0 var(--numereng-chart-space-2);
+  color: var(--numereng-chart-muted-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 500;
+  line-height: var(--numereng-chart-leading-caption);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-radius: var(--numereng-chart-radius-control);
+}
+
+.chart-legend-bulk:hover {
+  color: var(--numereng-chart-strong-text);
+  background: var(--numereng-chart-state-hover);
+}
+
+.chart-legend-bulk:focus-visible {
+  outline: 2px solid var(--numereng-chart-focus-ring);
+  outline-offset: -2px;
+}
+
+.chart-legend-item.is-muted,
+.chart-legend-toggle[aria-pressed="false"] {
+  opacity: 0.42;
+}
+
+.chart-legend-item.is-pinned .chart-legend-label {
+  color: var(--numereng-chart-strong-text);
+}
+
+.chart-legend-label-popout {
+  position: fixed;
+  z-index: var(--numereng-chart-z-popover);
+  padding: var(--numereng-chart-space-2) var(--numereng-chart-space-3);
+  color: var(--numereng-chart-strong-text);
+  background: var(--numereng-chart-popover-surface);
+  border: 1px solid var(--numereng-chart-popover-border);
+  border-radius: var(--numereng-chart-radius-surface);
+  box-shadow: var(--numereng-chart-popover-shadow);
+  font-size: var(--numereng-chart-text-label);
+  font-weight: 500;
+  line-height: 1.35;
+  pointer-events: none;
+  transform: translateY(-50%);
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.tooltip {
+  min-width: 144px;
+  max-width: 220px;
+  padding: var(--numereng-chart-space-2) var(--numereng-chart-space-3);
+  border: 1px solid var(--numereng-chart-tooltip-border);
+  background-color: var(--numereng-chart-tooltip-glass);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: var(--numereng-chart-text-caption);
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.tooltip-date {
+  margin-bottom: var(--numereng-chart-space-2);
+  color: var(--numereng-chart-muted-text);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 500;
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.tooltip-items {
+  display: flex;
+  flex-direction: column;
+  /* 6px rows (shadcn gap-1.5, Grafana 0.75 x 8px): 4px read as one block at 12px text. */
+  gap: calc(var(--numereng-chart-space-1) * 1.5);
+}
+
+.tooltip-row,
+.tooltip-label-group {
+  display: flex;
+  align-items: center;
+}
+
+.tooltip-row {
+  justify-content: space-between;
+  gap: var(--numereng-chart-space-3);
+}
+
+.tooltip-label-group {
+  min-width: 0;
+  gap: var(--numereng-chart-space-2);
+}
+
+.tooltip-swatch {
+  width: var(--numereng-chart-tooltip-swatch-size);
+  height: var(--numereng-chart-tooltip-swatch-size);
+  flex-shrink: 0;
+  border-radius: var(--numereng-chart-radius-swatch);
+  background: var(--tooltip-swatch);
+}
+
+.tooltip-label {
+  color: var(--numereng-chart-muted-text);
+  font-size: var(--numereng-chart-text-caption);
+  font-weight: 400;
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+.tooltip-value {
+  color: var(--numereng-chart-tooltip-text);
+  font-family: var(--numereng-chart-font-sans);
+  /* Medium, not semibold: colour already lifts the value over its muted label. */
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.tooltip-value.positive {
+  color: var(--numereng-chart-positive);
+}
+
+.tooltip-value.negative {
+  color: var(--numereng-chart-negative);
+}
+
+.tooltip-detail {
+  margin-top: var(--numereng-chart-space-2);
+  color: var(--numereng-chart-label);
+  font-size: var(--numereng-chart-text-caption);
+  line-height: var(--numereng-chart-leading-caption);
+}
+
+/* --------------------------------------------------------------------------
+   WebGPU chart overlays. ChartGPU paints the data into `.numereng-chart-canvas`; labels, rules,
+   crosshair, dots and tooltip are DOM above it. The wrapper owns the pointer, so the
+   canvas never receives events (ChartGPU's own hover never runs). The `.numereng-gpu-chart >`
+   prefix outranks the shared `.numereng-chart > div` rule.
+   -------------------------------------------------------------------------- */
+
+.numereng-gpu-chart > .numereng-chart-canvas {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.numereng-gpu-chart > .numereng-gpu-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.numereng-gpu-overlay > * {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+
+/* 1px rules at the pixel rows ECharts snaps them to. */
+.numereng-gpu-overlay > .numereng-gpu-rule {
+  height: 1px;
+}
+
+/* ECharts' 1px dashed marker line, vertical: 4px dash, 2px gap. */
+.numereng-gpu-overlay > .numereng-gpu-rule-dashed-vertical {
+  width: 1px;
+  background: repeating-linear-gradient(to top, currentColor 0 4px, transparent 4px 6px);
+}
+
+/* The axis pointer: 4px dash, 4px gap (--numereng-chart-crosshair-dash). */
+.numereng-gpu-overlay > .numereng-gpu-crosshair-x {
+  width: 1px;
+  background: repeating-linear-gradient(to top, currentColor 0 4px, transparent 4px 8px);
+  visibility: hidden;
+  z-index: var(--numereng-chart-z-mark);
+}
+
+.numereng-gpu-overlay > .numereng-gpu-tick,
+.numereng-gpu-overlay > .numereng-gpu-axis-name {
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.numereng-gpu-overlay > .numereng-gpu-tick-end {
+  transform: translate(-100%, -50%);
+}
+
+.numereng-gpu-overlay > .numereng-gpu-tick-start {
+  transform: translateY(-50%);
+}
+
+.numereng-gpu-overlay > .numereng-gpu-tick-below {
+  transform: translateX(-50%);
+}
+
+.numereng-gpu-overlay > .numereng-gpu-axis-name {
+  transform: translate(-50%, -50%) rotate(-90deg);
+}
+
+.numereng-gpu-overlay > .numereng-gpu-marks {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.numereng-gpu-overlay > .numereng-gpu-dot {
+  border-radius: 50%;
+  box-sizing: border-box;
+}
+
+/* Hover dots: the series colour inside a 2px ring of the chart surface. */
+.numereng-gpu-overlay > .numereng-gpu-hover-dot {
+  border: 2px solid;
+  visibility: hidden;
+  z-index: var(--numereng-chart-z-mark);
+}
+
+/* The cursor-following tooltip box, written by showGpuTooltip. */
+.numereng-gpu-chart > .numereng-gpu-tooltip-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  padding: var(--numereng-chart-space-2) var(--numereng-chart-space-3);
+  border: 1px solid var(--numereng-chart-tooltip-border);
+  border-radius: var(--numereng-chart-radius-surface);
+  background-color: var(--numereng-chart-tooltip-glass);
+  /* No shadow: ECharts' inline box-shadow (shadowBlur 0) cancelled the overlay shadow. */
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  box-sizing: border-box;
+  overflow: auto;
+  color: var(--numereng-chart-tooltip-text);
+  font-family: var(--numereng-chart-font-sans);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  visibility: hidden;
+  pointer-events: none;
+  transition: transform 0.18s cubic-bezier(0.23, 1, 0.32, 1);
+  z-index: var(--numereng-chart-z-tooltip);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .numereng-chart,
+  .numereng-chart *,
+  .multi-tooltip,
+  .numereng-multi-pane-chart-tooltip {
+    transition-duration: 0s;
+  }
+}

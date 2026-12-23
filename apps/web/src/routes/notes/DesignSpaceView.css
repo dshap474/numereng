@@ -1,0 +1,297 @@
+/* --------------------------------------------------------------------------- */
+/* Design space reader: one reading column, ruled rows, no nested cards */
+/* --------------------------------------------------------------------------- */
+.ds-doc {
+  max-width: 58rem;
+  padding-bottom: 4rem;
+}
+
+.ds-prose > :first-child {
+  margin-top: 0;
+}
+
+.ds-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.ds-prose p {
+  margin: 0.5rem 0;
+  font-size: 0.875rem;
+  line-height: 1.65;
+}
+
+/* Summary reads as the document's lede. */
+.ds-intro .ds-prose p {
+  color: var(--color-muted-foreground);
+}
+
+.ds-intro .ds-prose strong {
+  color: var(--color-foreground);
+}
+
+/* Toolbar --------------------------------------------------------------------- */
+.ds-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin: 1.75rem 0 0.5rem;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-background);
+  /* Cover the scroll panel's top padding so text never shows above the stuck toolbar. */
+  box-shadow: 0 -3rem 0 var(--color-background);
+}
+
+.ds-filters {
+  display: flex;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ds-filter {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.3rem 0.6rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  font-size: 0.8125rem;
+  color: var(--color-muted-foreground);
+  cursor: pointer;
+}
+
+.ds-filter:hover {
+  background: var(--color-state-hover);
+  color: var(--color-foreground);
+}
+
+.ds-filter[aria-pressed="true"] {
+  background: var(--color-state-selected);
+  color: var(--color-foreground);
+}
+
+.ds-filter:focus-visible,
+.ds-search:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.ds-filter-count {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.6;
+}
+
+.ds-search {
+  flex: 1;
+  min-width: 8rem;
+  max-width: 16rem;
+  margin-left: auto;
+  padding: 0.3rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  background: var(--color-state-hover);
+  font-size: 0.8125rem;
+  color: var(--color-foreground);
+}
+
+.ds-search::placeholder {
+  color: var(--color-muted-foreground);
+}
+
+.ds-budget {
+  flex-shrink: 0;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted-foreground);
+}
+
+.ds-budget[data-state="warn"] {
+  color: rgb(252 211 77);
+}
+
+.ds-budget[data-state="over"] {
+  color: rgb(253 164 175);
+}
+
+/* Sections ---------------------------------------------------------------------- */
+.ds-section {
+  margin-top: 2.25rem;
+}
+
+.ds-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding-bottom: 0.25rem;
+}
+
+.ds-section-head h2 {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
+}
+
+.ds-section-head span {
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-muted-foreground);
+  opacity: 0.7;
+}
+
+.ds-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ds-item {
+  padding: 1.1rem 0;
+  border-bottom: 1px solid var(--color-border);
+  /* Offscreen rows skip style and layout until scrolled near. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 8rem;
+}
+
+.ds-item:last-child {
+  border-bottom: 0;
+}
+
+.ds-item-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.ds-item-title {
+  margin-bottom: 0.35rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-foreground);
+}
+
+.ds-item-title code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.85em;
+  font-weight: 500;
+}
+
+/* Status as quiet colored text, not badges. */
+.ds-statuses {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 0.75rem;
+}
+
+.ds-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.ds-status::before {
+  content: "";
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.ds-status[data-status="open"] {
+  color: rgb(252 211 77);
+}
+
+.ds-status[data-status="locked"] {
+  color: rgb(110 231 183);
+}
+
+.ds-status[data-status="closed"] {
+  color: rgb(161 161 170);
+}
+
+.ds-qualifier {
+  margin: -0.15rem 0 0.35rem;
+  font-size: 0.78rem;
+  color: var(--color-muted-foreground);
+}
+
+.ds-experiments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin-top: 0.6rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.72rem;
+}
+
+.ds-experiments a {
+  color: var(--color-muted-foreground);
+  text-decoration: none;
+}
+
+.ds-experiments a:hover {
+  color: var(--color-foreground);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+/* Open questions ------------------------------------------------------------------ */
+.ds-question-number {
+  display: inline-block;
+  min-width: 1.5rem;
+  font-variant-numeric: tabular-nums;
+  color: rgb(252 211 77);
+}
+
+.ds-question-body {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  margin: 0.4rem 0 0 1.5rem;
+}
+
+.ds-question-body dt {
+  padding-top: 0.15rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-muted-foreground);
+}
+
+.ds-question-body dd {
+  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .ds-toolbar {
+    flex-wrap: wrap;
+  }
+
+  .ds-search {
+    max-width: none;
+  }
+
+  .ds-question-body {
+    grid-template-columns: 1fr;
+    margin-left: 0;
+  }
+}
+
+.ds-empty {
+  padding: 1.5rem 0;
+  font-size: 0.85rem;
+  color: var(--color-muted-foreground);
+}

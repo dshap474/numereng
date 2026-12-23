@@ -1,4 +1,0 @@
-interface:
-  display_name: "numereng::NumeraiLiveCalibrationSync"
-  short_description: "Refresh and interpret local-versus-live calibration"
-  default_prompt: "Use $numereng::numerai-live-calibration-sync to refresh Numerai live rounds, rebuild calibration artifacts, and integrate material resolved evidence into research memory."

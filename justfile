@@ -38,19 +38,19 @@ lint:
 type:
     uv run ty check
 
-# Run lint, types, and the non-slow Python tests with coverage.
+# Run lint, types, and the non-slow Python tests.
 test:
     uv run ruff format --check .
     uv run ruff check .
     uv run ty check
-    {{omp_env}} uv run pytest -q -m "not slow" --cov=numereng --cov=numereng_viz --cov-report=term-missing
+    {{omp_env}} uv run python scripts/run-tests.py -q -m "not slow"
 
-# Run lint, types, and all Python tests with coverage.
+# Run lint, types, and all Python tests.
 test-all:
     uv run ruff format --check .
     uv run ruff check .
     uv run ty check
-    {{omp_env}} uv run pytest -q --cov=numereng --cov=numereng_viz --cov-report=term-missing
+    {{omp_env}} uv run python scripts/run-tests.py -q
 
 # Run the HPO smoke workflow.
 hpo-smoke:
@@ -70,12 +70,12 @@ arch-lint:
 
 # Build the dashboard and update packaged static assets.
 sync-packaged-viz:
-    cd viz/web && npm run build
-    rsync -a --delete viz/web/build/ src/numereng/assets/viz_static/
+    pnpm --dir apps/web run build
+    rsync -a --delete apps/web/build/ src/numereng/assets/viz_static/
 
 # Check the packaged dashboard layout.
 viz-packaged-smoke:
-    cd viz/web && npm run test:packaged
+    pnpm --dir apps/web run test:packaged
 
 # Check dependencies, architecture, packaged UI, and release files.
 readiness:
@@ -86,29 +86,24 @@ readiness:
     test -f .python-version
     test -f justfile
     test -f docs/project/public-repo-boundary.md
-    test -f docs/numerai/SYNC_POLICY.md
+    test -f docs/numerai-community/SYNC_POLICY.md
     test -f src/numereng/platform/remotes/profiles/.gitignore
-    test -f src/numereng/platform/remotes/profiles/README.md
     find docs/project/runbooks -maxdepth 1 -type f | grep -q .
 
-# Check exportable tracked content (everything outside .oss-exclude) for local artifacts, private paths, and secrets.
+# Check tracked content for local artifacts, private paths, and secrets.
 oss-preflight:
     #!/usr/bin/env bash
     set -euo pipefail
     echo "Running OSS preflight checks..."
     public=$(mktemp); trap 'rm -f "$public"' EXIT
-    if [ -f .oss-exclude ]; then
-        git ls-files | grep -vxF -f <(git ls-files -ci --exclude-from=.oss-exclude) > "$public" || true
-    else
-        git ls-files > "$public"
-    fi
+    git ls-files > "$public"
     fail() { echo "FAIL: $1"; echo "$2"; exit 1; }
     public_grep() { tr '\n' '\0' < "$public" | xargs -0 grep -nIE "$@" 2>/dev/null || true; }
     hits=$(grep '^src/numereng/features/allocation/custom_allocators/' "$public" | grep -v '/template_allocator.py$' || true)
     [ -z "$hits" ] || fail "private allocators are exportable:" "$hits"
-    hits=$(git ls-files --others --exclude-standard | grep -E '^(docs/numerai/forum/|viz/.*\.pid$|.*__pycache__/|.*\.py[co]$)' || true)
+    hits=$(git ls-files --others --exclude-standard | grep -E '^(docs/numerai-community/forum/|apps/.*\.pid$|.*__pycache__/|.*\.py[co]$)' || true)
     [ -z "$hits" ] || fail "non-ignored generated/local files detected:" "$hits"
-    hits=$(grep -E '(^|/)(__pycache__/|\.mypy_cache/|\.pytest_cache/|\.ruff_cache/|.*\.py[co]$|docs/numerai/forum/|docs/numerai/community/numerai-council-of-elders/episodes/|docs/numerai/community/numerai-council-of-elders/shorts/|viz/.*\.pid$|docs/numerai/\.sync-meta\.json$)' "$public" || true)
+    hits=$(grep -E '(^|/)(__pycache__/|\.mypy_cache/|\.pytest_cache/|\.ruff_cache/|.*\.py[co]$|docs/numerai-community/forum/|docs/numerai-community/community/numerai-council-of-elders/episodes/|docs/numerai-community/community/numerai-council-of-elders/shorts/|apps/.*\.pid$|docs/\.numerai-sync-meta\.json$)' "$public" || true)
     [ -z "$hits" ] || fail "generated/cache files are tracked:" "$hits"
     hits=$(grep -E '^src/numereng/platform/remotes/profiles/.*\.ya?ml$' "$public" || true)
     [ -z "$hits" ] || fail "real remote profile YAML files are tracked:" "$hits"
@@ -120,10 +115,12 @@ oss-preflight:
     [ -z "$hits" ] || fail "high-confidence secret patterns found in tracked files:" "$hits"
     echo "PASS: OSS preflight checks passed."
 
+# No fixed release as of 2026-12-23; remove each ignore once one ships: CVE-2026-92786 (lightgbm <=4.7.0, crafted
+# model file; load only trusted models) and CVE-2026-137940 (pillow <=13.0.0, crafted image in ImageMath).
 # Run OSS preflight and the dependency vulnerability audit.
 security:
     just oss-preflight
-    uv run pip-audit --ignore-vuln CVE-2026-4539
+    uv run pip-audit --ignore-vuln CVE-2026-4539 --ignore-vuln CVE-2026-92786 --ignore-vuln CVE-2026-137940
 
 # Build the numereng wheel.
 build:

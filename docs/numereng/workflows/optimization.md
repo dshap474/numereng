@@ -57,6 +57,14 @@ Each trial still produces a normal run under `.numereng/runs/`.
 - trial indexing is mandatory; indexing failures fail the trial
 - identical parameter draws may reuse completed deterministic results instead of retraining
 
+## Unity studies
+
+The examples above use Classic's BMC objective. For Unity v6, select an explicit
+neutral metric, normally `neutral_benchmark_contribution_last_200_dates.mean`,
+in `objective.metric` or with `--metric`. The legacy BMC default is rejected for
+Unity. Prediction-stage `--neutralize` is unsupported there; NCORR already uses
+the official neutral-scoring transform. See [Unity boundaries](../unity-readiness.md#hpo-and-ensemble-boundaries).
+
 ## Read Next
 
 - [Experiments](experiments.md)

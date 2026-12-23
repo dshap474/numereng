@@ -83,6 +83,7 @@ def materialize_pickle_validation_predictions(
         components = getattr(predictor, "_components", ())
         benchmark_cols = sorted(
             {str(item["benchmark_model_col"]) for item in components if item.get("benchmark_model_col")}
+            | {"lgbm_jupiter_60" for item in components if item.get("benchmark_neutralization")}
         )
         if benchmark_cols:
             benchmark_path = ensure_validation_dataset_path(

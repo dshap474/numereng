@@ -2,6 +2,10 @@
 
 Use `run train` when you want one local run that is not primarily managed as an experiment round.
 
+Run these commands on the live-store host; the [installation guide](../getting-started/installation.md)
+describes this checkout's dispatch workflow. This page's minimal config is Classic
+v5.2. [Unity](../unity-readiness.md) describes v6 identities and neutral scoring.
+
 ## Use This When
 
 - you are validating a single config quickly
@@ -15,6 +19,8 @@ For tracked model-development work, prefer [Experiments](experiments.md).
 - `.numereng/` is initialized
 - required Numerai dataset parquet files already exist locally
 - your config path ends in `.json`
+- Classic benchmark-relative scoring needs an active benchmark or an explicit
+  `data.benchmark_source`; see [Baselines](baselines.md)
 
 ## Minimal Config
 
@@ -54,7 +60,7 @@ uv run numereng run train --config configs/run.json
 Useful overrides:
 
 - `--output-dir <path>`
-- `--profile <simple|purged_walk_forward|full_history_refit>`
+- `--profile <simple|purged_walk_forward|purged_walk_forward_52w|purged_walk_forward_104w|full_history_refit>`
 - `--experiment-id <id>`
 - `--post-training-scoring <none|core|full|round_core|round_full>`
 
@@ -102,6 +108,10 @@ Use `run score` when predictions already exist and you want to rebuild:
 - `score_provenance.json`
 - store index rows
 
+For Classic FNC alone, use `--stage fnc`. This preserves existing non-FNC metrics
+and does not mark deferred core scoring complete. Full-history refit scores remain
+in-sample diagnostics under every scoring stage. See [Metrics](../reference/metrics.md).
+
 ## Run Outputs
 
 Successful runs write under `.numereng/runs/<run_id>/`:
@@ -119,12 +129,12 @@ Successful runs write under `.numereng/runs/<run_id>/`:
 ## High-Risk Gotchas
 
 - training and HPO configs are JSON-only and reject unknown keys
-- supported profiles are only `simple`, `purged_walk_forward`, and `full_history_refit`
+- supported profiles are only `simple`, `purged_walk_forward`, `purged_walk_forward_52w`, `purged_walk_forward_104w`, and `full_history_refit`
 - `full_history_refit` is final-fit only; any scores are explicitly in-sample diagnostics, excluded from automatic champion selection
 - `round_core` and `round_full` are experiment-oriented policies; `experiment train` scores only the newly finished run. Use `experiment score-round` to explicitly refresh the whole requested round.
 - `data.embargo_eras` raises the effective gap for both `simple` and walk-forward profiles; full-history refits use no validation gap
 - training requires successful run indexing before the command is considered successful
-- default benchmark-relative scoring expects an active benchmark unless you configure `benchmark_source.source = "path"`
+- Classic benchmark-relative scoring expects an active benchmark unless you configure `benchmark_source.source = "path"`; Unity uses its supplied Jupiter benchmark.
 
 ## Read Next
 
@@ -150,8 +160,8 @@ at or beyond a positive depth limit, using root depth zero as on CPU. Values
 `max_depth <= 0` remain unlimited. This affects newly grown trees, including after
 configuration resets or continuation; it does not rewrite existing trees.
 The separate `num_leaves` limit and other model settings remain unchanged.
-Full Jupiter training remains on hold; full-history capacity and sustained
-all-fold behavior still require separate validation and authorization.
+Full-history capacity and sustained all-fold behavior require recipe-specific
+validation and authorization; a CUDA smoke fit does not establish either.
 
 For LightGBM 4.6.0, apply these four pinned native patches in order before building:
 [`cuda-partition-width.patch`](../../../scripts/lgbm_cuda/lightgbm-4.6.0-cuda-partition-width.patch),

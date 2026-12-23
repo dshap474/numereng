@@ -1,0 +1,36 @@
+.numereng-diagram {
+  margin: 0;
+}
+
+.numereng-diagram-canvas {
+  display: flex;
+  justify-content: center;
+}
+
+.numereng-diagram[data-fit="width"] .numereng-diagram-canvas svg,
+.numereng-diagram[data-fit="width"] .numereng-diagram-canvas img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.numereng-diagram[data-fit="natural"] .numereng-diagram-canvas {
+  width: max-content;
+}
+
+.numereng-diagram[data-fit="natural"] .numereng-diagram-canvas svg,
+.numereng-diagram[data-fit="natural"] .numereng-diagram-canvas img {
+  display: block;
+  max-width: none !important;
+  width: auto;
+}
+
+.numereng-diagram-error {
+  color: var(--numereng-chart-negative);
+  font-size: var(--numereng-chart-text-label);
+}
+
+.numereng-diagram-error pre {
+  overflow: auto;
+  color: var(--numereng-chart-muted-text);
+}

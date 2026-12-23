@@ -1,77 +1,65 @@
 # Installation
 
-`numereng` is meant to be used directly from a cloned source checkout.
+Use numereng from a source checkout with Python 3.12+, `uv`, and `just`. Node.js 20+
+is needed for frontend development.
 
-## Prerequisites
-
-- Python `3.12+`
-- `uv`
-- optional: `just`
-- optional: Node.js `20+` if you plan to work with the dashboard frontend
-
-## Clone And Bootstrap
+## Clone and bootstrap
 
 ```bash
-git clone <repo-url> numereng
+git clone https://github.com/dshap474/numereng.git
 cd numereng
 uv sync --extra dev
-```
-
-The repo-managed `.venv` is the canonical environment. Do not create a separate ad hoc virtualenv.
-
-## Initialize The Local Store
-
-```bash
 uv run numereng store init
 ```
 
-This bootstraps `.numereng/numereng.db` and the canonical local runtime layout.
+Use the repository-managed `.venv`. The default runtime store is `.numereng/`, with
+its SQLite index at `.numereng/numereng.db`. Research defaults to `.numereng/notes/`.
+A [workspace profile](../reference/workspace-profile.md) can select other locations.
 
-## Verify The Installation
+## Verify the environment
 
 ```bash
 uv run numereng --help
 uv run python -c "import numereng.api, numereng.api.pipeline"
 ```
 
-## Configure Numerai Credentials
+## Numerai credentials
 
-Set Numerai auth in your shell before dataset, model, round, or submission operations:
+Keep real credentials local. `.env.example` lists supported variable names. Provide
+`NUMERAI_PUBLIC_ID` and `NUMERAI_SECRET_KEY` in the environment executing authenticated
+dataset, model, round, or submission operations.
 
-```bash
-export NUMERAI_PUBLIC_ID=your_public_id
-export NUMERAI_SECRET_KEY=your_secret_key
-```
-
-## Optional: Sync The Official Numerai Docs
+## Documentation
 
 ```bash
 uv run numereng docs sync numerai
 ```
 
-This populates `docs/numerai/` in the current checkout.
+This refreshes `docs/numerai/` while preserving local `community/` and `forum/`
+archives. See [SYNC_POLICY.md](../../numerai-community/SYNC_POLICY.md).
 
-## Launch The Dashboard
+## Dashboard
 
 ```bash
 just dev
 ```
 
-This starts:
+Use the URL printed by the command, normally `http://numereng.localhost:5173`.
+The local API normally uses `http://127.0.0.1:8502`; selected ports and logs are under
+`.numereng/tmp/dev/`. The API and frontend source live in `apps/api` and `apps/web`.
+Use `just kill` to stop the checkout's owned development processes.
 
-- dashboard UI on [http://127.0.0.1:5173](http://127.0.0.1:5173)
-- backend API on [http://127.0.0.1:8502](http://127.0.0.1:8502)
-
-Or launch the backend service directly:
+To point the frontend at an existing API:
 
 ```bash
-uv run numereng viz --host 127.0.0.1 --port 8502
+VIZ_API_URL=https://host:port just dev
 ```
 
-Direct backend endpoint:
+To start the backend directly:
 
-- [http://127.0.0.1:8502](http://127.0.0.1:8502)
+```bash
+uv run numereng viz --workspace . --host 127.0.0.1 --port 8502
+```
 
-## Working Rule
-
-Stay in the repo root and prefer `uv run numereng ...` so numereng uses the current checkout, the repo-managed `.venv`, and the repo-local `.numereng/` state.
+Run training and scoring commands on the host that owns the selected store and
+its datasets. See [First model](first-model.md) and the [dashboard guide](../workflows/dashboard.md).

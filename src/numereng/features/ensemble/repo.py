@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, cast
 
+from numereng.config.workspace import resolve_runtime_path
 from numereng.features.ensemble.contracts import (
     EnsembleComponent,
     EnsembleMethod,
@@ -142,7 +143,7 @@ def _assemble_record(*, store_root: str | Path, row_ensemble_id: str, row_payloa
             )
             for metric in metric_rows
         ),
-        artifacts_path=Path(row_payload.artifacts_path) if row_payload.artifacts_path else None,
+        artifacts_path=resolve_runtime_path(row_payload.artifacts_path) if row_payload.artifacts_path else None,
         config=config,
         created_at=row_payload.created_at,
         updated_at=row_payload.updated_at,
