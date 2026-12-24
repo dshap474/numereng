@@ -64,6 +64,7 @@ def experiment_pack(request: ExperimentPackRequest) -> ExperimentPackResponse:
         result = api_module.pack_experiment_record(
             store_root=request.store_root,
             experiment_id=request.experiment_id,
+            prepend_paths=tuple(request.prepend_paths),
         )
     except (ExperimentNotFoundError, ExperimentValidationError, ExperimentError) as exc:
         raise PackageError(str(exc)) from exc

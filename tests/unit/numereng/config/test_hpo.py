@@ -149,14 +149,9 @@ def test_load_hpo_study_config_json_rejects_group_without_multivariate(tmp_path:
         load_hpo_study_config_json(config_path)
 
 
-def test_shipped_hpo_study_templates_validate_and_match() -> None:
-    source_template = Path(".agents/skills/experiment-ops/assets/hpo-study-template.json")
-    packaged_template = Path("src/numereng/assets/shipped_skills/experiment-ops/assets/hpo-study-template.json")
+def test_hpo_study_template_validates() -> None:
+    source_payload = load_hpo_study_config_json(Path("src/numereng/config/hpo/template.json"))
 
-    source_payload = load_hpo_study_config_json(source_template)
-    packaged_payload = load_hpo_study_config_json(packaged_template)
-
-    assert source_payload == packaged_payload
     assert source_payload["study_id"] == "example-lgbm-hpo-v1"
     assert source_payload["sampler"]["kind"] == "tpe"
     assert source_payload["stopping"]["max_trials"] == 25

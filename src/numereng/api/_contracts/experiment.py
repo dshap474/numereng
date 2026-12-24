@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from pydantic import BaseModel, Field, field_validator
 
 from numereng.api._contracts.shared import (
@@ -189,6 +191,7 @@ class ExperimentReportResponse(BaseModel):
 
 class ExperimentPackRequest(WorkspaceBoundRequest):
     experiment_id: str
+    prepend_paths: list[Path] = Field(default_factory=list)
 
 
 class ExperimentPackResponse(BaseModel):

@@ -130,6 +130,36 @@ class StoreMaterializeVizArtifactsResponse(BaseModel):
     failures: list[StoreMaterializeVizArtifactsFailureResponse]
 
 
+class StoreIndexExperimentsRequest(WorkspaceBoundRequest):
+    pass
+
+
+class StoreIndexExperimentsResponse(BaseModel):
+    indexed: int
+
+
+class StoreDeleteRunsRequest(WorkspaceBoundRequest):
+    run_ids: list[str] = Field(default_factory=list)
+    experiment_id: str | None = None
+    apply: bool = False
+    allow_shared: bool = False
+
+    @model_validator(mode="after")
+    def _validate_scope(self) -> StoreDeleteRunsRequest:
+        if bool(self.run_ids) == (self.experiment_id is not None):
+            raise ValueError("exactly one of run_ids or experiment_id is required")
+        return self
+
+
+class StoreDeleteRunsResponse(BaseModel):
+    dry_run: bool
+    run_ids: list[str]
+    run_dirs: list[str]
+    experiments: dict[str, list[str]]
+    db_rows: dict[str, int]
+    blocked: list[str]
+
+
 class StorePrunePredictionsRequest(WorkspaceBoundRequest):
     run_ids: list[str] = Field(default_factory=list)
     experiment_id: str | None = None
@@ -215,8 +245,12 @@ class StorePublishUnityEvalResponse(BaseModel):
 
 
 __all__ = [
+    "StoreDeleteRunsRequest",
+    "StoreDeleteRunsResponse",
     "StoreDoctorRequest",
     "StoreDoctorResponse",
+    "StoreIndexExperimentsRequest",
+    "StoreIndexExperimentsResponse",
     "StoreIndexRequest",
     "StoreIndexResponse",
     "StoreInitRequest",

@@ -13,6 +13,8 @@ from numereng.features.experiments.contracts import (
     ExperimentStatus,
     ExperimentTrainResult,
 )
+from numereng.features.experiments.delete_runs import DeleteRunsResult, delete_runs
+from numereng.features.experiments.pack import pack_experiment
 from numereng.features.experiments.run_plan import (
     get_experiment_run_plan_state,
     resolve_experiment_run_plan_state_path,
@@ -31,10 +33,10 @@ from numereng.features.experiments.service import (
     freeze_experiment_holdout,
     get_experiment,
     get_experiment_holdout,
+    index_experiments,
     link_run_to_experiment,
     list_experiments,
     merge_experiment_metadata,
-    pack_experiment,
     promote_experiment,
     record_holdout_opening,
     report_experiment,
@@ -45,6 +47,7 @@ from numereng.features.experiments.service import (
 )
 
 __all__ = [
+    "DeleteRunsResult",
     "ExperimentAlreadyExistsError",
     "ExperimentArchiveResult",
     "ExperimentError",
@@ -64,9 +67,11 @@ __all__ = [
     "archive_experiment",
     "confirm_experiment_admission",
     "create_experiment",
+    "delete_runs",
     "freeze_experiment_holdout",
     "get_experiment",
     "get_experiment_holdout",
+    "index_experiments",
     "link_run_to_experiment",
     "list_experiments",
     "merge_experiment_metadata",

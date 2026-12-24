@@ -14,7 +14,6 @@ Repo-local extension roots live under:
 
 - `src/numereng/features/models/custom_models/`
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md`
-- `.agents/skills/` for tracked agent skills
 
 ## Store Roots
 

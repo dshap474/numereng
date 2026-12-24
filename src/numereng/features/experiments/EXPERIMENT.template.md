@@ -1,14 +1,15 @@
-# <experiment-name>
+# {{name}}
 
-**ID:** `<YYYY-MM-DD_slug>`
-**Created:** `<YYYY-MM-DD>` · **Updated:** `<YYYY-MM-DD>` · **Status:** `<draft | active | complete | archived>`
+**ID:** `{{experiment_id}}`
+**Created:** {{created}} · **Status:** see `experiment.json`
 **Verdict:** `<pending | supported | partially supported | rejected>` · **Champion:** `<none | run_id>`
 
 ## Question & Hypothesis
 
+- **Hypothesis:** {{hypothesis}}
 - **Question:** <what specific question this experiment answers>
 - **Why distinct:** <why this differs from closed routes in research memory>
-- **Metric basis:** <primary metric, stability windows, and gates from `paths.current`>
+- **Metric basis:** <primary metric, stability windows, and gates>
 
 ## Arms, Controls & Preregistered Gates
 

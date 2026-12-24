@@ -19,9 +19,7 @@ repos:
       - id: check-json
         exclude: |
           (?x)^(
-            \.agents/skills/experiment-ops/assets/training-config-template\.json
-            |src/numereng/assets/shipped_skills/experiment-ops/assets/training-config-template\.json
-            |\.numereng/.*
+            \.numereng/.*
             |db/.*
             |research/.*
           )$

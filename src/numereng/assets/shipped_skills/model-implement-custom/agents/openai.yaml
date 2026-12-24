@@ -1,8 +1,0 @@
-name: "numereng::ModelImplementCustom"
-
-interface:
-  display_name: "numereng::ModelImplementCustom"
-  default_prompt: "Use $numereng::model-implement-custom to add or update a numereng custom model plugin using the existing wrapper, factory, and test patterns."
-
-policy:
-  allow_implicit_invocation: true

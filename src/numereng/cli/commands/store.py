@@ -89,6 +89,53 @@ def handle_store_command(args: Sequence[str]) -> int:
         print(index_payload.model_dump_json())
         return 0
 
+    if args[0] == "index-experiments":
+        values, _, parse_error = _parse_simple_options(args[1:], value_flags={"--workspace"})
+        if parse_error == "__help__":
+            print(USAGE)
+            return 0
+        if parse_error is not None:
+            print(parse_error, file=sys.stderr)
+            print(USAGE, file=sys.stderr)
+            return 2
+        try:
+            indexed = api.store_index_experiments(
+                api.StoreIndexExperimentsRequest(workspace_root=values.get("--workspace", "."))
+            )
+        except PackageError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(indexed.model_dump_json())
+        return 0
+
+    if args[0] == "delete-runs":
+        allow_shared = "--allow-shared" in args
+        parsed, parse_error = _parse_prune_predictions_options([arg for arg in args[1:] if arg != "--allow-shared"])
+        if parse_error == "__help__":
+            print(USAGE)
+            return 0
+        if parse_error is None and parsed["all"]:
+            parse_error = "delete-runs does not support --all"
+        if parse_error is not None:
+            print(parse_error, file=sys.stderr)
+            print(USAGE, file=sys.stderr)
+            return 2
+        try:
+            deleted = api.store_delete_runs(
+                api.StoreDeleteRunsRequest(
+                    workspace_root=str(parsed["workspace"]),
+                    run_ids=list(parsed["run_ids"]),
+                    experiment_id=parsed["experiment_id"],
+                    apply=bool(parsed["apply"]),
+                    allow_shared=allow_shared,
+                )
+            )
+        except PackageError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        print(deleted.model_dump_json(indent=2))
+        return 1 if deleted.blocked and not deleted.dry_run else 0
+
     if args[0] == "rebuild":
         values, _, parse_error = _parse_simple_options(
             args[1:],

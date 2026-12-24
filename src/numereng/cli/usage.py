@@ -30,7 +30,7 @@ USAGE = (
     "  numereng experiment score-round --id <id> --round <rN> --stage <post_training_core|post_training_full> [--workspace <path>]\n"  # noqa: E501
     "  numereng experiment promote --id <id> [--run <run_id>] [--metric <metric_key>] [--workspace <path>]\n"
     "  numereng experiment report --id <id> [--metric <metric_key>] [--limit <n>] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501
-    "  numereng experiment pack --id <id> [--workspace <path>]\n"
+    "  numereng experiment pack --id <id> [--prepend <file.md>[,<file.md>...]] [--workspace <path>]\n"
     "  numereng research status --experiment-id <id> [--format <table|json>] [--workspace <path>]\n"
     "  numereng research run --experiment-id <id> [--config <path.json>] [--budget-rounds <n>] [--max-rounds <n>] [--workspace <path>]\n"  # noqa: E501
     "  numereng research closeout --experiment-id <id> [--allow-incomplete] [--format <table|json>] [--workspace <path>]\n"  # noqa: E501
@@ -61,12 +61,14 @@ USAGE = (
     "  numereng ensemble details --ensemble-id <id> [--format <table|json>] [--workspace <path>]\n"
     "  numereng store init [--workspace <path>]\n"
     "  numereng store index --run-id <id> [--workspace <path>]\n"
+    "  numereng store index-experiments [--workspace <path>]\n"
     "  numereng store rebuild [--workspace <path>]\n"
     "  numereng store doctor [--workspace <path>] [--fix-strays]\n"
     "  numereng store backfill-run-execution (--run-id <id> | --all) [--workspace <path>]\n"
     "  numereng store repair-run-lifecycles [--run-id <id>] [--workspace <path>] [--all]\n"
     "  numereng store materialize-viz-artifacts --kind <scoring-artifacts|per-era-corr(deprecated)> (--run-id <id> | --experiment-id <id> | --all) [--workspace <path>]\n"  # noqa: E501
     "  numereng store prune-predictions (--run-id <id> [--run-id <id> ...] | --experiment-id <id> | --all) [--apply] [--workspace <path>] [--format <table|json>]\n"  # noqa: E501
+    "  numereng store delete-runs (--run-id <id> [--run-id <id> ...] | --experiment-id <id>) [--apply] [--allow-shared] [--workspace <path>]\n"  # noqa: E501
     "  numereng store publish-unity-eval --experiment-id <id> --comparison-dir <path> [--include-cols <csv>] [--exclude-prefixes <csv>] [--rename <src=dst>]... [--no-normalize-seed-suffix] [--model-type <type>] [--target-col <col>] [--feature-set <name>] [--created-at <iso>] [--min-dates <n>] [--evaluation-partition <tag>] [--dry-run] [--workspace <path>] [--format <table|json>]\n"  # noqa: E501
     "  numereng cloud ec2 init-iam [--region <region>] [--bucket <bucket>] [--role-name <name>] [--security-group-name <name>]\n"  # noqa: E501
     "  numereng cloud ec2 setup-data --data-version <v> [--cache-dir <path>] [--region <region>] [--bucket <bucket>]\n"  # noqa: E501

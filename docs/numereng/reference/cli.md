@@ -52,7 +52,7 @@ See:
 - `numereng experiment score-round --id <id> --round <rN> --stage <post_training_core|post_training_full> [--workspace <path>]`
 - `numereng experiment promote --id <id> [--run <run_id>] [--metric <metric_key>] [--workspace <path>]`
 - `numereng experiment report --id <id> [--metric <metric_key>] [--limit <n>] [--format <table|json>] [--workspace <path>]`
-- `numereng experiment pack --id <id> [--workspace <path>]`
+- `numereng experiment pack --id <id> [--prepend <file.md>[,<file.md>...]] [--workspace <path>]`
 
 See:
 - [Experiments](../workflows/experiments.md)
@@ -131,12 +131,14 @@ See:
 
 - `numereng store init [--workspace <path>]`
 - `numereng store index --run-id <run_id> [--workspace <path>]`
+- `numereng store index-experiments [--workspace <path>]`
 - `numereng store rebuild [--workspace <path>]`
 - `numereng store doctor [--workspace <path>] [--fix-strays]`
 - `numereng store backfill-run-execution (--run-id <run_id> | --all) [--workspace <path>]`
 - `numereng store repair-run-lifecycles [--run-id <run_id>] [--workspace <path>] [--all]`
 - `numereng store materialize-viz-artifacts --kind <scoring-artifacts|per-era-corr(deprecated)> (--run-id <id> | --experiment-id <id> | --all) [--workspace <path>]`
 - `numereng store prune-predictions (--run-id <id> [--run-id <id> ...] | --experiment-id <id> | --all) [--apply] [--format <table|json>] [--workspace <path>]`
+- `numereng store delete-runs (--run-id <id> [--run-id <id> ...] | --experiment-id <id>) [--apply] [--allow-shared] [--workspace <path>]`
 
 Prediction pruning defaults to a preview. `--apply` deletes eligible saved prediction
 directories; inspect the scope and exclusions first. See [Store Operations](../workflows/store-ops.md#prediction-pruning).

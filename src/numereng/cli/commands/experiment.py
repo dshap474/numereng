@@ -442,7 +442,7 @@ def handle_experiment_command(args: Sequence[str]) -> int:
     if args[0] == "pack":
         values, _, parse_error = _parse_simple_options(
             args[1:],
-            value_flags={"--id", "--workspace"},
+            value_flags={"--id", "--prepend", "--workspace"},
         )
         if parse_error == "__help__":
             print(USAGE)
@@ -460,6 +460,7 @@ def handle_experiment_command(args: Sequence[str]) -> int:
             pack_payload = api.experiment_pack(
                 api.ExperimentPackRequest(
                     experiment_id=experiment_id,
+                    prepend_paths=[path for path in values.get("--prepend", "").split(",") if path],
                     workspace_root=values.get("--workspace", "."),
                 )
             )

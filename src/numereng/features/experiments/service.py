@@ -8,7 +8,6 @@ import json
 import math
 import re
 import shutil
-from collections import defaultdict
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass
@@ -24,7 +23,6 @@ from numereng.features import holdout
 from numereng.features.experiments import manifest_store
 from numereng.features.experiments.contracts import (
     ExperimentArchiveResult,
-    ExperimentPackResult,
     ExperimentPromotionResult,
     ExperimentRecord,
     ExperimentReport,
@@ -34,7 +32,6 @@ from numereng.features.experiments.contracts import (
     ExperimentTrainResult,
 )
 from numereng.features.scoring.batch_service import score_run_batch
-from numereng.features.scoring.summary_metrics import SHARED_RUN_METRIC_NAMES, normalize_shared_run_metrics
 from numereng.features.store import (
     StoreError,
     index_run,
@@ -59,7 +56,7 @@ _ROUND_CONFIG_STEM_RE = re.compile(r"^(r\d+)_")
 _DEFAULT_PROMOTION_METRIC = "bmc_last_200_eras.mean"
 _ARCHIVE_DIRNAME = "_archive"
 _PRE_ARCHIVE_STATUS_KEY = "pre_archive_status"
-_PACK_OUTPUT_NAME = "EXPERIMENT.pack.md"
+_EXPERIMENT_DOC_TEMPLATE = Path(__file__).with_name("EXPERIMENT.template.md")
 _RUN_PLAN_STUB_HEADER = "plan_index,round,seed,target,horizon,config_path,score_stage_default\n"
 
 
@@ -425,8 +422,7 @@ def _update_manifest(
     edited image replaces the manifest only if the bytes are still those read (manifest_store.replace_if_unchanged);
     a raw write in between restarts from a fresh read, at most manifest_store.MAX_ATTEMPTS times, then
     `experiment_manifest_changed`. Reindexes after a write. Returns the manifest path and the image read or written.
-    `manifest_path` pins the file instead of resolving it (the shipped store maintenance scripts name the live
-    manifest they reset); the lock and comparison are the same."""
+    `manifest_path` pins the file instead of resolving it; the lock and comparison are the same."""
     pinned = manifest_path
     with manifest_store.experiment_lock(root, experiment_id):
         for _ in range(manifest_store.MAX_ATTEMPTS):
@@ -785,53 +781,6 @@ def report_experiment(
         total_runs=total_runs,
         champion_run_id=champion_run_id,
         rows=tuple(rows),
-    )
-
-
-def pack_experiment(
-    *,
-    store_root: str | Path = ".numereng",
-    experiment_id: str,
-) -> ExperimentPackResult:
-    """Render one experiment narrative plus run-summary metrics into markdown."""
-
-    safe_experiment_id = _ensure_safe_id(experiment_id)
-    root = resolve_store_root(store_root)
-    experiment_dir = _resolved_experiment_dir(root, safe_experiment_id)
-    manifest_path = experiment_dir / "experiment.json"
-    doc_path = experiment_dir / "EXPERIMENT.md"
-    output_path = experiment_dir / _PACK_OUTPUT_NAME
-
-    manifest = _load_manifest(manifest_path)
-    if not doc_path.is_file():
-        raise ExperimentValidationError(f"experiment_doc_missing:{doc_path}")
-    try:
-        notes_body = doc_path.read_text(encoding="utf-8").strip()
-    except OSError as exc:
-        raise ExperimentError(f"experiment_doc_read_failed:{doc_path}") from exc
-
-    champion_run_id = _as_str(manifest.get("champion_run_id"))
-    run_ids = _normalize_run_ids(manifest.get("runs"))
-    packed_at = _utc_now_iso()
-    rendered = _render_packed_experiment_markdown(
-        root=root,
-        experiment_dir=experiment_dir,
-        manifest=manifest,
-        notes_body=notes_body,
-        run_ids=run_ids,
-        champion_run_id=champion_run_id,
-        packed_at=packed_at,
-        output_path=output_path,
-    )
-    output_path.write_text(rendered, encoding="utf-8")
-
-    return ExperimentPackResult(
-        experiment_id=safe_experiment_id,
-        output_path=output_path,
-        experiment_path=experiment_dir,
-        source_markdown_path=doc_path,
-        run_count=len(run_ids),
-        packed_at=packed_at,
     )
 
 
@@ -1245,261 +1194,17 @@ def _save_experiment_launchers(run_scripts_dir: Path, *, experiment_id: str) -> 
 
 
 def _render_experiment_doc_template(manifest: dict[str, object]) -> str:
-    experiment_id = _as_str(manifest.get("experiment_id")) or "<YYYY-MM-DD_slug>"
-    name = _as_str(manifest.get("name")) or experiment_id
     created_at = _as_str(manifest.get("created_at")) or _utc_now_iso()
-    updated_at = _as_str(manifest.get("updated_at")) or created_at
-    created_date = created_at.split("T", 1)[0]
-    status = _as_str(manifest.get("status")) or "draft"
-    champion_run_id = _as_str(manifest.get("champion_run_id")) or "none"
-    hypothesis = _as_str(manifest.get("hypothesis")) or "<short hypothesis>"
-    tags = _normalize_tags(manifest.get("tags"))
-    tags_text = ",".join(tags) if tags else "<tag1,tag2>"
-    return "\n".join(
-        [
-            f"# {name}",
-            "",
-            f"**ID**: `{experiment_id}`",
-            f"**Created**: {created_date}",
-            f"**Updated**: {updated_at}",
-            f"**Status**: {status}",
-            f"**Champion run**: {champion_run_id}",
-            f"**Tags**: {tags_text}",
-            "",
-            "## Summary",
-            "",
-            f"- **Hypothesis**: {hypothesis}",
-            "- **Primary metric**: `bmc_last_200_eras.mean`",
-            "- **Tie-break metric**: `bmc.mean`",
-            "- **Outcome**: <what the experiment established so far>",
-            "",
-            "## Abstract",
-            "",
-            "- What was tested:",
-            "- Headline result:",
-            "- Best run / leading candidate:",
-            "- Why this result matters:",
-            "",
-            "## Method",
-            "",
-            "- Data split / CV setup:",
-            "- Feature set or dataset scope:",
-            "- Model family and key hyperparameters:",
-            "- Target(s) evaluated:",
-            "- Transforms / neutralization / special scoring notes:",
-            "",
-            "## Execution Inventory",
-            "",
-            "- Planned configs:",
-            "- Executed configs:",
-            "- Failed / interrupted configs:",
-            "- Skipped / superseded configs:",
-            f"- Launcher path (if used): `experiments/{experiment_id}/run_scripts/launch_all.sh`",
-            (
-                "- Verification source of truth: `experiment.json`, `run_plan.csv`, "
-                "`run.json`, `metrics.json`, `results.json`, `score_provenance.json`"
-            ),
-            "- Notes on what was actually run versus what remains only planned:",
-            "",
-            "## Ambiguity Resolution (If Applicable)",
-            "",
-            "| interpretation_id | interpretation | scout configs tested | winner run_id | rationale |",
-            "|---|---|---|---|---|",
-            "| `int-a` | `<interpretation>` | `<config_a,config_b>` | `<run_id>` | `<why selected>` |",
-            "",
-            "## Scout -> Scale Tracker",
-            "",
-            "- Current stage: `<scout|scale>`",
-            "- Scout compute profile used (for example dataset variant/model capacity):",
-            "- Scale gate met: `<yes|no>`",
-            "- Confirmatory scaled round run: `<yes|no>`",
-            "",
-            "## Plateau Gate Settings",
-            "",
-            "- Primary stop metric: `bmc_last_200_eras.mean`",
-            "- Meaningful gain threshold: `<default 1e-4 to 3e-4>`",
-            "- Consecutive non-improving rounds required: `<default 2>`",
-            "",
-            "## Round Log",
-            "",
-            "### Round <N>",
-            "",
-            "#### Intent",
-            "- Question this round answers:",
-            "- Single variable changed:",
-            "- Why this change now:",
-            "",
-            "#### Configs Executed",
-            "| config_path | command | status |",
-            "|---|---|---|",
-            (
-                f"| `experiments/{experiment_id}/configs/<config>.json` | "
-                f"`uv run numereng experiment train --id {experiment_id} --config "
-                "<config>.json --post-training-scoring none` | "
-                "<planned|running|done|failed> |"
-            ),
-            "",
-            "Execution notes:",
-            (
-                "- State explicitly if a config was skipped, superseded, "
-                "deduplicated, or replaced by a recovered canonical run."
-            ),
-            "- If a round used a launcher script, still record the canonical per-config command family.",
-            "",
-            "#### Results",
-            (
-                "| run_id | status (`run.json`) | created_at (`run.json`) | "
-                "bmc_last_200_eras.mean | bmc.mean | corr.mean | mmc.mean | "
-                "cwmm.mean | notes |"
-            ),
-            "|---|---|---|---:|---:|---:|---:|---:|---|",
-            "",
-            "Artifact checks:",
-            (
-                "- Confirm whether each listed run has `run.json`, `resolved.json`, "
-                "`metrics.json`, `results.json`, `score_provenance.json`, and "
-                "persisted predictions."
-            ),
-            "- If a required artifact is missing, state it here instead of treating the run as fully complete.",
-            "",
-            "#### Decision",
-            "- Winner:",
-            "- Round-best delta vs prior-best (`bmc_last_200_eras.mean`):",
-            "- Why winner:",
-            "- Risks observed:",
-            "- Plateau gate status: `<continue|pivot|stop>`",
-            "- Next round action:",
-            "",
-            "## Results",
-            "",
-            "- Best run on primary metric:",
-            "- Best run on tie-break metric:",
-            "- Main trade-offs across leading runs:",
-            "- Detailed evidence source: `Round Log` and `EXPERIMENT.pack.md`",
-            "",
-            "Compact summary table (use one row per executed run or per leading candidate set):",
-            "",
-            (
-                "| run_id | config_path | round | status | bmc_last_200_eras.mean | "
-                "bmc.mean | corr.mean | mmc.mean | avg_corr_with_benchmark | notes |"
-            ),
-            "|---|---|---:|---|---:|---:|---:|---:|---:|---|",
-            (
-                f"| `<run_id>` | `experiments/{experiment_id}/configs/<config>.json` | "
-                "`<N>` | `<FINISHED>` | `<...>` | `<...>` | `<...>` | "
-                "`<...|n/a>` | `<...|n/a>` | `<trade-off or selection note>` |"
-            ),
-            "",
-            "Result interpretation:",
-            "- What pattern actually changed the leaderboard:",
-            "- What looked good on one metric but failed on another:",
-            "- Whether the best result is robust enough to promote:",
-            "",
-            "## Standard Plots / Visual Checks",
-            "",
-            "- Plot objective: `<benchmark comparison|candidate comparison|seed stability|other>`",
-            "- Plot generation command:",
-            "- Artifact path(s):",
-            "- Included in report: `<yes|no>`",
-            "- If no plot was generated, explain why and what scalar evidence substituted for it:",
-            "",
-            "| plot_id | purpose | command | artifact_path | notes |",
-            "|---|---|---|---|---|",
-            (
-                "| `<plot-1>` | `<what this plot shows>` | `<command>` | "
-                "`<relative/path.png>` | `<interpretation or caveat>` |"
-            ),
-            "",
-            "## Ensemble Log (Optional)",
-            "",
-            "### Ensemble <N>",
-            "- Command used:",
-            "- Method: `rank_avg`",
-            "- Optimization metric:",
-            "- Neutralization mode:",
-            "- Include heavy artifacts: `<yes|no>`",
-            "- Artifacts path:",
-            "",
-            "| ensemble_id | run_ids | method | metric | weights source | heavy artifacts | artifacts_path | notes |",
-            "|---|---|---|---|---|---|---|---|",
-            (
-                "| `<ensemble_id>` | `<run_a,run_b,...>` | `rank_avg` | "
-                "`<corr20v2_sharpe|corr20v2_mean|max_drawdown>` | "
-                "`<explicit|optimized|equal>` | `<yes|no>` | `<path>` | "
-                "`<selection rationale>` |"
-            ),
-            "",
-            "Artifact checklist:",
-            "- `weights.csv`",
-            "- `component_metrics.csv`",
-            "- `era_metrics.csv`",
-            "- `regime_metrics.csv`",
-            "- `lineage.json`",
-            "- optional heavy: `component_predictions.parquet`, `bootstrap_metrics.json`",
-            "- optional final-neutralization: `predictions_pre_neutralization.parquet`",
-            "",
-            "## Remaining Knobs Audit",
-            "",
-            "| knob/dimension | tried ranges | remaining options | expected value | overfit risk | decision |",
-            "|---|---|---|---|---|---|",
-            (
-                "| `model.params.learning_rate` | `<...>` | `<...>` | "
-                "`<high|medium|low>` | `<high|medium|low>` | "
-                "`<continue|defer|drop>` |"
-            ),
-            "",
-            "## Final Decision",
-            "",
-            "- Selected champion run:",
-            "- Promotion command used:",
-            "- Promotion metric/value:",
-            "",
-            "## Stopping Rationale",
-            "",
-            "- Why iteration stopped:",
-            "- Plateau or diminishing-returns evidence:",
-            "- Confirmatory run or scale-check evidence:",
-            "- Remaining uncertainty accepted:",
-            "",
-            "## Findings",
-            "",
-            "- What worked:",
-            "- What did not:",
-            "- Unexpected observations:",
-            "",
-            "## Anti-Patterns Observed",
-            "",
-            "- <anti-pattern>",
-            "",
-            "## Next Experiments",
-            "",
-            "1.",
-            "2.",
-            "3.",
-            "",
-            "## Final Checks",
-            "",
-            "- `EXPERIMENT.md` clearly separates executed configs from planned-only configs.",
-            "- Metrics reported here match the underlying run artifacts.",
-            "- Linked artifact paths and plot paths resolve.",
-            "- Champion run is either recorded or `none` is explained.",
-            "- If the experiment is complete, `EXPERIMENT.pack.md` has been regenerated.",
-            "",
-            "## Repro Commands",
-            "",
-            "```bash",
-            f"uv run numereng experiment details --id {experiment_id} --format json",
-            f"uv run numereng experiment report --id {experiment_id} --metric bmc_last_200_eras.mean --format table",
-            f"bash experiments/{experiment_id}/run_scripts/launch_all.sh",
-            f"uv run numereng experiment pack --id {experiment_id}",
-            "uv run numereng ensemble details --ensemble-id <ensemble_id> --format json",
-            f"uv run numereng experiment promote --id {experiment_id} --metric bmc_last_200_eras.mean",
-            "# optional plot / viz command:",
-            "# <plot command here>",
-            "```",
-            "",
-        ]
-    )
+    values = {
+        "name": _as_str(manifest.get("name")),
+        "experiment_id": _as_str(manifest.get("experiment_id")),
+        "created": created_at.split("T", 1)[0],
+        "hypothesis": _as_str(manifest.get("hypothesis")) or "<what this experiment tests>",
+    }
+    text = _EXPERIMENT_DOC_TEMPLATE.read_text(encoding="utf-8")
+    for key, value in values.items():
+        text = text.replace(f"{{{{{key}}}}}", value or "")
+    return text
 
 
 def _render_launch_all_py(*, experiment_id: str) -> str:
@@ -1699,6 +1404,21 @@ def _normalize_metadata(raw: object) -> dict[str, Any]:
     return {}
 
 
+def index_experiments(*, store_root: str | Path = ".numereng") -> list[str]:
+    """Copy every live and archived manifest into the store DB, so edited or deployed manifests reach the dashboard."""
+    root = resolve_store_root(store_root)
+    indexed: list[str] = []
+    for manifest_path in _iter_experiment_manifest_paths(root, include_archived=True):
+        experiment_id = manifest_path.parent.name
+        with manifest_store.experiment_lock(root, experiment_id):
+            manifest = _load_manifest(manifest_path)
+            if manifest.get("experiment_id") != experiment_id:
+                raise ExperimentValidationError(f"experiment_manifest_id_mismatch:{manifest_path}")
+            _index_experiment_manifest(root, manifest)
+        indexed.append(experiment_id)
+    return indexed
+
+
 def _index_experiment_manifest(root: Path, manifest: dict[str, object]) -> None:
     created_at = _as_str(manifest.get("created_at")) or _utc_now_iso()
     updated_at = _as_str(manifest.get("updated_at")) or created_at
@@ -1832,112 +1552,3 @@ def _resolve_experiment_output_dir(*, output_dir: str | Path | None, store_root:
     if output_path != store_root:
         raise ExperimentValidationError("experiment_output_dir_must_match_store_root")
     return output_path
-
-
-def _render_packed_experiment_markdown(
-    *,
-    root: Path,
-    experiment_dir: Path,
-    manifest: dict[str, object],
-    notes_body: str,
-    run_ids: list[str],
-    champion_run_id: str | None,
-    packed_at: str,
-    output_path: Path,
-) -> str:
-    header_lines = [
-        "# Experiment Pack",
-        "",
-        "## Pack Metadata",
-        f"- experiment_id: `{_as_str(manifest.get('experiment_id')) or experiment_dir.name}`",
-        f"- name: {_markdown_inline(_as_str(manifest.get('name')) or experiment_dir.name)}",
-        f"- status: `{_as_str(manifest.get('status')) or 'draft'}`",
-        f"- hypothesis: {_markdown_inline(_as_str(manifest.get('hypothesis')) or 'n/a')}",
-        f"- tags: {_markdown_inline(', '.join(_normalize_tags(manifest.get('tags'))) or 'none')}",
-        f"- champion_run_id: `{champion_run_id or 'none'}`",
-        f"- packed_at: `{packed_at}`",
-        f"- manifest_path: `{manifest_path_relative(experiment_dir, experiment_dir / 'experiment.json')}`",
-        f"- source_markdown_path: `{manifest_path_relative(experiment_dir, experiment_dir / 'EXPERIMENT.md')}`",
-        f"- output_path: `{manifest_path_relative(experiment_dir, output_path)}`",
-        "",
-        "## Experiment Notes",
-        "",
-        notes_body or "_Empty_",
-        "",
-        "## Target Metrics Summary",
-        "",
-    ]
-    header_lines.extend(_render_target_metrics_table(root=root, run_ids=run_ids, champion_run_id=champion_run_id))
-    header_lines.append("")
-    return "\n".join(header_lines)
-
-
-def _render_target_metrics_table(*, root: Path, run_ids: list[str], champion_run_id: str | None) -> list[str]:
-    _ = champion_run_id
-    columns = ("target", *SHARED_RUN_METRIC_NAMES)
-    lines = [
-        "| " + " | ".join(columns) + " |",
-        "| " + " | ".join("---" for _ in columns) + " |",
-    ]
-    grouped_metrics: dict[str, list[dict[str, object]]] = defaultdict(list)
-    for run_id in run_ids:
-        run_dir = root / "runs" / run_id
-        run_manifest = _require_json_mapping(run_dir / "run.json", error_code="experiment_pack_run_manifest_invalid")
-        run_metrics = _require_json_mapping(run_dir / "metrics.json", error_code="experiment_pack_run_metrics_invalid")
-        score_provenance = _load_json_mapping(run_dir / "score_provenance.json")
-        normalized = normalize_shared_run_metrics(run_metrics, score_provenance=score_provenance)
-        target_name = _target_name_from_run_manifest(run_manifest, run_id=run_id)
-        if _run_evaluation_kind(root, run_id) == "in_sample":
-            target_name += " (in-sample)"
-        grouped_metrics[target_name].append(normalized)
-
-    for target_name in sorted(grouped_metrics):
-        row = [
-            _markdown_cell(target_name),
-        ]
-        for metric_name in SHARED_RUN_METRIC_NAMES:
-            row.append(_format_metric_cell(_average_metric(grouped_metrics[target_name], metric_name)))
-        lines.append("| " + " | ".join(row) + " |")
-    if len(lines) == 2:
-        lines.append("| _none_ | " + " | ".join("n/a" for _ in SHARED_RUN_METRIC_NAMES) + " |")
-    return lines
-
-
-def _target_name_from_run_manifest(run_manifest: dict[str, object], *, run_id: str) -> str:
-    data = run_manifest.get("data")
-    if isinstance(data, dict):
-        target_name = _as_str(data.get("target_col"))
-        if target_name:
-            return target_name
-    return run_id
-
-
-def _average_metric(rows: list[dict[str, object]], metric_name: str) -> float | None:
-    values = [_coerce_float(row.get(metric_name)) for row in rows]
-    numbers = [value for value in values if value is not None]
-    if not numbers:
-        return None
-    return sum(numbers) / len(numbers)
-
-
-def _format_metric_cell(value: object) -> str:
-    number = _coerce_float(value)
-    if number is None:
-        return "n/a"
-    return f"{number:.6f}"
-
-
-def _markdown_cell(value: str) -> str:
-    return value.replace("|", "\\|")
-
-
-def _markdown_inline(value: str) -> str:
-    escaped = value.replace("`", "\\`")
-    return f"`{escaped}`"
-
-
-def manifest_path_relative(experiment_dir: Path, path: Path) -> str:
-    try:
-        return str(path.relative_to(experiment_dir))
-    except ValueError:
-        return str(path)

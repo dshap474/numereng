@@ -8,7 +8,6 @@ These are the repo-local extension directories you are expected to read and edit
 
 - `src/numereng/features/models/custom_models/`: built-in and default-discovered custom model wrappers
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md`: user-authored research intent
-- `.agents/skills/`: canonical tracked agent workflows
 - `apps/api/numereng_viz/`: dashboard API package; `apps/api/serve.py` is its development launcher
 - `apps/web/`: dashboard frontend
 - `apps/docs/`: application architecture

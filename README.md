@@ -44,7 +44,7 @@ Built for Numerai participants who want an end-to-end local workflow for iterati
 - **Unity scoring.** Dated v6 identities and neutral scoring, with supplied-benchmark validation and explicit workflow boundaries.
 - **Saved live-score research.** Refresh submission snapshots, compare resolved calibration, and replay weekly allocations with paper principal accounting.
 - **Custom models.** Drop model wrappers into `src/numereng/features/models/custom_models/` and they are auto-discovered by the training pipeline.
-- **Agent-extensible.** Drop your own skills into `.agents/skills/` so Claude Code, Codex, or Factory Droid can be pointed at workflows you author.
+- **Agent-ready.** Short `AGENTS.md` files hold the rules that Claude Code, Codex, or Factory Droid cannot read from the code.
 
 ## Prerequisites
 
@@ -172,7 +172,6 @@ Extension and authoring roots:
 - `apps/api/` and `apps/web/` — dashboard API and frontend source
 - `src/numereng/features/models/custom_models/` — drop in a custom model wrapper (auto-discovered)
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md` — user-authored research intent for `numereng research run`
-- `.agents/skills/` — tracked agent skills; the subset packaged into the wheel is listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`
 
 ## Agentic Research
 
@@ -206,17 +205,6 @@ report = api.experiment_report(
 ```
 
 See the [Python API reference](docs/numereng/reference/python-api.md). For full local training orchestration, use `numereng.api.pipeline`.
-
-## Agent Skills
-
-`numereng` ships a library of user-invocable agent skills under [`.agents/skills/`](.agents/skills/). Each is a self-contained `SKILL.md` you can point Claude Code, Codex, or Factory Droid at to drive a specific workflow.
-
-- **`experiment-design`** — Design numereng experiments with clear hypotheses, matched controls, preregistered pass criteria, and anti-overfitting discipline.
-- **`experiment-ops`** — Source of truth for the numereng experiment contract: layout, config schema, templates, run artifacts, and valid CLI entrypoints.
-- **`model-implement-custom`** — Add a custom model plugin under `custom_models/` using the existing wrapper and factory patterns.
-- **`utility-store-ops`** — Safely maintain the local store: drift diagnosis, run cleanup and reset, reindex, and postcondition verification.
-- **`numerai-api-ops`** — Run API-only Numerai operations through `numerapi` plus direct GraphQL helpers.
-- **`numerai-docs`** — Search, summarize, and sync the local Numerai docs mirror (`docs/numerai/`) for tournament, scoring, data, upload, and staking questions.
 
 ## Docs
 

@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 from numereng.api.contracts import (
+    StoreDeleteRunsRequest,
+    StoreDeleteRunsResponse,
     StoreDoctorRequest,
     StoreDoctorResponse,
+    StoreIndexExperimentsRequest,
+    StoreIndexExperimentsResponse,
     StoreIndexRequest,
     StoreIndexResponse,
     StoreInitRequest,
@@ -27,6 +31,7 @@ from numereng.api.contracts import (
     StoreRunLifecycleRepairRequest,
     StoreRunLifecycleRepairResponse,
 )
+from numereng.features.experiments import ExperimentError
 from numereng.features.store import StoreError
 from numereng.platform.errors import PackageError
 
@@ -65,6 +70,41 @@ def store_index_run(request: StoreIndexRequest) -> StoreIndexResponse:
         artifacts_indexed=result.artifacts_indexed,
         run_path=str(result.run_path),
         warnings=list(result.warnings),
+    )
+
+
+def store_index_experiments(request: StoreIndexExperimentsRequest) -> StoreIndexExperimentsResponse:
+    """Copy every experiment manifest into the store DB."""
+    from numereng import api as api_module
+
+    try:
+        indexed = api_module.index_experiments(store_root=request.store_root)
+    except (ExperimentError, StoreError) as exc:
+        raise PackageError(str(exc)) from exc
+    return StoreIndexExperimentsResponse(indexed=len(indexed))
+
+
+def store_delete_runs(request: StoreDeleteRunsRequest) -> StoreDeleteRunsResponse:
+    """Dry-run or delete runs with their index rows and manifest entries."""
+    from numereng import api as api_module
+
+    try:
+        result = api_module.delete_runs(
+            store_root=request.store_root,
+            run_ids=request.run_ids,
+            experiment_id=request.experiment_id,
+            apply=request.apply,
+            allow_shared=request.allow_shared,
+        )
+    except (ExperimentError, StoreError) as exc:
+        raise PackageError(str(exc)) from exc
+    return StoreDeleteRunsResponse(
+        dry_run=result.dry_run,
+        run_ids=list(result.run_ids),
+        run_dirs=list(result.run_dirs),
+        experiments=result.experiments,
+        db_rows=result.db_rows,
+        blocked=list(result.blocked),
     )
 
 
@@ -294,6 +334,8 @@ def store_publish_unity_eval(request: StorePublishUnityEvalRequest) -> StorePubl
 __all__ = [
     "store_doctor",
     "store_backfill_run_execution",
+    "store_delete_runs",
+    "store_index_experiments",
     "store_index_run",
     "store_init",
     "store_materialize_viz_artifacts",

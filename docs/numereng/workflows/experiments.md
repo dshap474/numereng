@@ -70,7 +70,8 @@ uv run numereng experiment promote --id 2026-04-18_lgbm-baseline
 uv run numereng experiment pack --id 2026-04-18_lgbm-baseline
 ```
 
-`experiment pack` overwrites `EXPERIMENT.pack.md` with a compact dashboard-aligned report.
+`experiment pack` overwrites `EXPERIMENT.pack.md` with your notes and one scored row per run, or per ensemble when
+no runs are linked. Every linked run must be finished. Add `--prepend <file.md>` to put a prompt or context first.
 
 ## Archive And Restore
 

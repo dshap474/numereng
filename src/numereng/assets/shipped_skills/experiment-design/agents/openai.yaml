@@ -1,6 +1,0 @@
-interface:
-  display_name: "numereng::ExperimentDesign"
-  default_prompt: "Use $numereng::experiment-design for numereng experiment planning, round design, plateau decisions, reporting guidance, and champion selection."
-
-policy:
-  allow_implicit_invocation: true

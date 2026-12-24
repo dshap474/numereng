@@ -40,7 +40,6 @@ Repo-local extension roots:
 
 - `src/numereng/features/models/custom_models/` for custom model wrappers
 - `.numereng/experiments/<id>/agentic_research/PROGRAM.md` for literal agentic research intent
-- `.agents/skills/` for agent skills; tracked, with the packaged subset listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`
 
 Repo-local runtime state:
 

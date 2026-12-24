@@ -57,7 +57,6 @@ class WorkspaceLayout:
     submissions_root: Path
     notes_root: Path
     custom_models_root: Path
-    skills_root: Path
 
 
 # --------------------------------------------------------------------------- #
@@ -100,7 +99,6 @@ def resolve_workspace_layout(workspace_root: str | Path = ".") -> WorkspaceLayou
         submissions_root=store_root / "submissions",
         notes_root=resolve_research_paths(resolved_workspace_root).root,
         custom_models_root=_BUILTIN_CUSTOM_MODELS_ROOT,
-        skills_root=resolved_workspace_root / ".agents" / "skills",
     )
 
 
@@ -123,7 +121,6 @@ def resolve_workspace_layout_from_store_root(store_root: str | Path = CANONICAL_
         submissions_root=resolved_store_root / "submissions",
         notes_root=layout.notes_root,
         custom_models_root=layout.custom_models_root,
-        skills_root=layout.skills_root,
     )
 
 

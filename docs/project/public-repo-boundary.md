@@ -8,8 +8,6 @@ managed environment, and keep runtime state local.
 - Runtime defaults to `.numereng/`, including datasets, runs, submissions, and SQLite.
 - Research defaults to `.numereng/notes/`; the workspace profile can change either root.
 - Application source lives in `apps/api` and `apps/web`.
-- `.agents/skills/` is the canonical tracked skill library. The packaged subset is
-  listed in `src/numereng/assets/shipped_skills/SHIPPED.txt`.
 - Internal wheels support cloud transfer and serving validation. The normal user
   workflow operates from the source checkout.
 
